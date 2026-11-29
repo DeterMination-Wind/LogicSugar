@@ -1,23 +1,21 @@
-# Unit-control cards (unitbind / unitnext / unitfor / unitfree)
+# Unit-control cards (`unitbind` / `unitnext` / `unitfor` / `unitfree`)
 
 > [Tutorial index](README.md) | Want every instruction explained: [compilation companion](unit-control-compilation.md) | Chinese: [../unit-control.md](../unit-control.md)
 
+Picture a classic Mindustry logic headache: you write `ubind @poly` followed by `ucontrol move`, and it runs smoothly on one processor. Then you copy that exact program onto a second processor, and suddenly the two processors start playing tug-of-war over the same `@poly`—one binds it on this tick, the other steals it on the next, and their orders overwrite each other. Vanilla `ubind` only points `@unit` at a unit; it leaves ownership completely up to you. LogicSugar's four **unit-control cards** solve this by stamping each claimed unit with a processor-specific flag, letting every card on that processor recognize and manage its own fleet cleanly. In this chapter, we will cover when to pick each card, how the processor flag works, hands-on examples for all four cards, common pitfalls to watch out for, and how much instruction budget they take.
+
 ## When to use
 
-Picture the usual accident: you write `ubind @poly`, then `ucontrol move`, and it works in single player. Copy the same program to a second processor and the two start fighting over the same `@poly`: your processor binds it on one tick, the other binds it on the next, and the commands overwrite each other.
+Reach for the unit-control cards whenever your logic needs real ownership over units:
 
-Vanilla `ubind` only points `@unit` at a unit. It does not decide who *owns* that unit. The unit-control cards add the missing half: they write a flag that belongs to the processor, and every card on that processor uses the flag to find the same fleet. Think of it as a name tag on the unit; the number comes from the processor's position, and whoever wrote it keeps it.
+- Keep stable control of the same units across ticks without re-rolling your target every cycle.
+- Run several processors side by side so each one holds its own squad without stealing from its neighbors.
+- Process a counted group in a loop, such as "up to 8 `@poly`, check each one's health."
+- Hand units back cleanly so other processors can pick them up.
 
-Use these cards when:
+If you only need a quick one-off peek at a unit's stats, plain vanilla `ubind` is simpler and cheaper.
 
-- you need stable control of the same units instead of re-binding one every tick;
-- several processors must each keep a squad without stealing from each other;
-- you want a counted loop such as “up to 8 `@poly`, read each one's health”;
-- you want to hand units back so another processor can claim them.
-
-If you only need to peek at a unit's property once, plain `ubind` is enough.
-
-## Which card to use
+## Card overview
 
 | Card (UI name) | Source form | What it does | Use it when |
 | --- | --- | --- | --- |
@@ -26,11 +24,11 @@ If you only need to peek at a unit's property once, plain `ubind` is enough.
 | Release Unit | `unitfree <variable>` | Releases a unit only if its flag belongs to this processor | Handing a unit back, changing shifts, cleaning up |
 | Control Units | `unitfor <count> <type> <variable>` … `blockend` | Runs the body for up to `count` owned units per pass, claiming idle ones to fill the slots | Reading or commanding a group |
 
-> UI names follow the game's language. The source form is what the Sugar text and the card's `write()` produce. The `unitfor` card only shows `count`, `type`, and `variable` in the editor; pasted text may carry an internal destination index, explained below.
+> UI names follow your game language, while the source form is what Sugar text and the card's `write()` produce. In the editor, `unitfor` displays only `count`, `type`, and `variable`; pasted text carries a trailing internal destination index, which we will explain in the `unitfor` section below.
 
-## First, the flag: who owns this fleet
+## Processor flag
 
-All four cards share one identity: the processor flag. The compiler recomputes it at the top of every card:
+All four cards rely on one shared identity: the **processor flag**. Think of it as a name tag stamped onto every unit your processor claims, derived from the processor's map coordinates. The compiler recomputes it at the top of every card:
 
 ```mlog
 op mul myFlag @thisx 100000
@@ -38,25 +36,25 @@ op add myFlag myFlag @thisy
 op add myFlag myFlag 1
 ```
 
-To keep the listings readable, this page writes the compiler's `__ls_ub_uid` as `myFlag` and shortens the other hidden variables. The Original view still shows `__ls_ub_*`; the full rename table is in the [compilation companion](unit-control-compilation.md).
+To keep our listings easy to read, we write the compiler's `__ls_ub_uid` as `myFlag` and shorten the other hidden variables throughout this guide. In the **Original** view you will still see the full `__ls_ub_*` names; the complete rename table lives in the [compilation companion](unit-control-compilation.md).
 
-What the three lines mean:
+Here is what those three lines do:
 
-- `@thisx` / `@thisy` are the processor's tile coordinates;
-- `* 100000` moves the x coordinate into the high digits, and `+ @thisy` packs y in;
-- the final `+ 1` matters because a processor at the origin `(0, 0)` would otherwise get `0`, and `0` is reserved for “unowned”.
+- `@thisx` and `@thisy` give the processor's tile coordinates.
+- Multiplying `@thisx` by `100000` shifts the x coordinate into the high digits, and adding `@thisy` packs y into the lower digits.
+- Adding `1` at the end ensures that even a processor built at `(0, 0)` gets a nonzero flag, leaving `0` strictly reserved for "unowned."
 
-Three useful consequences:
+Three practical rules follow directly from this design:
 
-1. **Flag 0 means unclaimed.** A nonzero flag means someone has already tagged the unit; only a flag equal to this processor's `myFlag` counts as “mine”.
-2. **All cards on one processor share the flag.** A unit claimed by `unitbind` is also visible to `unitfor`.
-3. **Different processors have different flags.** On a normal map they do not collide, so other processors do not take your units and you do not take theirs.
+1. **Flag `0` means unclaimed.** Any nonzero flag marks a unit as taken; only a flag equal to this processor's `myFlag` counts as yours.
+2. **All cards on one processor share `myFlag`.** A unit claimed by `unitbind` is immediately recognized as yours by `unitfor` and `unitfree` on the same processor.
+3. **Different processors get different flags.** On any normal map their coordinates differ, so neighboring processors leave each other's squads alone.
 
-A unit's flag is just a number. The processor has no global registry: each card scans with `ubind`, reads `@flag`, and compares. That is why the rest of this page keeps warning you not to write your own flag on the same units.
+Because a unit's flag is just a plain number—with no global registry behind it—each card scans with `ubind`, reads `@flag`, and compares. Keep that in mind, because it is the exact reason we warn against writing your own custom flags onto units managed by these cards.
 
-## unitbind: one stable unit
+## `unitbind`: one stable unit
 
-The card is “Control One Unit”:
+In the editor, this card is **Control One Unit**:
 
 ```text
 unitbind @poly unit
@@ -67,15 +65,15 @@ unitbind @poly unit
 | `type` | Unit type, such as `@poly` or `@flare` |
 | `variable` | Ordinary variable that receives the unit object, here `unit` |
 
-It does three things:
+When execution enters `unitbind`, it walks through three steps:
 
-1. It looks at the `held` unit remembered by this card and runs `ubind held`, which binds that **unit object**. If the unit is still alive and still carries `myFlag`, the card reuses it without scanning.
-2. Otherwise it scans units of the type: `ubind @poly` walks the vanilla unit cursor, dead units are skipped, a flag equal to `myFlag` is accepted immediately, other nonzero flags are skipped, and an idle unit (flag 0) is skipped when `@controlled` is nonzero. If nothing matches, it claims an idle unit.
-3. On success it writes the unit into `unit`; if nothing is found, it sets `unit` to `null`.
+1. It checks the `held` unit remembered by this card and runs `ubind held` to bind that exact **unit object**. If the unit is still alive and still carries `myFlag`, the card reuses it immediately without scanning.
+2. Otherwise, it scans the unit list via `ubind @poly`: dead units are skipped, a unit already carrying `myFlag` is accepted immediately, units with another nonzero flag are skipped, and an idle unit (flag `0`) is skipped whenever `@controlled` is nonzero. Once it finds a free idle unit, it claims it.
+3. On success, it stores the unit in `unit`; if no usable unit exists, it sets `unit` to `null`.
 
-`held` belongs to this card (its name includes the statement index); it is not shared by variable name. Two `unitbind` cards that both write `unit` still keep separate `held` values.
+Each `unitbind` card owns its own `held` variable (tagged with its statement index), so two `unitbind` cards that both write into `unit` still remember separate units independently.
 
-Smallest example:
+Here is the smallest working example:
 
 ```text
 unitbind @poly unit
@@ -84,9 +82,9 @@ health = unit.health
 print health
 ```
 
-The first line is the card; the next three are an ordinary print, an Expr assignment, and another print. `health = unit.health` lowers to `sensor health unit @health`, reading the unit stored in the `unit` variable, not `@unit`. If no usable unit exists (neither an idle one nor one already carrying `myFlag`), `unit` becomes `null`; reading health is then pointless, so check before issuing commands.
+The first line is the card; the next three are a plain `print`, an `Expr` assignment, and another `print`. Notice that `health = unit.health` lowers to `sensor health unit @health`, which reads from your `unit` variable directly. If no usable unit is available (neither an idle one nor one already carrying `myFlag`), `unit` becomes `null`—so we recommend checking for `null` before issuing commands.
 
-The claim handshake looks like this (excerpt):
+When the card claims a fresh idle unit, the handshake excerpt looks like this:
 
 ```mlog
 set held @unit
@@ -97,54 +95,54 @@ end
 end
 ```
 
-This is only the “remember the candidate, write the flag, end the pass” part; the real product has scanning, confirmation, and jumps around it. `end` is not a sleep: the first `end` sends execution back to the top of the program; with the default one instruction per tick, the next tick restarts from the top and the card confirms only when execution reaches it again; a higher instructions-per-tick may continue from the top in the same tick. The last three lines have no jump pointing at them. The real confirmation happens on the next entry into the card through the `held` branch: `ubind held`, read the flag, and `take` if it is still `myFlag`. The [compilation companion](unit-control-compilation.md) walks through it.
+This snippet shows only the "remember the candidate, stamp the flag, and end the current pass" core; the full compiled card wraps scanning, confirmation, and jumps around it. Watch out for how `end` works here: the first `end` immediately sends execution back to the top of the program. At the default one instruction per tick, the next tick restarts from instruction `0`, and confirmation happens when execution reaches the card again; at a higher instructions-per-tick setting, the processor can restart from the top within the same tick. The trailing three `end` lines have no jump pointing at them. The real confirmation happens on the next entry into the card through the `held` branch: `ubind held`, read `@flag`, and jump to `take` if it still equals `myFlag`. We walk through every single line of this handshake in the [compilation companion](unit-control-compilation.md).
 
-## unitnext: the next idle unit
+## `unitnext`: the next idle unit
 
-The card is “Control Next Idle Unit”:
+In the editor, this card is **Control Next Idle Unit**:
 
 ```text
 unitnext @flare scout
 ```
 
-It shares the scan, skip, and claim logic with `unitbind`, but the goal is different: `unitbind` says “I want this one”, while `unitnext` says “give me the next idle one”.
+`unitnext` shares the same scan, skip, and claim machinery as `unitbind`, with a different goal: `unitbind` sticks to one unit, while `unitnext` rotates through idle units and hands you a fresh one each time.
 
-How it does that:
+Here is how it pulls that off:
 
-- it also has a one-shot `held` confirmation branch: if the previous pass claimed a unit and has not handed it over yet, `ubind held` binds it again, and if the flag is still `myFlag`, the unit goes into `scout`;
-- after handing it over, it immediately runs `set held null`, so the next call does not stick to that unit and scans again;
-- the scan skips every unit with a nonzero flag, including units you already own, and only takes a flag-0 unit with `@controlled == 0`.
+- It uses a one-shot `held` confirmation branch at the top: if the previous pass claimed a candidate and has yet to deliver it, `ubind held` rebinds it, checks that `@flag` still equals `myFlag`, and writes it into `scout`.
+- Right after handing the unit over, it runs `set held null`, clearing its memory so the next call scans fresh.
+- Its scan skips every unit with a nonzero flag—including units you already own—and claims only a flag-`0` unit with `@controlled == 0`.
 
-Repeating the card therefore walks the vanilla `ubind` cursor and takes one new idle unit at a time; units you already took stay in your fleet and are not handed over again. Use `unitfree` to give one back. If every `@flare` is already claimed by some processor, the scan takes the failure branch and sets `scout` to `null`.
+Calling `unitnext` repeatedly walks the vanilla `ubind` cursor and claims one new idle unit per round; units you already claimed remain in your fleet and stay out of future `unitnext` results until you release them with `unitfree`. If every `@flare` is already taken, the card takes the failure branch and sets `scout` to `null`.
 
-> “One-shot” is the key difference: `unitbind` keeps `held` as long-term memory, while `unitnext` uses it once. After confirming and handing over, it clears `held` and scans again. Both confirm on the next entry into the card, but only `unitbind` keeps reusing the same unit.
+> **One-shot vs. sticky:** `unitbind` keeps `held` as long-term memory so it keeps returning to the same unit, while `unitnext` treats `held` as a one-shot receipt—confirming the unit on the next entry, delivering it, and clearing `held` so the following call moves on to the next idle unit.
 
-## unitfree: release only your own
+## `unitfree`: release only your own
 
-The card is “Release Unit”:
+In the editor, this card is **Release Unit**:
 
 ```text
 unitfree unit
 ```
 
-It binds the named unit with `ubind unit`, then releases it only when all three conditions hold: the unit exists, it is not dead, and its flag is exactly `myFlag`. On release it:
+`unitfree` binds the unit stored in `unit` via `ubind unit`, then checks three conditions: the unit exists, it is alive (`@dead == 0`), and its flag equals `myFlag` exactly. When all three hold, it performs three cleanup steps:
 
-- writes flag `0`;
-- runs `ucontrol unbind` to drop logic control;
-- sets the variable to `null`.
+- Sets the unit's flag back to `0`.
+- Runs `ucontrol unbind` to drop logic control.
+- Sets your variable to `null`.
 
-It does not touch a unit that is not yours:
+Any unit outside your processor's ownership is left completely untouched:
 
-- `null` variable: skip;
-- dead unit: skip;
-- flag `0` (idle) or another processor's flag: skip;
-- a custom flag you wrote with `ucontrol flag`: not `myFlag`, so skip.
+- `null` variable: skipped.
+- Dead unit: skipped.
+- Flag `0` (idle) or another processor's flag: skipped.
+- A custom flag you wrote manually with `ucontrol flag`: differs from `myFlag`, so skipped.
 
-That last point matters: `unitfree` is not a universal flag cleaner. If you wrote a custom flag, bind the unit yourself and run `ucontrol flag 0 0 0 0 0` to make it idle again.
+Keep that last case in mind: `unitfree` only releases units stamped with this processor's `myFlag`. If you wrote a custom flag yourself, bind the unit manually and run `ucontrol flag 0 0 0 0 0` to return it to idle.
 
-## unitfor: a counted group
+## `unitfor`: a counted group
 
-The card is “Control Units”:
+In the editor, this card is **Control Units**:
 
 ```text
 unitfor <count> <type> <variable> <destIndex>
@@ -159,11 +157,11 @@ blockend
 | `variable` | Loop variable, pointing at one unit per iteration |
 | Body | Your loop body; `break` and `continue` work |
 
-The trailing `<destIndex>` is an internal destination index; the editor card does not show it. Text import needs an integer at the end (for example `0`), and the compiler recomputes it from `blockend`. It is not a field you need to understand.
+The trailing `<destIndex>` is an internal destination index hidden by the editor card. Text import expects an integer at the end (such as `0`), and the compiler always recomputes it from `blockend`, so you can safely ignore its value.
 
-The card works in two phases: first it counts how many units of the type you already own, then it hands units to the body within that allowance. The full mechanism is in the [compilation companion](unit-control-compilation.md). For now, remember: each pass handles at most `count` units, and empty slots are filled by claiming idle units.
+Under the hood, `unitfor` runs in **two phases**: first it counts how many units of that type you already own, and then it delivers up to `count` units to your loop body, claiming idle units to fill any remaining slots. We break down every jump of the two-phase loop in the [compilation companion](unit-control-compilation.md).
 
-Example:
+Here is a practical example:
 
 ```text
 unitfor 8 @poly unit 42
@@ -173,17 +171,17 @@ unitfor 8 @poly unit 42
 blockend
 ```
 
-The `42` is the internal destination index; the compiler recomputes it from `blockend`, so it does not change what the program does, and the editor card does not show it.
+(That `42` is just the internal destination index; the compiler recomputes it from `blockend`, and the editor card hides it.)
 
-This runs the body for up to 8 owned `@poly` units: print the unit, read health, print health. If you own none and there is no idle unit to claim, the body does not run at all. When idle units exist, the card claims them first; that claim sends execution back to the top, and with the default one instruction per tick the next tick restarts from the top. The units are handed to the body only after the card is reached again and recounts.
+This loop runs the body for up to 8 owned `@poly` units—printing each unit, reading its health, and printing the health. If you own zero `@poly` and no idle ones exist, the body is skipped completely. Whenever idle units are available to fill open slots, claiming one triggers `end` and sends execution back to the top; at the default one instruction per tick, the next tick restarts from instruction `0`, recounts your fleet, and then delivers the units to the body.
 
-`break` leaves the whole block. `continue` skips the rest of the current body, but that unit still counts as processed (the compilation companion shows the jump to the counting step).
+Inside the body, `break` exits the entire `unitfor` block immediately, while `continue` skips the rest of the current iteration and still counts that unit as processed (jumping straight to the counter increment, as shown in the compilation companion).
 
-There is one easily missed behavior: **the program itself keeps starting over, and claiming a new unit makes the current pass end early.** The card recomputes its own state, but your body may see already-processed units again. Write the body so it can run repeatedly (issue commands, read state); do not rely on one-time accumulation. If you need statistics, guard or mark them inside the body, or put the accumulator somewhere that tolerates re-entry.
+Watch out for one subtle side effect: **claiming a new unit restarts the program mid-pass.** `unitfor` cleanly recomputes its own internal state on re-entry, which means your loop body can visit already-processed units again before a pass finishes. We recommend writing idempotent loop bodies (issuing movement/target commands or reading live state) and avoiding one-shot accumulators right inside the loop. If you need to tally totals across the fleet, guard or tag counted units inside the body, or structure your accumulator to handle restarts gracefully.
 
-Also, `unitfor` does not clear the loop variable when there are no units; it keeps the previous value (the unset variable reads as the number `0`). Do not test “variable is `null`” to decide whether the group was empty.
+Also note that when zero units are available, `unitfor` leaves the loop variable holding its previous value (an unset variable reads as `0`). Avoid testing `unit == null` to detect an empty fleet; if you need to know whether the body ran, set a flag variable before the loop and flip it inside the body.
 
-## What the processor sees
+## Processor state
 
 | Name | What it is | When it changes |
 | --- | --- | --- |
@@ -194,62 +192,71 @@ Also, `unitfor` does not clear the loop variable when there are no units; it kee
 | `unit.controlled` / `@controlled` | `0` means no logic/player/command controller; nonzero means controlled | When control changes |
 | `@thisx` / `@thisy` | Processor tile coordinates | When the processor is placed elsewhere |
 
-The important distinction is `@unit` versus `unit`:
+Pay close attention to the difference between `@unit` and your variable `unit`:
 
-- `@unit` is vanilla's bound unit; `ubind` and the cards change it;
-- `unit` is your variable; only a card or your own code writes it;
-- a later `ubind` may change `@unit`, but `unit` still points at the old unit;
-- `ucontrol` acts on `@unit`, so to command the unit in `unit`, first run `ubind unit`, or read its properties through the variable as in `unit.health`.
+- `@unit` is vanilla Mindustry's currently bound unit; every `ubind` and unit-control card updates it.
+- `unit` is your ordinary variable; only a card's assignment or your own code changes it.
+- A later `ubind` moves `@unit` elsewhere while `unit` keeps pointing at the unit you stored.
+- `ucontrol` always acts on `@unit`. To issue orders to the unit stored in `unit`, run `ubind unit` first; to read its properties, you can access the variable directly (for example, `unit.health`).
 
-When `unitbind` fails, it only guarantees that your variable is `null`; it does not guarantee that `@unit` is `null`. `@unit` may still point at the last scanned unit. Check the variable before issuing commands, and re-bind if needed.
+When `unitbind` fails to find a unit, it guarantees that your variable `unit` is set to `null`, whereas `@unit` may still hold whichever unit was scanned last. Always check your variable before issuing commands, and rebind with `ubind unit` when needed.
 
 ## Pitfalls
 
-- **Do not write your own flag on the same units.** The protocol treats any nonzero flag as “owned by someone”. With a custom flag, `unitfor` treats those units as neither “mine” nor “idle” and skips them; `unitfree` will not clean them either. Clear the flag manually to recover.
-- **`unitbind` sticks, `unitnext` does not.** Both use `held` to confirm across ticks; `unitbind` keeps `held` pointing at the unit after confirmation and prefers it next time, while `unitnext` clears `held` in `take`, so the next call scans again and skips units you already own.
-- **`unitfree` releases only your own.** Foreign flags, custom flags, and dead units are skipped; it is not a universal flag cleaner.
-- **`@controlled` blocks claiming, not reuse.** A unit that already carries `myFlag` is reused by `unitbind` and delivered by `unitfor` even if a player or a command has taken it over; `@controlled` is only checked when the card considers pulling in a strange unit. And owning the flag is not the same as owning control: `ucontrol` commands on a player-controlled unit do nothing.
-- **Placing the processor elsewhere changes the flag.** The flag comes from `@thisx` / `@thisy`; after you tear the processor down and rebuild it elsewhere, old units still carry the old flag, and the new position sees them as someone else's. Release first or clear the flags.
-- **Variables can be `null`.** `unitbind` sets `null` when nothing is found; `unitfor` keeps the old value when the group is empty. Check before `ucontrol`.
-- **`end` is not a sleep.** Vanilla `end` ends the current pass and sends `@counter` to the instruction count; the next `runOnce` starts again at the top. With the default one instruction per tick, that means the next tick restarts from the top; with a higher instructions-per-tick and budget left over, it may continue from the top within the same tick. Only the first `end` is reached; the other three have no jump pointing at them; four `end` lines are not four ticks. The real confirmation happens when the card is entered again and the reuse branch runs (`unitfor` recounts). See the [compilation companion](unit-control-compilation.md).
-- **Multiplayer/vanilla.** The saved product is plain vanilla mlog; other clients need no mod. But the cards exist only in the LogicSugar editor; a vanilla client sees a long list of instructions, not four cards.
-- **Reloading does not keep hidden variables.** `held` and the other `__ls_ub_*` variables are ordinary variables and return to their initial values after a processor reload or a move to another processor. Unit flags are not cleared by a processor reload. Do not treat reload as a release.
+- **Avoid writing custom flags on managed units.** The protocol treats every nonzero flag as owned by someone. If you stamp a custom flag on a unit, `unitfor` sees it as foreign and skips it, and `unitfree` skips it too. To recover, bind the unit manually and clear its flag to `0`.
+- **Remember sticky vs. one-shot behavior.** Both `unitbind` and `unitnext` use `held` to confirm a claim on the next entry. `unitbind` keeps `held` pointing at the unit after confirmation so it sticks to that unit, whereas `unitnext` clears `held` inside `take` so the following call scans for the next idle unit and skips units you already own.
+- **Keep `unitfree`'s scope in mind.** `unitfree` releases only live units carrying this processor's `myFlag`; foreign flags, custom flags, and dead units are skipped.
+- **Watch how `@controlled` interacts with ownership.** A unit already carrying `myFlag` is reused by `unitbind` and delivered by `unitfor` even if a player or command order has taken over—`@controlled` is checked only when considering an unowned unit for a fresh claim. Keep in mind that owning the flag differs from holding active control: `ucontrol` commands sent to a player-controlled unit have no effect.
+- **Release units before moving a processor.** Because `myFlag` comes from `@thisx` and `@thisy`, tearing down a processor and rebuilding it on another tile gives it a brand-new flag. Any units still carrying the old flag now look like another processor's fleet. Release them with `unitfree` first, or clear their flags manually.
+- **Check your variables before `ucontrol`.** `unitbind` sets your variable to `null` when nothing is found, while `unitfor` keeps whatever value the variable held before. Guard your commands accordingly.
+- **Understand what `end` actually does.** Vanilla `end` terminates the current pass by setting `@counter` to the instruction count, so the next `runOnce` restarts at instruction `0`. At the default one instruction per tick, that restart happens on the next tick; with a higher instructions-per-tick setting and remaining budget, execution can restart within the same tick. Only the first `end` executes—the trailing three have no jump pointing at them—so all four `end` lines together act as a single jump back to the top with zero built-in tick delay. Real confirmation happens when execution re-enters the card and runs the reuse branch (or `unitfor`'s recount). See the [compilation companion](unit-control-compilation.md) for the full trace.
+- **Know what vanilla clients see.** The compiled output is 100% vanilla mlog, so teammates in multiplayer need no mod to run your processor. In a vanilla editor, however, they will see the full expanded mlog instructions while LogicSugar users see the four compact cards.
+- **Do not treat a processor reload as a release.** `held` and the other `__ls_ub_*` helpers are ordinary mlog variables; reloading or moving the code resets those variables to their initial values, while the unit flags themselves remain stamped on the units in the world.
 
 ## Budget
 
-The processor hard limit is 1000 instructions. These cards are not sugar for one `ubind`; they expand a full claim protocol, and they eat into the budget quickly.
+Every Mindustry processor has a hard cap of **1000 instructions**. Because each unit-control card expands into a complete flag-claiming protocol, stacking several cards eats through that budget quickly.
 
-At this chapter's example size (one card plus the body, plus the program-level `set @counter 0`, carrier excluded), `unitbind` / `unitnext` / `unitfree` / `unitfor` are roughly 53 / 51 / 14 / 65 lines. That is a reading aid, not a constant: type names, variable names, and the body change the count; label lines do not consume instruction slots, the instructions do, and every `jump` is one instruction. Every extra statement in a `unitfor` body adds that statement's own lowering, and nesting or stacking cards burns the budget quickly.
+At this chapter's example sizes (one card, its example body, and the program-level `set @counter 0`, excluding the carrier), the compiled line counts come out to roughly:
 
-Vanilla `LParser` also caps jump locations at 500, and labels in these cards count against that. With heavy stacking, you may hit the label cap before the 1000-instruction cap.
+- `unitbind`: ~53 lines
+- `unitnext`: ~51 lines
+- `unitfree`: ~14 lines
+- `unitfor`: ~65 lines
 
-Compiling past the limit is an error; LogicSugar has no switch to raise it. Switch to the Original view and count, or read the compile error.
+Treat those numbers as a rough reading aid: unit type names, variable names, and your loop body all shift the total. Label lines take zero instruction slots, whereas every executable instruction—including every `jump`—counts toward the 1000-line limit. Every statement inside a `unitfor` body adds its own lowered instructions, so nesting or stacking multiple unit-control cards adds up fast.
 
-## Verifying it yourself
+Watch out for a second limit as well: vanilla `LParser` caps jump labels at **500**, and every internal label generated by these cards counts against that cap. Heavy card stacking can hit the 500-label ceiling even before you reach 1000 instructions.
 
-1. Place one card in the editor and save once.
-2. Switch to the Original view and compare with the full listing in the [compilation companion](unit-control-compilation.md). Start with the three `myFlag` lines, then follow `ubind` / `sensor` / `ucontrol` / `jump`.
-3. Use the editor's copy-compiled-code button to paste the product into a normal processor. If it parses and runs, it does not depend on the mod.
-4. To check the carrier, reopen the save: the cards should still be there. Delete both the trailing `set __ls_sugar "..."` line and the `# @logic-sugar-v2` marker block, then reopen to exercise inference: LogicSugar tries to recover the cards from the `__ls_ub_*` names and exact sequence; if it cannot, it shows vanilla instructions.
-5. To check that units are not stolen, run the same `unitbind @poly unit` on two processors and see whether they end up with different units.
+Exceeding either limit fails at compile time, and LogicSugar provides no switch to bypass vanilla caps. When a program grows tight, switch to the **Original** view to inspect the exact instruction count or check the compiler error directly.
+
+## Verification
+
+Try these five quick checks in-game to build confidence in how the cards behave:
+
+1. Place one unit-control card in the editor and save once.
+2. Switch to the **Original** view and compare it against the full listing in the [compilation companion](unit-control-compilation.md)—start with the three `myFlag` lines at the top, then follow `ubind`, `sensor`, `ucontrol`, and `jump`.
+3. Click the editor's copy-compiled-code button and paste the output into a plain vanilla processor. When it parses and runs cleanly, you have proof it has zero mod dependency.
+4. Reopen the save to confirm the carrier restores your cards. Then delete both the trailing `set __ls_sugar "..."` line and the `# @logic-sugar-v2` marker block and reopen again to test inference: LogicSugar matches the `__ls_ub_*` names and exact instruction sequence to rebuild the cards, and falls back to vanilla instructions whenever the pattern differs.
+5. Run the same `unitbind @poly unit` program on two processors side by side and watch them settle on two different `@poly` units without stealing from each other.
 
 ## Summary and questions
 
-The point of the four cards is the flag-claim protocol, not `ubind` itself:
+The real value of these four cards lies in their shared **flag-claim protocol**:
 
-- `unitbind` keeps one unit stable;
-- `unitnext` uses a one-shot `held` confirmation, clears it after handing the unit over, and scans for the next idle unit on the next call;
-- `unitfree` releases only your own;
-- `unitfor` processes a group by count and fills empty slots with idle units.
+- `unitbind` claims and sticks to one stable unit.
+- `unitnext` uses a one-shot `held` confirmation, clears `held` after delivery, and scans for the next idle unit on the following call.
+- `unitfree` releases only live units carrying this processor's `myFlag`.
+- `unitfor` manages a counted group in two phases and claims idle units to fill open slots.
 
-The product is plain vanilla mlog; the card identity lives in the carrier. Without a carrier, LogicSugar tries to infer the cards from the fixed `__ls_ub_*` lowering, and keeps vanilla when the shape does not match.
+The compiled output is plain vanilla mlog, while card identity travels inside the carrier. When the carrier is absent, LogicSugar attempts to infer the cards from the fixed `__ls_ub_*` lowering and keeps the code as vanilla instructions if anything deviates.
 
 Two questions to check your understanding:
 
-1. Why does `unitfor` count first and claim later, instead of claiming during the first scan?
-2. If you write `total = 0` before a `unitfor` and add to `total` inside the body, what happens when claiming a new unit sends execution back to the top mid-pass?
+1. Why does `unitfor` run a census phase to count owned units first, and wait until the second phase to claim idle units?
+2. Suppose you write `total = 0` right before a `unitfor` and add to `total` inside the loop body. What happens to `total` if claiming an idle unit sends execution back to the top mid-pass?
 
-For the instruction-by-instruction view, continue with the [compilation companion](unit-control-compilation.md).
+Ready to read every single lowered instruction, label, and jump? Continue to the [compilation companion](unit-control-compilation.md).
 
 ## Related docs
 

@@ -1,12 +1,14 @@
 # LogicSugar Advanced Tutorial
 
-For players who already use LogicSugar if / for / while and Expr expressions, but are not sure which structure or card fits a given job.
+Welcome to the LogicSugar Advanced Tutorial — your field guide to data structures, combined memory, and unit management in Mindustry logic. If you already feel comfortable writing `if` / `for` / `while` loops and `Expr` expressions, and now want a clear map of which structure or card fits each job, you are in the right place. This index introduces the shared compile-time rules behind every card, maps out all chapters, and helps you pick the right tool before you drop a single instruction into a processor.
 
-Each chapter covers one topic: when to use it, the declaration card or card fields, a function table, the lowered mlog with line-by-line notes, complexity or instruction budget, and practical caveats. Examples assume you know how to place cards and switch between the Original and Sugar views; the Sugar source lines shown in the examples can also be pasted as text (a `x = expr` line imports as an Expr card).
+Each chapter walks through one topic at a steady pace: when to reach for it, the declaration card and fields, a function reference, lowered vanilla mlog with walkthrough notes, complexity and instruction budgets, and practical pitfalls to watch out for. We assume you already know how to place cards and toggle between the **Original** and **Sugar** views. You can also paste any Sugar source snippet from these pages straight into the processor code field — a line like `x = expr` imports directly as an `Expr` card.
 
 > Chinese version: [../README.md](../README.md). Feature overview: [README.md](../../../README.md). Compiler and expression details: [architecture.md](../../architecture.md).
 
 ## Chapter map
+
+Here is the full lineup of structures and topics we cover across the series. Bookmark this table whenever you want to jump straight to a specific card:
 
 | Structure / topic | One-liner | Typical calls | Chapter |
 | --- | --- | --- | --- |
@@ -25,60 +27,67 @@ Each chapter covers one topic: when to use it, the declaration card or card fiel
 | Chain | free list plus node links | `chain_init` `chain_alloc` `chain_get` `chain_link` | [chain.md](chain.md) |
 | Combined memory | several equal blocks as one logical address space | `read x mem i`, `buf[i]` (array memory = mem) | [span.md](span.md) |
 | Unit classification | filter units by vanilla family / tier / planet | `unit_family` `unit_tier` `unit_planet` | [unit-classification.md](unit-classification.md) |
+| Unit control | claim, bind, loop over, and release units with a flag | `unitbind` `unitnext` `unitfor` `unitfree` | [unit-control.md](unit-control.md) |
+| Unit control compilation | vanilla instructions emitted by the four cards | — | [unit-control-compilation.md](unit-control-compilation.md) |
+| Language specification | full grammar, control flow, Expr/exprsc & v5 ABI | Formal reference (ZH) | [../../spec.md](../../spec.md) |
 
 > Note: the editor menus and cards use the new names (e.g. `stack_push`); the old short names (e.g. `spush`) still parse in existing saves, and new cards are always written with the new names.
 
-See the selection guide below if you are not sure what these structures are.
+If those names feel a bit dense on a first pass, jump straight to the [Selection guide](#selection-guide) below to match your factory problem to the right structure.
 
 ## Common concepts
 
-### Declaration cards are compile-time metadata
+Before we dive into individual chapters, let's get six foundational rules straight. Every data structure in LogicSugar follows these exact mechanics, so learning them once pays off across the entire series.
 
-The declaration cards array / matrix / span / record / stack / queue / deque / bitset / map / uset / list / heap / chain do not emit any mlog lines. They tell LogicSugar which name maps to which memory range and which compile-time facts hold. The product contains only vanilla instructions such as op / read / write / jump / funccall / sensor / end.
+### Declaration cards
 
-Consequences:
+Think of a declaration card as a blueprint sticky note for the compiler. The cards `array`, `matrix`, `span`, `record`, `stack`, `queue`, `deque`, `bitset`, `map`, `uset`, `list`, `heap`, and `chain` are pure **compile-time metadata**: they emit zero mlog lines of their own. They tell LogicSugar which name owns which memory range and which compile-time rules apply, while the compiled output contains strictly vanilla instructions (`op`, `read`, `write`, `jump`, `funccall`, `sensor`, `end`).
 
-- Saved programs parse and run on any vanilla client, in single player and on multiplayer servers.
-- Reopening a processor restores declaration cards from the Sugar carrier. Plain hand-written mlog without a carrier never grows data-structure cards.
-- Names and ranges exist only at compile time and do not consume processor runtime memory.
+What this means in practice:
 
-### Memory blocks, addresses and capacity
+- **Full vanilla compatibility**: saved programs parse and run cleanly on any vanilla client, both in single player and on multiplayer servers.
+- **Carrier-based restoration**: reopening a processor restores your declaration cards from the **Sugar carrier**, while plain hand-written mlog without a carrier stays plain mlog.
+- **Zero runtime overhead**: names and ranges live purely at compile time and consume zero processor runtime memory.
 
-The memory field names the memory block variable that holds the data. Capacity comes from the block the variable is **actually linked to** (name the block with the link tool); the name table is only a fallback for when no processor context is available:
+### Memory blocks and capacity
+
+Every memory-backed card takes a `memory` field naming the memory block variable that stores your data. LogicSugar determines capacity from the block the variable is **actually linked to** (named via the link tool); the fallback table below only kicks in when no processor context is available:
 
 | Name | Example | Guessed capacity (slots) | Note |
 | --- | --- | --- | --- |
-| cellN | cell1 | 64 | most common; a **world-cell is also linked as cellN but holds 512**, and the linked block wins |
-| bankN | bank1 | 512 | large |
-| worldN | world1 | 512 | world processor rules may apply; vanilla rarely produces this name |
-| other | mem | not checked | the name carries no capacity, so the check is skipped |
+| `cellN` | `cell1` | 64 | most common; a **world-cell is also linked as `cellN` but holds 512**, and the linked block wins |
+| `bankN` | `bank1` | 512 | large |
+| `worldN` | `world1` | 512 | world processor rules may apply; vanilla rarely produces this name |
+| other | `mem` | skipped | the name carries no capacity, so the check is skipped |
 
-base is the starting physical address. size / capacity / words / rows x cols is the occupied length. base + length beyond the capacity is a compile error. A resolved link always wins (so world-cell and modded memory blocks are judged by their real slot count); only when no link can be resolved at all does the guessed table above apply, and the error then says the capacity is `inferred from the variable name`.
+Here is how range checking works: `base` is the starting physical address, and `size` / `capacity` / `words` / `rows x cols` is the occupied length. Whenever `base + length` exceeds the block's capacity, LogicSugar stops you with a compile error. A resolved link always takes precedence — so `world-cell` blocks and modded memory blocks are checked against their real slot count. Only when no link can be resolved at all does the guessed table above apply, and any error message explicitly notes that the capacity was `inferred from the variable name`.
 
-All array/matrix/record/container memory accesses stay inside that range. Overlaps between different modules are not rejected automatically; see the caveats in each chapter.
+All memory-backed structures (`array`, `matrix`, containers, and so on) stay strictly inside their declared range, while `record` compiles down to ordinary processor variables and uses zero memory cells. Watch out for overlapping ranges across different modules: cross-module overlaps stay unchecked automatically, so keep a mental map (or a quick comment) of your memory layout. Starting in Mindustry `v160.1+`, any out-of-range memory `read` (including the `-1` empty-container sentinel address) returns `null` (earlier versions returned `NaN`).
 
-The memory name can also be a `span` (several blocks combined into one logical address space): in `array buf big 0 128` the memory is the span name `big`, the `buf[i]` sugar keeps working, and `SpanAccess` converts the access into "which block + slot". Its logical capacity is `N * C`, and the per-block capacity of the span's own members uses the table above too — see [span.md](span.md).
+You can also pass a `span` name in the `memory` field to stitch several equal-sized blocks into one logical address space. For example, in `array buf big 0 128`, `big` is a `span`, your `buf[i]` syntax keeps working seamlessly, and `SpanAccess` translates each access into "which block + which slot." Its logical capacity is `N * C`, and each member block's capacity follows the same resolution rules above — see [span.md](span.md) for the full breakdown.
 
 ### Names and reserved prefix
 
-- Names must be unique inside one module. Cross-module checks are best effort, and cross-module overlaps/duplicates are a known limitation.
-- A name must not collide with array / matrix / user functions.
-- The __ls_ prefix is reserved for LogicSugar hidden state variables and injected functions.
+Keep your naming tidy from the start to avoid head-scratching compile errors:
+
+- **Unique per module**: give every declaration a distinct name within a module. Cross-module checks are best effort, and cross-module overlaps or duplicates remain a known limitation.
+- **No collisions**: keep structure names distinct from `array`, `matrix`, and user-defined function names.
+- **Reserved `__ls_` prefix**: avoid starting any variable, structure, or field name with `__ls_`, which LogicSugar reserves for hidden state variables and injected functions.
 
 ### Two spellings in Expr mode
 
-Most read operations have two equivalent spellings:
+When reading values in `Expr` mode, you can choose between two equivalent spellings:
 
 ```text
 intrinsic form:  stack_top(s)  vector_at(list, i)     map_get(m, 1)
 getter sugar:    s.top()       list[i] / list.get(i)
 ```
 
-Method/index sugar covers read-only getters, including injected-function backed `map.get` / `set.has` / `vector_find` / `bitset_count` / `chain_next` / `chain_len` (see the table below). Writes and push/pop/clear operations still use the intrinsic form.
+Method and index sugar covers read-only getters, including injected-function-backed calls like `map.get`, `set.has`, `vector_find`, `bitset_count`, `chain_next`, and `chain_len` (full reference table below). For writes, pushes, pops, and clears, always use the intrinsic function form.
 
 ### Hidden state variables
 
-Stack, queue, deque, list, heap and chain keep runtime state in ordinary mlog variables with the __ls_ prefix:
+Containers that track dynamic size or pointers (`stack`, `queue`, `deque`, `list`, `heap`, `chain`) store their runtime state in ordinary mlog variables prefixed with `__ls_`:
 
 ```text
 stack s  -> __ls_stk_s_top
@@ -89,63 +98,69 @@ heap h   -> __ls_hep_h_count
 chain c  -> __ls_chn_c_head / _free
 ```
 
-They are hidden from the in-game variable list by default (the hide __ls_ internals setting) but remain visible in the Original view.
+By default, the **hide `__ls_` internals** setting keeps these variables out of your in-game variable list so debugging stays clean, while they remain fully visible whenever you inspect the **Original** view.
 
-### State is not persisted across reloads
+### State across reloads
 
-Hidden state variables are ordinary processor variables. Reloading the processor, a save round trip, or moving the program to another processor resets them to the unset value 0, while the memory block keeps its contents.
+Watch out for this classic Mindustry gotcha: hidden state variables are ordinary processor variables. Reloading a processor, round-tripping a save, or copying the program to a new processor resets all of them to `0`, while the linked memory block preserves whatever numbers were written to it.
 
-- stack / queue / deque / list / heap: starting from length 0 is safe. If old data remains in memory, call stack_clear / queue_clear / deque_clear first or reset the counter yourself.
-- map / set / chain: the unset state is misread as valid data (slot 0 or node 0). Call map_clear(m) / set_clear(s) / chain_init(c) before first use.
-- map / uset keep keys and values in memory, so they survive a reload, but they still require explicit initialization.
+Handle startup explicitly by category:
 
-### Complexity and the instruction budget
+- **`stack` / `queue` / `deque` / `list` / `heap`**: starting at length `0` is safe. If stale data could linger in memory, we recommend calling `stack_clear` / `queue_clear` / `deque_clear` on startup or resetting your counters explicitly.
+- **`map` / `set` / `chain`**: an uninitialized `0` state gets read as valid data (slot `0` or node `0`). Always call `map_clear(m)` / `set_clear(s)` / `chain_init(c)` before first use.
+- **`map` / `uset` persistence**: both store keys and values inside the memory block so their contents survive reloads, and they still require explicit initialization before first use.
 
-The processor hard limit is 1000 instructions. Complexity decides whether a design fits:
+### Complexity and instruction budget
+
+Every Mindustry processor enforces a hard limit of **1000 instructions**, and your algorithm's complexity determines whether a design runs smoothly or hits that ceiling:
 
 | Complexity | Meaning | Examples |
 | --- | --- | --- |
-| O(1) | a few fixed instructions | `vector_at`, `stack_top`, `queue_push`, `bitset_test` |
-| O(log n) | halving or tree height | `heap_push`, `heap_pop` |
-| O(n) | scan all elements | `vector_find`, `vector_insert`, `vector_erase`, `chain_len` |
-| O(n^1.5) ~ O(n^2) | Shell sort | `array_sort` / `array_sort_desc` |
-| O(capacity) | scan the whole table or range | `map_size`, `map_clear`, `set_size`, `set_clear`, `chain_init` |
+| `O(1)` | a few fixed instructions | `vector_at`, `stack_top`, `queue_push`, `bitset_test` |
+| `O(log n)` | halving or tree height | `heap_push`, `heap_pop` |
+| `O(n)` | scan all elements | `vector_find`, `vector_insert`, `vector_erase`, `chain_len` |
+| `O(n^1.5) ~ O(n^2)` | Shell sort | `array_sort` / `array_sort_desc` |
+| `O(capacity)` | scan the whole table or range | `map_size`, `map_clear`, `set_size`, `set_clear`, `chain_init` |
 
-> A **hit** on `map_get` / `map_contains` / `set_add` / `set_contains` averages close to O(1); a **miss or a new-key insert is always Theta(capacity)** because probing cannot stop at an empty slot.
+> A **hit** on `map_get` / `map_contains` / `set_add` / `set_contains` averages close to `O(1)`; a **miss or a new-key insert is always `Theta(capacity)`** because linear probing scans through the entire table to verify absence.
 
-> Looping algorithms (hash probing, sorting, heap sift, chain traversal) become one shared __ls_builtin_* subroutine in normal mode. Inline mode copies the body at every call site, so watch the 1000-instruction limit in large programs.
+> Looping algorithms (hash probing, sorting, heap sift, chain traversal) compile into one shared `__ls_builtin_*` subroutine in normal mode. Inline mode copies the body at every call site, so watch the 1000-instruction limit closely in large programs.
 
 ### Method and index sugar
 
+Prefer whichever style reads cleanest in your expressions — here is the exact mapping from sugar to intrinsic calls:
+
 | Structure | Sugar | Equivalent |
 | --- | --- | --- |
-| list | `l[i]`, `l.get(i)` | `vector_at(l, i)` |
-| list | `l.find(v)` / `l.indexOf(v)` | `vector_find(l, v)` |
-| list / heap | `l.size()` / `l.length()` / `l.count()`, `h.size()` | `vector_size(l)` / `heap_size(h)` |
-| stack | `s.top()`, `s.peek()`, `s.size()` / `s.count()` | `stack_top(s)` / `stack_size(s)` |
-| queue | `q.front()`, `q.peek()`, `q.size()` / `q.count()` | `queue_front(q)` / `queue_size(q)` |
-| deque | `d.front()`, `d.back()`, `d.size()` / `d.count()` | `deque_front(d)` / `deque_back(d)` / `deque_size(d)` |
-| bitset | `b[i]`, `b.test(i)`, `b.get(i)`, `b.count()` | `bitset_test(b, i)` / `bitset_count(b)` |
-| chain | `c[i]`, `c.get(i)`, `c.head()`, `c.next(i)`, `c.len()` | `chain_get(c, i)` / `chain_head(c)` / `chain_next(c, i)` / `chain_len(c)` |
-| map | `m[k]`, `m.get(k)`, `m.has(k)`, `m.size()` | `map_get(m, k)` / `map_contains(m, k)` / `map_size(m)` |
-| uset | `s.has(v)`, `s.size()` | `set_contains(s, v)` / `set_size(s)` |
+| `list` | `l[i]`, `l.get(i)` | `vector_at(l, i)` |
+| `list` | `l.find(v)` / `l.indexOf(v)` | `vector_find(l, v)` |
+| `list` / `heap` | `l.size()` / `l.length()` / `l.count()`, `h.size()` | `vector_size(l)` / `heap_size(h)` |
+| `stack` | `s.top()`, `s.peek()`, `s.size()` / `s.count()` | `stack_top(s)` / `stack_size(s)` |
+| `queue` | `q.front()`, `q.peek()`, `q.size()` / `q.count()` | `queue_front(q)` / `queue_size(q)` |
+| `deque` | `d.front()`, `d.back()`, `d.size()` / `d.count()` | `deque_front(d)` / `deque_back(d)` / `deque_size(d)` |
+| `bitset` | `b[i]`, `b.test(i)`, `b.get(i)`, `b.count()` | `bitset_test(b, i)` / `bitset_count(b)` |
+| `chain` | `c[i]`, `c.get(i)`, `c.head()`, `c.next(i)`, `c.len()` | `chain_get(c, i)` / `chain_head(c)` / `chain_next(c, i)` / `chain_len(c)` |
+| `map` | `m[k]`, `m.get(k)`, `m.has(k)`, `m.size()` | `map_get(m, k)` / `map_contains(m, k)` / `map_size(m)` |
+| `uset` | `s.has(v)`, `s.size()` | `set_contains(s, v)` / `set_size(s)` |
 
-Notes:
+A few quick rules to keep in mind:
 
-- If an array or matrix shares the name, `x[i]` is resolved as an array first.
-- Index sugar is read-only: `l[i] = v` is a compile error. Use `vector_set(l, i, v)` / `bitset_set(b, i)` / `chain_set(c, i, v)`.
-- The map / uset method sugar receiver must match the declaration card name; for `uset s ...` write `s.has(v)`.
+- If an `array` or `matrix` shares a name with another container, `x[i]` resolves as an array first.
+- Index sugar is read-only for containers: writing `l[i] = v` triggers a compile error. Use `vector_set(l, i, v)`, `bitset_set(b, i)`, or `chain_set(c, i, v)` for writes.
+- The `map` / `uset` method sugar receiver must match the exact declaration card name — for `uset s ...`, write `s.has(v)`.
 
 ### Text preview in the editor
 
-While a text field in the editor is focused, a read-only preview floats next to it and shows the text the game will render (your input is never rewritten):
+Whenever you focus a text field in the editor, a read-only preview floats right beside it showing how Mindustry will actually render your string (your raw input stays untouched):
 
-- Escapes: `\n`, `\"`, `\\`, `\uXXXX` — `"\u4F60\u597D"` previews as `"你好"`.
-- Icons: `:name:` entries of the game's own icon table, substituted by the game itself — `":duo:"` previews with that unit's icon (`print` output and message blocks use the same substitution).
+- **Escapes**: `\n`, `\"`, `\\`, `\uXXXX` — for example, `"\u4F60\u597D"` previews as `"你好"`.
+- **Icons**: `:name:` tokens from the game's icon table — for example, `":duo:"` previews with the Duo turret icon (matching `print` output and message blocks).
 
-The preview only applies to a complete quoted string. An unknown icon name is kept verbatim by the game, so no preview appears for it; if `\uXXXX` is unsupported by the running game build, the preview says so while `\n` still previews.
+The preview triggers on complete quoted strings. Any unknown icon name passes through verbatim with no preview box; if your current game build lacks `\uXXXX` support, the preview flags that while continuing to preview `\n`.
 
 ## Selection guide
+
+Unsure which structure fits your current build? Match your goal on the left to the chapter on the right:
 
 | You want | Use |
 | --- | --- |
@@ -168,7 +183,7 @@ The preview only applies to a complete quoted string. An unknown icon name is ke
 
 ## Unit-control cards
 
-The selection guide above is mostly about data structures; unit control is a separate track:
+While the table above focuses on memory and data structures, fleet automation has its own dedicated track:
 
 | Topic | One-liner | Chapter |
 | --- | --- | --- |
@@ -177,21 +192,22 @@ The selection guide above is mostly about data structures; unit control is a sep
 
 ## Unit classification
 
-Unit classification is an expression topic rather than a data structure: `unit_family` / `unit_tier` /
-`unit_planet` expand at compile time into ordinary `sensor` / `op` instructions keyed by the vanilla
-logic id, so the product stays plain vanilla mlog. Family/tier/planet semantics, constants and limits:
-[unit-classification.md](unit-classification.md).
+Unit classification lives in the expression layer: `unit_family`, `unit_tier`, and `unit_planet` expand at compile time into ordinary `sensor` / `op` instructions keyed by the vanilla logic ID, keeping your compiled program 100% vanilla mlog. Dive into family/tier/planet semantics, constants, and limits in [unit-classification.md](unit-classification.md).
 
-## Verifying the lowering yourself
+## Verifying the lowering
 
-1. Place the declaration card and the operation card (or write an Expr expression).
-2. Save once, switch to the Original view, and compare the instructions with the chapter example.
-3. To prove that no mod is needed, use the copy compiled code button and import the resulting vanilla mlog in a normal client.
+One of the fastest ways to build real intuition for LogicSugar is to inspect the generated mlog yourself:
 
-## Roadmap
+1. Place a declaration card alongside an operation card (or write an `Expr` expression).
+2. Save once, switch to the **Original** view, and compare the generated instructions against the chapter's walkthrough.
+3. Want proof that vanilla clients need zero mods? Hit the **copy compiled code** button and import the resulting vanilla mlog into a plain client.
 
-- Method sugar now covers builtin-backed `map_get` / `set_contains` / `vector_find` / `bitset_count` / `chain_next` / `chain_len` (declaration pre-scan during analyze plus reachability registration). Mutator method sugar (`s.push()`, `l.append()`, `m.set()`) is not provided; keep using the function forms.
-- `buf[i] = x` is already supported. Indexed assignment for list / bitset / chain is not.
+## Boundaries and limitations
+
+Here is where the current syntax sugar draws its line:
+
+- **Read-only method sugar**: builtin-backed getters now cover `map_get`, `set_contains`, `vector_find`, `bitset_count`, `chain_next`, and `chain_len` (via declaration pre-scan during analyze plus reachability registration). Mutator operations (`stack_push`, `vector_push_back`, `map_set`, etc.) use the intrinsic function forms.
+- **Indexed assignment**: `buf[i] = x` works directly on arrays (and `m[i][j] = x` on matrices). For `list`, `bitset`, and `chain`, use their dedicated setter functions (`vector_set`, `bitset_set`, `chain_set`).
 
 ## Related docs
 
@@ -199,4 +215,3 @@ logic id, so the product stays plain vanilla mlog. Family/tier/planet semantics,
 - [Glossary](../../glossary.md): intrinsic, injected function, carrier, hidden state variable.
 - [Testing guide](../../testing.md): self-test tasks and manual checklist per structure.
 - [Chinese tutorial](../README.md).
-
