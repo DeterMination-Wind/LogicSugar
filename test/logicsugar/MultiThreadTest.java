@@ -27,6 +27,7 @@ public class MultiThreadTest{
         autoParallelBulkOps();
         carrierRestoreRoundTrip();
         funcDefCallingParallelSortAssemblesCleanly();
+        reviewRegressionFixes();
 
         System.out.println("MultiThreadTest: all assertions passed.");
     }
@@ -208,6 +209,132 @@ public class MultiThreadTest{
         for(String w : bundle.workerCodes.values()){
             LAssembler.assemble(w, false);
         }
+    }
+
+
+    private static void reviewRegressionFixes(){
+        // 1. radar write slot (index 7) writes back shared target
+        String radarSrc = String.join("\n",
+            "shared target cell1 0",
+            "workerbegin processor1 2",
+            "radar enemy any any distance turret1 1 target",
+            "blockend"
+        );
+        CompileBundle radarBundle = compile(radarSrc);
+        String radarWorker = radarBundle.workerCodes.get("processor1");
+        assertTrue(radarWorker.contains("radar enemy any any distance turret1 1 __ls_sh_tmp"),
+            "radar output slot 7 must be rewritten to temp: " + radarWorker);
+        assertTrue(radarWorker.contains("write __ls_sh_tmp cell1 0"),
+            "radar output must be written back to shared cell: " + radarWorker);
+
+        // 2. library function called only inside offloaddef must be embedded in __ls_lib and pass verifyRestore
+        String lib = "funcdef doubleIt x value 2\nreturn \"x * 2\"\nblockend\n";
+        SugarFunctions.LibraryIndex libIdx = SugarFunctions.buildLibrary(LAssembler.read(lib, true));
+        String offLibSrc = String.join("\n",
+            "offloaddef calc \"v\" value processor1 3",
+            "funccall doubleIt \"v\" r",
+            "return \"r\"",
+            "blockend",
+            "asynccall calc \"21\"",
+            "await calc out"
+        );
+        String compiledOffLib = SugarCompiler.compile(offLibSrc, SugarCompiler.FuncMode.normal, libIdx, lib);
+        assertTrue(compiledOffLib.contains("__ls_lib"), "library used only in offloaddef must embed __ls_lib");
+        String restoredOffLib = SugarCompiler.restore(compiledOffLib);
+        assertTrue(SugarCompiler.verifyRestore(compiledOffLib, restoredOffLib),
+            "verifyRestore must pass when library is used only in offloaddef");
+
+        // 3. workers pool ∩ offloaddef and duplicate offloaddef on same worker must be rejected
+        String clashPoolOff = String.join("\n",
+            "workers pool \"processor1\" ~",
+            "offloaddef f \"x\" value processor1 2",
+            "return \"x\"",
+            "blockend"
+        );
+        assertThrows(() -> compile(clashPoolOff), "workers pool and offloaddef sharing processor1 must throw");
+
+        String clashTwoOff = String.join("\n",
+            "offloaddef f1 \"x\" value processor1 2",
+            "return \"x\"",
+            "blockend",
+            "offloaddef f2 \"x\" value processor1 5",
+            "return \"x\"",
+            "blockend"
+        );
+        assertThrows(() -> compile(clashTwoOff), "two offloaddefs sharing processor1 must throw");
+
+        // 4. memory-backed shared rewritten in offloaddef & pforbegin; direct shared registered on master
+        String offShared = String.join("\n",
+            "shared flag cell1 3",
+            "offloaddef readFlag ~ value processor1 3",
+            "op add r flag 1",
+            "return \"r\"",
+            "blockend",
+            "asynccall readFlag \"\"",
+            "await readFlag res"
+        );
+        CompileBundle offSharedBundle = compile(offShared);
+        assertTrue(offSharedBundle.workerCodes.get("processor1").contains("read flag cell1 3"),
+            "offloaddef must rewrite memory-backed shared read");
+
+        String directShared = String.join("\n",
+            "shared tok ~ ~",
+            "workerbegin processor1 2",
+            "set tok 1",
+            "blockend"
+        );
+        CompileBundle directBundle = compile(directShared);
+        assertTrue(directBundle.masterCode.contains("set tok tok"),
+            "direct shared var must be registered on master: " + directBundle.masterCode);
+
+        // 5. non-empty commMem rejected
+        String commMemSrc = String.join("\n",
+            "workers pool \"processor1\" cell1",
+            "pforbegin i 0 16 pool 3",
+            "write i bank1 i",
+            "blockend"
+        );
+        assertThrows(() -> compile(commMemSrc), "unsupported commMem must throw");
+
+        // 6. jump always placeholder x must not trigger spurious shared read or capture
+        String jumpShared = String.join("\n",
+            "shared x cell1 0",
+            "ifbegin a equal 1 3",
+            "set y 1",
+            "else",
+            "set y 2",
+            "blockend"
+        );
+        String jumpCompiled = SugarCompiler.compile(jumpShared);
+        assertTrue(!jumpCompiled.contains("read x cell1 0"),
+            "jump always placeholder x must not trigger shared read: " + jumpCompiled);
+
+        // 7. break inside pforbegin nested in whilebegin must be marked invalid
+        String nestedBreak = String.join("\n",
+            "workers pool \"processor1\" ~",
+            "whilebegin a equal 1 6",
+            "pforbegin i 0 16 pool 5",
+            "break",
+            "blockend",
+            "blockend"
+        );
+        boolean[] inv = SugarCompiler.invalidStatements(LAssembler.read(nestedBreak, true));
+        assertTrue(inv[3], "break inside pforbegin nested in whilebegin must be marked invalid");
+
+        // 8. offloaddef return consistency
+        String missingRet = String.join("\n",
+            "offloaddef bad \"x\" value processor1 2",
+            "set y x",
+            "blockend"
+        );
+        assertThrows(() -> compile(missingRet), "value offloaddef without return must throw");
+
+        String voidRetVal = String.join("\n",
+            "offloaddef badv \"x\" void processor1 2",
+            "return \"x\"",
+            "blockend"
+        );
+        assertThrows(() -> compile(voidRetVal), "void offloaddef returning value must throw");
     }
 
     private static CompileBundle compile(String sugar){

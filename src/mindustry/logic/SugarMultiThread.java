@@ -356,7 +356,8 @@ public final class SugarMultiThread{
                 }
                 String comm = ws.commMem == null ? "" : ws.commMem.trim();
                 if(!comm.isEmpty()){
-                    validateIdentifier("workers", i, comm, "communication memory");
+                    throw new IllegalArgumentException("workers pool '" + ws.name + "' commMem ('" + comm
+                        + "') is not supported yet; leave mem empty to use v160+ direct processor messaging (statement " + i + ").");
                 }
                 ctx.pools.put(ws.name, new WorkerPool(ws.name, members, comm));
             }else if(st instanceof SharedStatement ss){
@@ -419,6 +420,7 @@ public final class SugarMultiThread{
                 List<String> params = parseParamList(od.params, i, od.name);
                 Seq<LStatement> body = sliceBody(statements, i, od.destIndex);
                 rejectNestedConcurrency(body, "offloaddef", i);
+                validateOffloadReturns(body, od.name, od.returnsValue, i);
                 int opId = ctx.allocateOpId();
                 ctx.offloadFuncs.put(od.name, new OffloadFunc(od.name, params, od.returnsValue, od.worker, opId, body));
                 insideRestrictedEnd = od.destIndex;
@@ -450,10 +452,21 @@ public final class SugarMultiThread{
             }
         }
 
+        Map<String, String> offloadOwner = new HashMap<>();
         for(OffloadFunc fn : ctx.offloadFuncs.values()){
             if(ctx.residentWorkers.containsKey(fn.worker)){
                 throw new IllegalArgumentException("Processor '" + fn.worker
                     + "' cannot be both a resident worker block and host offload function '" + fn.name + "'.");
+            }
+            if(ctx.workerOwnerPool.containsKey(fn.worker)){
+                throw new IllegalArgumentException("Processor '" + fn.worker
+                    + "' cannot be both in workers pool '" + ctx.workerOwnerPool.get(fn.worker)
+                    + "' and host offload function '" + fn.name + "'.");
+            }
+            String prevOff = offloadOwner.put(fn.worker, fn.name);
+            if(prevOff != null){
+                throw new IllegalArgumentException("Processor '" + fn.worker
+                    + "' cannot host multiple offload functions ('" + prevOff + "' and '" + fn.name + "').");
             }
         }
 
@@ -561,12 +574,19 @@ public final class SugarMultiThread{
                 insideRestrictedEnd = Math.max(insideRestrictedEnd, wb.destIndex);
                 depth++;
             }else if(st instanceof OffloadDefStatement od){
+                boolean workerBusy = residentWorkers.contains(od.worker) || workerOwners.containsKey(od.worker);
+                for(OffloadFunc existing : offloads.values()){
+                    if(existing.worker.equals(od.worker)){ workerBusy = true; break; }
+                }
                 if(depth != 0 || !isValidUserIdent(od.name) || !isValidUserIdent(od.worker)
-                    || offloads.containsKey(od.name) || residentWorkers.contains(od.worker)){
+                    || offloads.containsKey(od.name) || workerBusy){
                     invalid[i] = true;
                 }else{
                     try{
                         List<String> params = parseParamList(od.params, i, od.name);
+                        if(od.destIndex > i && od.destIndex < statements.size){
+                            validateOffloadReturns(sliceBody(statements, i, od.destIndex), od.name, od.returnsValue, i);
+                        }
                         offloads.put(od.name, new OffloadFunc(od.name, params, od.returnsValue, od.worker, 0, new Seq<>()));
                     }catch(IllegalArgumentException e){
                         invalid[i] = true;
@@ -636,7 +656,7 @@ public final class SugarMultiThread{
         }finally{
             restoreContext(prev);
         }
-        String bodyMlog = bodyBuf.toString();
+        String bodyMlog = rewriteMasterMemoryShared(bodyBuf.toString(), ctx);
 
         List<String> captures = collectCapturedFromMlog(bodyMlog, spec.variable);
 
@@ -755,6 +775,11 @@ public final class SugarMultiThread{
             }
         }
         if(!hasDirectShared) return;
+        for(SharedVar sv : ctx.sharedVars.values()){
+            if(!sv.isMemoryBacked()){
+                out.append("set ").append(sv.name).append(' ').append(sv.name).append('\n');
+            }
+        }
         for(String worker : ctx.residentWorkers.keySet()){
             out.append("write @this ").append(worker).append(" \"__ls_master\"\n");
         }
@@ -809,7 +834,8 @@ public final class SugarMultiThread{
                 StringBuilder raw = new StringBuilder();
                 SugarFunctions.CallIds ids = new SugarFunctions.CallIds();
                 SugarFunctions.lower(fn.body, "off_" + fn.name + "_", functions, SugarCompiler.FuncMode.inline, raw, ids, fn.name, strategy, assertEmit);
-                String lowered = rewriteOffloadReturns(raw.toString(), fn.name, fn.returnsValue);
+                String sharedRewritten = rewriteMasterMemoryShared(raw.toString(), ctx);
+                String lowered = rewriteOffloadReturns(sharedRewritten, fn.name, fn.returnsValue);
                 ctx.addDynamicKernel(fn.worker, new KernelEntry(fn.opId, "__ls_k_off_" + fn.name, lowered));
             }
         }finally{
@@ -921,7 +947,9 @@ public final class SugarMultiThread{
                 });
             }
             if(onMasterReady != null){
-                Time.run(targets.size() * 3f + 2f, onMasterReady);
+                Time.run(targets.size() * 3f + 2f, () -> {
+                    if(master.isValid()) onMasterReady.run();
+                });
             }
         }else{
             for(int i = 0; i < targets.size(); i++){
@@ -1073,11 +1101,12 @@ public final class SugarMultiThread{
             List<String> toks = tokenizeMlogLine(t);
             if(toks.isEmpty()) continue;
             String op = toks.get(0);
-            int startIdx = op.equals("op") || op.equals("jump") || op.equals("draw")
-                || op.equals("control") || op.equals("select") ? 2 : 1;
-            int writeSlot = writeDestIndex(op);
+            if(op.equals("jump") && toks.size() >= 3 && "always".equals(toks.get(2))) continue;
+            int startIdx = op.equals("jump") ? 3
+                : (op.equals("op") || op.equals("draw") || op.equals("control") || op.equals("select") ? 2 : 1);
+            int[] writeSlots = writeDestIndices(op);
             for(int k = startIdx; k < toks.size(); k++){
-                if(k == writeSlot) continue;
+                if(isWriteSlot(writeSlots, k)) continue;
                 String tok = toks.get(k);
                 if(tok.isEmpty() || tok.startsWith("\"") || labels.contains(tok)) continue;
                 maybeAddCapture(tok, loopVar, captures);
@@ -1161,12 +1190,27 @@ public final class SugarMultiThread{
                 continue;
             }
             String op = parts.get(0);
-            int writeIdx = writeDestIndex(op);
-            SharedVar written = (writeIdx > 0 && writeIdx < parts.size()) ? sharedVars.get(parts.get(writeIdx)) : null;
+            if(op.equals("jump") && parts.size() >= 3 && "always".equals(parts.get(2))){
+                out.append(line).append('\n');
+                continue;
+            }
+            int[] writeSlots = writeDestIndices(op);
+            List<int[]> writtenSlots = new ArrayList<>();
+            List<SharedVar> writtenVars = new ArrayList<>();
+            for(int slot : writeSlots){
+                if(slot > 0 && slot < parts.size()){
+                    SharedVar sv = sharedVars.get(parts.get(slot));
+                    if(sv != null){
+                        writtenSlots.add(new int[]{slot});
+                        writtenVars.add(sv);
+                    }
+                }
+            }
 
+            int readStart = op.equals("jump") ? 3 : 1;
             Set<String> loaded = new HashSet<>();
-            for(int k = 1; k < parts.size(); k++){
-                if(k == writeIdx) continue;
+            for(int k = readStart; k < parts.size(); k++){
+                if(isWriteSlot(writeSlots, k)) continue;
                 String tok = parts.get(k);
                 if(tok.startsWith("\"")) continue;
                 if(sharedVars.containsKey(tok) && loaded.add(tok)){
@@ -1174,17 +1218,25 @@ public final class SugarMultiThread{
                 }
             }
 
-            if(written != null){
-                if(op.equals("set") && parts.size() >= 3){
-                    emitSharedWrite(written, parts.get(2), out);
+            if(!writtenVars.isEmpty()){
+                if(op.equals("set") && parts.size() >= 3 && writtenVars.size() == 1){
+                    emitSharedWrite(writtenVars.get(0), parts.get(2), out);
                 }else{
+                    Map<Integer, String> slotTmp = new LinkedHashMap<>();
+                    for(int w = 0; w < writtenSlots.size(); w++){
+                        int slot = writtenSlots.get(w)[0];
+                        slotTmp.put(slot, writtenSlots.size() == 1 ? "__ls_sh_tmp" : ("__ls_sh_tmp_" + w));
+                    }
                     StringBuilder rewritten = new StringBuilder();
                     for(int k = 0; k < parts.size(); k++){
                         if(k > 0) rewritten.append(' ');
-                        rewritten.append(k == writeIdx ? "__ls_sh_tmp" : parts.get(k));
+                        String tmp = slotTmp.get(k);
+                        rewritten.append(tmp != null ? tmp : parts.get(k));
                     }
                     out.append(rewritten).append('\n');
-                    emitSharedWrite(written, "__ls_sh_tmp", out);
+                    for(int w = 0; w < writtenSlots.size(); w++){
+                        emitSharedWrite(writtenVars.get(w), slotTmp.get(writtenSlots.get(w)[0]), out);
+                    }
                 }
             }else{
                 out.append(line).append('\n');
@@ -1193,7 +1245,13 @@ public final class SugarMultiThread{
         return out.toString();
     }
 
-    private static int writeDestIndex(String op){
+    private static final int[] NO_WRITE_SLOTS = new int[0];
+    private static final int[] WRITE_SLOT_1 = new int[]{1};
+    private static final int[] WRITE_SLOT_2 = new int[]{2};
+    private static final int[] WRITE_SLOT_7 = new int[]{7};
+    private static final int[] WRITE_SLOTS_ULOCATE = new int[]{5, 6, 7, 8};
+
+    private static int[] writeDestIndices(String op){
         switch(op){
             case "set":
             case "read":
@@ -1201,15 +1259,45 @@ public final class SugarMultiThread{
             case "getlink":
             case "packcolor":
             case "select":
-                return 1;
+                return WRITE_SLOT_1;
             case "op":
             case "lookup":
-                return 2;
+                return WRITE_SLOT_2;
             case "radar":
             case "uradar":
-                return 6;
+                return WRITE_SLOT_7;
+            case "ulocate":
+                return WRITE_SLOTS_ULOCATE;
             default:
-                return -1;
+                return NO_WRITE_SLOTS;
+        }
+    }
+
+    private static boolean isWriteSlot(int[] slots, int idx){
+        for(int s : slots){
+            if(s == idx) return true;
+        }
+        return false;
+    }
+
+    private static void validateOffloadReturns(Seq<LStatement> body, String funcName, boolean returnsValue, int stmtIdx){
+        boolean hasValueReturn = false;
+        for(LStatement st : body){
+            if(st instanceof SugarStatements.ReturnStatement ret){
+                boolean hasExpr = ret.expr != null && !ret.expr.trim().isEmpty();
+                if(returnsValue){
+                    if(hasExpr) hasValueReturn = true;
+                    else throw new IllegalArgumentException("offloaddef '" + funcName + "' at statement " + stmtIdx
+                        + " declares value return but contains a bare return without an expression.");
+                }else if(hasExpr){
+                    throw new IllegalArgumentException("offloaddef '" + funcName + "' at statement " + stmtIdx
+                        + " is void and cannot return a value.");
+                }
+            }
+        }
+        if(returnsValue && !hasValueReturn){
+            throw new IllegalArgumentException("offloaddef '" + funcName + "' at statement " + stmtIdx
+                + " declares value return but has no return statement.");
         }
     }
 

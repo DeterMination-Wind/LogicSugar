@@ -880,6 +880,38 @@ public final class SugarCompiler{
             for(SugarFunctions.Function function : functions.hoistOrder()){
                 if(function.library) usedLibrary.add(function.name);
             }
+            if(hasConcurrency && library != null && !library.functions.isEmpty()){
+                for(Seq<LStatement> workerBody : mtCtx.residentWorkers.values()){
+                    SugarFunctions.FunctionSet sub = SugarFunctions.analyze(workerBody, compileLibrary);
+                    for(SugarFunctions.Function fn : sub.hoistOrder()){
+                        if(fn.library) usedLibrary.add(fn.name);
+                    }
+                }
+                for(SugarMultiThread.OffloadFunc off : mtCtx.offloadFuncs.values()){
+                    Seq<LStatement> wrapped = new Seq<>(off.body.size + 3);
+                    FuncDefStatement synth = new FuncDefStatement();
+                    synth.name = "lsOffProbe_" + off.name;
+                    synth.params = String.join(", ", off.params);
+                    synth.destIndex = off.body.size + 1;
+                    wrapped.add(synth);
+                    wrapped.addAll(off.body);
+                    wrapped.add(new BlockEndStatement());
+                    FuncCallStatement call = new FuncCallStatement();
+                    call.name = synth.name;
+                    StringBuilder argList = new StringBuilder();
+                    for(int ai = 0; ai < off.params.size(); ai++){
+                        if(ai > 0) argList.append(", ");
+                        argList.append('0');
+                    }
+                    call.args = argList.toString();
+                    call.result = off.returnsValue ? "lsOffProbeR" : "";
+                    wrapped.add(call);
+                    SugarFunctions.FunctionSet sub = SugarFunctions.analyze(wrapped, compileLibrary);
+                    for(SugarFunctions.Function fn : sub.hoistOrder()){
+                        if(fn.library) usedLibrary.add(fn.name);
+                    }
+                }
+            }
             if(libraryText != null && !libraryText.trim().isEmpty() && !usedLibrary.isEmpty()){
                 String extracted = SugarFunctions.extractLibrarySource(libraryText, usedLibrary);
                 if(!extracted.isEmpty()) libPayload = extracted;
@@ -1642,6 +1674,13 @@ public final class SugarCompiler{
         return result;
     }
 
+    private static boolean isLoopScopeBarrier(LStatement st){
+        return st instanceof SugarStatements.ParallelForBeginStatement
+            || st instanceof SugarStatements.WorkerBeginStatement
+            || st instanceof SugarStatements.OffloadDefStatement
+            || st instanceof FuncDefStatement;
+    }
+
     /** Returns the innermost enclosing structure that accepts a break statement. */
     private static int[] breakOwners(Seq<LStatement> statements){
         int[] result = new int[statements.size];
@@ -1649,9 +1688,11 @@ public final class SugarCompiler{
         Deque<Integer> stack = new ArrayDeque<>();
         for(int i = 0; i < statements.size; i++){
             while(!stack.isEmpty() && ((BeginStatement)statements.get(stack.peek())).destIndex < i) stack.pop();
-            if(!stack.isEmpty()) result[i] = stack.peek();
-            if(statements.get(i) instanceof WhileBeginStatement || statements.get(i) instanceof SwitchBeginStatement
-                || statements.get(i) instanceof ForBeginStatement || statements.get(i) instanceof UnitForBeginStatement) stack.push(i);
+            if(!stack.isEmpty() && !isLoopScopeBarrier(statements.get(stack.peek()))) result[i] = stack.peek();
+            LStatement st = statements.get(i);
+            if(st instanceof WhileBeginStatement || st instanceof SwitchBeginStatement
+                || st instanceof ForBeginStatement || st instanceof UnitForBeginStatement
+                || isLoopScopeBarrier(st)) stack.push(i);
         }
         return result;
     }
@@ -1663,9 +1704,10 @@ public final class SugarCompiler{
         Deque<Integer> stack = new ArrayDeque<>();
         for(int i = 0; i < statements.size; i++){
             while(!stack.isEmpty() && ((BeginStatement)statements.get(stack.peek())).destIndex < i) stack.pop();
-            if(!stack.isEmpty()) result[i] = stack.peek();
-            if(statements.get(i) instanceof WhileBeginStatement || statements.get(i) instanceof ForBeginStatement
-                || statements.get(i) instanceof UnitForBeginStatement) stack.push(i);
+            if(!stack.isEmpty() && !isLoopScopeBarrier(statements.get(stack.peek()))) result[i] = stack.peek();
+            LStatement st = statements.get(i);
+            if(st instanceof WhileBeginStatement || st instanceof ForBeginStatement
+                || st instanceof UnitForBeginStatement || isLoopScopeBarrier(st)) stack.push(i);
         }
         return result;
     }
