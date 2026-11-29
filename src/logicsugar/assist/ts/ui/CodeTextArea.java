@@ -60,7 +60,7 @@ public class CodeTextArea extends TextArea{
     private static final Color COL_WARN_LINE = new Color(Pal.accent).a(0.10f);
     private static final Color COL_ACTIVE_LINE = new Color(1f, 1f, 1f, 0.05f);
 
-    private final TsTokenBuffer highlightTokens = new TsTokenBuffer();
+    private TsTokenBuffer highlightTokens;
     private List<TsDiagnostic> diagnostics = Collections.emptyList();
     private final Map<Integer, TsDiagnostic.Severity> lineSeverity = new HashMap<>();
     private ScrollPane hostScrollPane;
@@ -99,7 +99,9 @@ public class CodeTextArea extends TextArea{
         s.background = Styles.black8;
         s.focusedBackground = Styles.black8;
         s.disabledBackground = Styles.black6;
-        s.selection = ((arc.scene.style.TextureRegionDrawable)Tex.whiteui).tint(Pal.accent.r, Pal.accent.g, Pal.accent.b, 0.28f);
+        if(Tex.whiteui instanceof arc.scene.style.TextureRegionDrawable tr){
+            s.selection = tr.tint(Pal.accent.r, Pal.accent.g, Pal.accent.b, 0.28f);
+        }
         return s;
     }
 
@@ -112,16 +114,21 @@ public class CodeTextArea extends TextArea{
         return documentVersion;
     }
 
-    public TsTokenBuffer getHighlightTokens(){
+    private TsTokenBuffer tokens(){
+        if(highlightTokens == null) highlightTokens = new TsTokenBuffer();
         return highlightTokens;
     }
 
+    public TsTokenBuffer getHighlightTokens(){
+        return tokens();
+    }
+
     public int getLineCount(){
-        return Math.max(1, highlightTokens.lineCount);
+        return Math.max(1, tokens().lineCount);
     }
 
     public float getLineHeight(){
-        return style.font.getLineHeight();
+        return (style != null && style.font != null) ? style.font.getLineHeight() : 20f;
     }
 
     public void setDiagnostics(List<TsDiagnostic> diags){
@@ -136,7 +143,7 @@ public class CodeTextArea extends TextArea{
     }
 
     public TsDiagnostic.Severity severityAtLine(int oneBasedLine){
-        return lineSeverity.get(oneBasedLine);
+        return lineSeverity == null ? null : lineSeverity.get(oneBasedLine);
     }
 
     public void setCodeText(String newText){
@@ -147,14 +154,15 @@ public class CodeTextArea extends TextArea{
     }
 
     private void relexNow(String src){
+        TsTokenBuffer tok = tokens();
         documentVersion++;
         String safe = src == null ? "" : src;
-        TsLexer.lexInto(safe, highlightTokens, null);
+        TsLexer.lexInto(safe, tok, null);
         // Estimate widest physical line for horizontal scrolling (disables soft-wrap drift)
         int maxChars = 40;
-        for(int l = 0; l < highlightTokens.lineCount; l++){
-            int ls = highlightTokens.lineStarts[l];
-            int le = (l + 1 < highlightTokens.lineCount) ? Math.max(ls, highlightTokens.lineStarts[l + 1] - 1) : safe.length();
+        for(int l = 0; l < tok.lineCount; l++){
+            int ls = tok.lineStarts[l];
+            int le = (l + 1 < tok.lineCount) ? Math.max(ls, tok.lineStarts[l + 1] - 1) : safe.length();
             if(le - ls > maxChars) maxChars = le - ls;
         }
         float avgCharW = Math.max(8f, style != null && style.font != null ? style.font.getSpaceXadvance() * 1.45f : 11f);
@@ -164,16 +172,17 @@ public class CodeTextArea extends TextArea{
     @Override
     protected void calculateOffsets(){
         super.calculateOffsets();
-        if(text != null && !text.equals(highlightTokens.source)){
+        TsTokenBuffer tok = tokens();
+        if(text != null && !text.equals(tok.source)){
             relexNow(text);
         }
         // Rebuild linesBreak strictly from physical lines so cursor/selection/clicks never drift due to soft-wrap
         if(linesBreak != null){
             linesBreak.clear();
             int len = text == null ? 0 : text.length();
-            for(int l = 0; l < highlightTokens.lineCount; l++){
-                int ls = highlightTokens.lineStarts[l];
-                int le = (l + 1 < highlightTokens.lineCount) ? Math.max(ls, highlightTokens.lineStarts[l + 1] - 1) : len;
+            for(int l = 0; l < tok.lineCount; l++){
+                int ls = tok.lineStarts[l];
+                int le = (l + 1 < tok.lineCount) ? Math.max(ls, tok.lineStarts[l + 1] - 1) : len;
                 linesBreak.add(ls);
                 linesBreak.add(le);
             }
@@ -190,7 +199,7 @@ public class CodeTextArea extends TextArea{
     @Override
     public float getPrefWidth(){
         float viewW = hostScrollPane != null ? hostScrollPane.getWidth() : 400f;
-        return Math.max(viewW, maxLineWidth);
+        return Math.max(360f, Math.max(viewW, maxLineWidth));
     }
 
     public void ensureCursorVisible(){
@@ -212,20 +221,20 @@ public class CodeTextArea extends TextArea{
     @Override
     public float getPrefHeight(){
         int lines = Math.max(12, getLineCount() + 4);
-        float lh = style.font.getLineHeight();
-        Drawable bg = style.background;
+        float lh = getLineHeight();
+        Drawable bg = style != null ? style.background : null;
         float pad = bg != null ? (bg.getTopHeight() + bg.getBottomHeight()) : 12f;
         return lines * lh + pad;
     }
 
     /** Returns 1-based line number for current cursor position. */
     public int getCurrentLineOneBased(){
-        return highlightTokens.lineOf(getCursorPosition());
+        return tokens().lineOf(getCursorPosition());
     }
 
     /** Returns 1-based column number for current cursor position. */
     public int getCurrentColumnOneBased(){
-        return highlightTokens.colOf(getCursorPosition());
+        return tokens().colOf(getCursorPosition());
     }
 
     /** Applies an autocomplete item and restores caret cleanly. */
