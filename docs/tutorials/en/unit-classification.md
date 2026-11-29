@@ -1,22 +1,18 @@
-# Unit classification (unit_family / unit_tier / unit_planet)
+# Unit classification (`unit_family` / `unit_tier` / `unit_planet`)
 
 > Back to the [tutorial index](README.md) · See also [architecture](../../architecture.md), "Expression subsystem"
 
-## When to use it
+When you write logic that commands a mixed fleet, you often need to ask simple questions about whatever unit you just bound: which factory line built it, what tech tier it sits at, and which planet's tech tree it belongs to. LogicSugar gives you three built-in helpers—`unit_family`, `unit_tier`, and `unit_planet`—to answer those questions cleanly in expressions and conditions. In this chapter, we will look at how each helper works, which `@__` constants pair with them, how much instruction budget they take, and where their boundaries sit.
 
-Use these getters when a program has to know which factory / tech-tree family a unit belongs to, its tier,
-or which planet its type comes from:
+## Purpose
 
-- Filter units reached by `unitfor` / `unitbind` (for example, only command the air family).
-- Pick upgrade targets or abilities by tier.
-- Keep the Serpulo and Erekir unit tables apart.
+Reach for these getters whenever your processor needs to sort or filter units by their factory origin, tech level, or home planet:
 
-All three are **expression intrinsics**, not vanilla sensors. They expand at compile time into ordinary
-`sensor` / `op` instructions, so the saved program is plain vanilla mlog and behaves the same in single
-player and on multiplayer servers. They are not member sugar either: the argument must be a **unit**;
-passing a unit type or a building is not meaningful (the game has no runtime "is this a unit type" sensor,
-and a building instance can return a plausible non-zero value because block logic ids share the same
-numbering space). Pass only units obtained from `unitbind` / `unitfor`.
+- Filter units coming out of `unitfor` or `unitbind` (for example, commanding only Serpulo air units).
+- Pick upgrade targets, escorts, or abilities based on tier.
+- Keep Serpulo and Erekir unit logic cleanly separated.
+
+All three helpers are **expression intrinsics**: the compiler expands them at compile time into ordinary `sensor` and `op` instructions, so the compiled output is plain vanilla mlog that runs identically in single player and on multiplayer servers. Always call them as functions and pass a **unit** obtained from `unitbind` or `unitfor`. Avoid passing a unit type or a building—Mindustry has no runtime sensor to distinguish a unit type, and block logic IDs share the same numbering space, so passing a building can quietly return a plausible-looking non-zero value.
 
 ## Quick examples
 
@@ -26,7 +22,7 @@ t = unit_tier(u)            # 1..5, 0 = unknown
 p = unit_planet(u)          # 1 Serpulo / 2 Erekir, 0 = unknown
 ```
 
-With a condition card switched to Expr mode (source form `expr "..."`):
+With a condition card switched to **Expr mode** (source form `expr "..."`), you can compare the result directly against LogicSugar's built-in constants:
 
 ```text
 unit_family(u) == @__AIR__
@@ -34,10 +30,9 @@ unit_tier(u) == @__T5__
 unit_planet(u) == @__EREKIR__
 ```
 
-A complete example: put that expression into the **Expr mode** of an `if` condition card; you do not
-hand-write the structural source.
+Drop expressions like these straight into the **Expr mode** field of an `if` condition card in the editor—you never need to hand-write the underlying structural source.
 
-## Family (unit_family)
+## Family (`unit_family`)
 
 | Value | Constant | Family | Vanilla logic ids | Examples (v160) |
 | --- | --- | --- | --- | --- |
@@ -51,22 +46,17 @@ hand-write the structural source.
 | 6 | `@__SHIP__` | Erekir ship fabricator | 48..52 | elude, avert, obviate, quell, disrupt |
 | 7 | `@__SUPPORT__` | Erekir core support | 53..55 | evoke, incite, emanate |
 
-"Family" means the vanilla **factory / tech-tree family**, not movement. Each run of five consecutive ids
-inside a family is an independent T1..T5 production line (ground has attack, support and legs; air and
-naval have two lines each), so `unit_family` + `unit_tier` does not uniquely identify a unit — for example
-`@__GROUND__` + `@__T5__` matches reign, corvus and toxopid. Use `u.type.Name` / `u.type.id` when the exact
-unit matters.
+Here, **family** refers strictly to the vanilla factory and tech-tree branch where the unit is produced. Inside each family, every run of five consecutive logic IDs forms an independent T1..T5 production line (Serpulo ground has attack, support, and legs; air and naval each have two lines). Because multiple lines share the same family, combining `unit_family` and `unit_tier` can match more than one unit—for example, `@__GROUND__` plus `@__T5__` matches `reign`, `corvus`, and `toxopid`. Whenever you need an exact unit match, prefer checking `u.type.Name` or `u.type.id`.
 
-## Tier (unit_tier)
+## Tier (`unit_tier`)
 
-- Serpulo: `id % 5 + 1` (0..37).
-- Erekir: `(id - 38) % 5 + 1` (38..55).
+- Serpulo: `id % 5 + 1` (`0..37`).
+- Erekir: `(id - 38) % 5 + 1` (`38..55`).
 - Unknown / modded / out of range: `0`.
 
-Tier is the **tech level of a production line inside the family**, not a global power ranking. `@__T1__`..`@__T5__` are 1..5;
-`0` only means "unknown", never "tier 0".
+Here, **tier** measures a unit's tech level inside its own production line. The constants `@__T1__` through `@__T5__` map to `1..5`, while `0` always signals an unknown unit.
 
-## Planet (unit_planet)
+## Planet (`unit_planet`)
 
 | Value | Constant | Range |
 | --- | --- | --- |
@@ -74,12 +64,11 @@ Tier is the **tech level of a production line inside the family**, not a global 
 | 2 | `@__EREKIR__` | logic id 38..55 |
 | 0 | `@__UNKNOWN__` | anything else (modded / future / `null`) |
 
-It reads the **unit type's logic id**, not the planet the unit is currently standing on. Moving the same
-unit type to another map does not change the result.
+`unit_planet` reads the **unit type's logic ID**, so it tells you which planet's tech tree the unit belongs to. Bringing a Serpulo unit onto an Erekir map keeps its logic ID unchanged, so `unit_planet` still reports `@__SERPULO__`.
 
 ## Constants
 
-Constant names are case-insensitive and use LogicSugar's reserved `@__` prefix:
+LogicSugar provides named constants under its reserved `@__` prefix. Matching is case-insensitive, so `@__air__` works identically to `@__AIR__`:
 
 | Constant | Value | Purpose |
 | --- | --- | --- |
@@ -100,28 +89,28 @@ Constant names are case-insensitive and use LogicSugar's reserved `@__` prefix:
 | `@__TICKS_PER_SECOND__` | 60 | ticks per second |
 | `@__SECONDS_PER_TICK__` | `1/60` | seconds per tick |
 
-Constants are replaced by numbers at compile time and do not occupy a runtime variable. An unregistered
-`@__...` name is a compile error. Matching is case-insensitive: `@__air__` equals `@__AIR__`.
+The compiler replaces every `@__` constant with its literal number at compile time, so these constants consume zero runtime variables. Any unregistered `@__...` name triggers a compile error right away, catching typos before your code ever hits a processor.
 
-> Cross-version sharing: `@__` constants and the three getters exist only in Sugar source / expression
-> conditions. An older LogicSugar without this feature sees `@__` as an ordinary variable (and may report
-> an unknown function for a getter call); the compiled processor product is plain vanilla mlog and is
-> unaffected. Sharing the product is fine; check the receiver's version before sharing Sugar source.
+> **Cross-version sharing:** `@__` constants and the three getters live in Sugar source and expression conditions. An older LogicSugar release treats `@__` as an ordinary variable (and may flag a getter call as an unknown function), whereas the compiled processor output is plain vanilla mlog and runs anywhere. Sharing the compiled output is always safe; just verify the recipient's LogicSugar version before sharing raw Sugar source.
 
-## Family is not movement
+## Family and movement
 
-Do not infer family from `@flying` / `@naval` / `u.type.Flying`; on Erekir the two disagree:
+A common trap on Erekir is assuming that a unit's family matches how it moves. In practice, factory branches and movement capabilities diverge:
 
-- **elude** is `@__SHIP__` family but **grounded**; it cannot fly.
-- **avert / obviate / quell / disrupt** are also `@__SHIP__` family and do fly.
-- **evoke / incite / emanate** are `@__SUPPORT__` family and fly.
+- **elude** belongs to `@__SHIP__`, yet it hovers/moves on the ground and cannot fly.
+- **avert**, **obviate**, **quell**, and **disrupt** belong to `@__SHIP__` and fly.
+- **evoke**, **incite**, and **emanate** belong to `@__SUPPORT__` and fly.
 
-So:
+We recommend keeping the two questions separate in your code:
 
-- "Can it fly?" -> `u.type.Flying`.
-- "Which factory / tech tree made it?" -> `unit_family(u)`.
+- Need to know **"Can it fly?"** → check `u.type.Flying`.
+- Need to know **"Which factory or tech tree built it?"** → call `unit_family(u)`.
+
+Avoid inferring family from `@flying`, `@naval`, or `u.type.Flying`.
 
 ## Cost and caching
+
+Because these getters expand inline into `sensor` and `op` chains, each call has a real instruction cost:
 
 | Call | Approx. instructions | Notes |
 | --- | --- | --- |
@@ -129,8 +118,7 @@ So:
 | `unit_tier(u)` | about 14 | two `sensor`s + modulo + non-negative / range / `null` guards |
 | `unit_planet(u)` | about 11 | two `sensor`s + range checks + guards |
 
-The default processor budget (`@ipt`) is small, and every call re-emits the `sensor`s and recomputes the
-whole chain. Cache the result when the same unit is compared more than once:
+The default processor speed (`@ipt`) is modest, and every getter call re-emits both `sensor` instructions and the entire calculation chain. Whenever you compare the same unit more than once, we strongly recommend caching the result in a variable first:
 
 ```text
 f = unit_family(u)
@@ -140,70 +128,57 @@ t = unit_tier(u)
 f == @__AIR__
 ```
 
-Avoid `unit_family(u) == @__AIR__ || unit_family(u) == @__NAVAL__`: that duplicates the full expansion.
-Cache inside loops too, and put the family filter in the outermost `unitfor` condition when scanning many
-units.
+Avoid writing `unit_family(u) == @__AIR__ || unit_family(u) == @__NAVAL__`, which duplicates the entire ~24-instruction expansion. Cache inside loops as well, and when scanning a large fleet, place your family filter in the outermost `unitfor` condition so you reject non-matching units as early as possible.
 
-## Limitations
+## Scope and limits
 
-### Expression fields only
+### Supported expression positions
 
-Supported:
+You can use these getters and `@__` constants in three places:
 
-- Expr cards (`x = unit_family(u)`).
-- The **expression mode** of `if` / `elif` / `while` / `for` condition cards (source form `expr "..."`).
+- `Expr` cards (such as `x = unit_family(u)`).
+- The **expression mode** of `if`, `elif`, `while`, and `for` condition cards (source form `expr "..."`).
 - Function `return <expr>` expressions.
 
-Not supported, and rejected by the compiler (they never silently become `null` variables):
+The compiler rejects `@__` constants and getter calls in all other positions, so a misplaced token never silently turns into a `null` variable. Watch out for these unsupported spots:
 
 - Simple condition fields (value / operation / comparison triplets).
 - Short-circuit conditions (`exprsc "..."`).
-- The `switch` expression field (assign first: `f = unit_family(u)`, then `switch f`).
-- `case` values: use a numeric literal such as `case 2`; constants are not expanded there.
-- Raw `jump` operands and the value fields of ordinary `set` / `op` cards; getter calls such as
-  `unit_family(...)` in those positions are rejected too.
+- The `switch` expression field—assign to a variable first (`f = unit_family(u)`), then run `switch f`.
+- `case` values—use a numeric literal such as `case 2`, since constants expand only inside expression fields.
+- Raw `jump` operands and the value fields of ordinary `set` or `op` cards.
 
-Any `@__` token or getter call that survives lowering is a hard compile error, so a misplaced constant is explicit. Unused function bodies / library functions are not lowered; their constants or getter calls are checked only when the body is used, so they do not affect a save that never uses them.
+Any `@__` token or getter call that survives lowering triggers a hard compile error, making mistakes obvious immediately. Unused function bodies and unused library functions skip lowering altogether; their constants and getter calls are checked only when the body is actually used, so dormant library code leaves unrelated saves untouched.
 
-### No member sugar
+### Function-call syntax only
 
-`u.family` / `u.tier` / `u.planet` are not supported. Member expansion differs between a unit and a unit
-type, and the compiler cannot reliably tell the receiver apart, so only the function forms exist. A user
-`funcdef` with one of these names shadows the intrinsic; do not define functions named `unit_family`,
-`unit_tier`, or `unit_planet`.
+Only the function forms (`unit_family(u)`, `unit_tier(u)`, `unit_planet(u)`) exist; member forms like `u.family`, `u.tier`, or `u.planet` are unsupported. Member expansion behaves differently on a unit versus a unit type, and the compiler has no reliable way to tell the receiver apart at compile time. Watch out for name collisions too: a user `funcdef` with one of these names shadows the built-in intrinsic, so avoid naming your own functions `unit_family`, `unit_tier`, or `unit_planet`.
 
-### Multi-line Expr cards reopen as an equivalent formula
+### Reopening multi-line `Expr` cards
 
-`unit_family(u)` expands to multiple instructions. A multi-line Expr card is saved as its expanded text;
-on reopen the generic op-chain rebuild produces an **equivalent long formula**, and the function name
-`unit_family` is not guaranteed to survive. Condition / structural cards keep their source text and still
-show the original expression. If a stable name matters, write the call in a condition, or accept the
-formula form after reopening an Expr card.
+Because `unit_family(u)` expands into multiple instructions, a multi-line `Expr` card saves as its expanded text. When you reopen that card later, the generic op-chain rebuild displays an **equivalent long formula**, and the original `unit_family` call name may disappear. Condition and structural cards preserve their original source text and continue showing `unit_family(u)` cleanly. If keeping a readable call name matters to you, prefer placing the getter in a condition card—or simply expect the expanded formula when reopening an `Expr` card.
 
 ## Modded and future units
 
-The classification table is **frozen to the vanilla v160 logic id list**:
+The built-in classification table is **frozen to the vanilla v160 logic ID list**:
 
-- Modded units usually get logic id `-1`, or an id vanilla does not use.
-- No vanilla unit uses an id above 55 today; future vanilla units will also fall outside the table.
-- In all these cases `unit_family` / `unit_tier` / `unit_planet` return `0` (unknown); they never guess.
+- Modded units typically receive logic ID `-1`, or an ID outside the vanilla range.
+- Vanilla v160 assigns IDs `0..55`; future vanilla units with higher IDs also fall outside the frozen table.
+- In every out-of-table case, `unit_family`, `unit_tier`, and `unit_planet` return `0` (`@__UNKNOWN__`) without guessing.
 
-To identify a modded unit, compare with a vanilla sensor:
+To match a modded unit reliably, compare its name with a vanilla sensor:
 
 ```text
 u.type.Name == "my-mod-unit"
 ```
 
-`u.type.id` exposes the same logic id if you want your own mapping. Do not treat `0` as a specific
-family; it only means "not in the v160 table".
+If you want to build your own custom mapping, `u.type.id` gives you direct access to the same logic ID. Treat `0` strictly as "outside the v160 table" and avoid assigning it to any specific family.
 
-Do not widen or re-mean the table in place: saved conditions and carrier source are recompiled, and a
-different instruction stream fails `verifyRestore`, sending the save back to the vanilla view. Add a new
-intrinsic name or version instead.
+> **A note on table stability:** Never widen or repurpose the v160 table in place. Saved conditions and carrier source are recompiled on load, and a changed instruction stream fails `verifyRestore`, dropping the save back into the vanilla view. Whenever future units need support, add a new intrinsic name or versioned helper.
 
-## What already works without these getters
+## Vanilla sensors
 
-These are ordinary vanilla `sensor` reads and do not need this feature:
+Before reaching for a classification getter, remember that Mindustry already gives you direct vanilla `sensor` reads for unit stats and capabilities:
 
 | Expression | Meaning |
 | --- | --- |
@@ -218,12 +193,23 @@ These are ordinary vanilla `sensor` reads and do not need this feature:
 | `u.type.Name` | unit type name (string) |
 | `u.type.id` | vanilla logic id |
 
-`unit_family` / `unit_tier` / `unit_planet` only classify those raw fields; they add no new runtime data
-and do not change the meaning of the saved program.
+`unit_family`, `unit_tier`, and `unit_planet` simply classify those raw IDs at compile time; they leave runtime data and saved-program semantics completely vanilla.
 
-## Verifying the lowering
+## Lowering check
 
-1. Write `f = unit_family(u)`, save, and switch to the Original view.
-2. You should see two `sensor`s (`@type`, `@id`) followed by `op`s, with no `@__` token and no
-   `unit_family` call.
-3. Copy the product into a client without the mod; it still parses and runs.
+Want to see the compiled output with your own eyes? Try this quick three-step check:
+
+1. Write `f = unit_family(u)` in an `Expr` card, save, and switch to the **Original** view.
+2. Confirm that you see two `sensor` instructions (`@type`, `@id`) followed by `op` instructions, with zero `@__` tokens and zero `unit_family` calls left behind.
+3. Paste the compiled code into a vanilla client without LogicSugar and verify that it parses and runs cleanly.
+
+## Summary and questions
+
+`unit_family`, `unit_tier`, and `unit_planet` compile down to pure vanilla `sensor` and `op` chains using the frozen v160 logic ID table, paired with compile-time `@__` constants that cost zero runtime variables. Cache their results in a variable whenever you test the same unit twice, use `u.type.Flying` for movement checks, and check `u.type.Name` for modded units.
+
+Two quick questions to test your intuition:
+
+1. Why does `unit_family(u) == @__SHIP__` still match an `elude`, and which expression should you use if you only want flying units?
+2. If you write `unit_family(u) == @__AIR__ || unit_family(u) == @__NAVAL__`, roughly how many instructions does that single condition cost, and how can you cut that cost in half?
+
+Once you know how to classify units, the next step is claiming and commanding them safely across multiple processors—head over to [unit-control.md](unit-control.md) to pick up the four unit-control cards.
