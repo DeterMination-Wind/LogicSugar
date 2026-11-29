@@ -459,14 +459,17 @@ public final class SugarCompiler{
                 // with the append off, and rejecting it would drop its carrier and lose the
                 // sugar source. Saves carrying the skip match the first attempt.
                 for(boolean entrySkip : new boolean[]{true, false}){
-                    try{
-                        String recompiled = compile(restored, mode, embedded, embeddedSource, currentStrategy(), emit, true, false, entrySkip);
-                        // Threaded current output against either the stored stream (saved by this
-                        // version) or the same stream normalized through the idempotent threading
-                        // pass (pre-2.3.1 saves were lowered without it).
-                        if(matchesStoredStream(recompiled, code)) return true;
-                    }catch(RuntimeException ignored){
-                        // one mode may legitimately fail (e.g. inline blowup); the other may match
+                    boolean[] parallelChoices = {SugarMultiThread.autoDataParallelEnabled(), !SugarMultiThread.autoDataParallelEnabled()};
+                    for(boolean autoPar : parallelChoices){
+                        try{
+                            String recompiled = compileInternal(restored, mode, embedded, embeddedSource, currentStrategy(), emit, true, false, entrySkip, autoPar).masterCode;
+                            // Threaded current output against either the stored stream (saved by this
+                            // version) or the same stream normalized through the idempotent threading
+                            // pass (pre-2.3.1 saves were lowered without it).
+                            if(matchesStoredStream(recompiled, code)) return true;
+                        }catch(RuntimeException ignored){
+                            // one mode may legitimately fail (e.g. inline blowup or budget); try next
+                        }
                     }
                 }
             }
@@ -552,9 +555,23 @@ public final class SugarCompiler{
     /** {@code entrySkip} off reproduces the lowering of every version before
      *  {@link #entrySkipLine} existed. Only {@link #verifyLowering} uses it, to accept a save
      *  written before the skip instead of reporting it as edited outside Logic Sugar. */
+    /** Compiles a Sugar program into a master program plus any generated worker processor programs. */
+    public static SugarMultiThread.CompileBundle compileBundle(String sugar, FuncMode mode,
+                                                               SugarFunctions.LibraryIndex library, String libraryText,
+                                                               SwitchStrategy switchStrategy, AssertEmit assertEmit,
+                                                               boolean privileged, boolean librarySource){
+        return compileInternal(sugar, mode, library, libraryText, switchStrategy, assertEmit, privileged, librarySource, true, SugarMultiThread.autoDataParallelEnabled());
+    }
+
     private static String compile(String sugar, FuncMode mode, SugarFunctions.LibraryIndex library, String libraryText,
                                  SwitchStrategy switchStrategy, AssertEmit assertEmit, boolean privileged,
                                  boolean librarySource, boolean entrySkip){
+        return compileInternal(sugar, mode, library, libraryText, switchStrategy, assertEmit, privileged, librarySource, entrySkip, SugarMultiThread.autoDataParallelEnabled()).masterCode;
+    }
+
+    private static SugarMultiThread.CompileBundle compileInternal(String sugar, FuncMode mode, SugarFunctions.LibraryIndex library, String libraryText,
+                                 SwitchStrategy switchStrategy, AssertEmit assertEmit, boolean privileged,
+                                 boolean librarySource, boolean entrySkip, boolean autoDataParallel){
         // The entry skip is lowered as part of the source, stored in the carrier and the marker
         // block with it, and therefore reproduced by every version that recompiles the restored
         // text (see entrySkipLine). Library text is never executed, so it gets none.
@@ -605,7 +622,7 @@ public final class SugarCompiler{
             // `set x @__T5__` must not be stored as an ordinary null variable; constants belong in
             // expression/condition fields, which are only present when the program has sugar.
             SugarConstants.rejectUnresolved(sugar, "a plain vanilla statement");
-            return sugar;
+            return new SugarMultiThread.CompileBundle(sugar, java.util.Collections.emptyMap(), java.util.Collections.emptyList());
         }
 
         // destIndex on begin cards is a jump comment. Older saves and hand-edited
@@ -615,34 +632,45 @@ public final class SugarCompiler{
         recomputeBlockDests(statements);
         validatePairs(statements);
 
-        // F2: 用户函数名（本地 funcdef + 库函数）在表达式展开时遮蔽同名 intrinsic
-        // （sum/avg/count/... 走普通 funccall）。在 analyze 之前安装：collectCalls 与
-        // lower 阶段的解析器必须看到同一套遮蔽关系。try/finally 配对，异常路径同样恢复。
-        Set<String> userFunctionNames = new HashSet<>();
-        for(LStatement statement : statements){
-            if(statement instanceof FuncDefStatement def) userFunctionNames.add(def.name);
-        }
-        if(library != null) userFunctionNames.addAll(library.functions.keySet());
-        Set<String> previousUserFunctions = ExprIntrinsics.enterUserFunctions(userFunctionNames);
-        boolean previousPrivilegedSensors = ExprCompiler.enterPrivilegedSensors(privileged);
-        // F2: 数据模块注入的内置函数库并入本次编译使用的 LibraryIndex（只影响本次编译；
-        // extractLibrarySource 仍只作用于纯用户库文本，内置函数不会进入 __ls_lib 载体）。
-        // Span addressing builtins are new functions. Existing __ls_builtin_* bodies stay
-        // byte-identical; a call that still names a span is a compile error in SugarFunctions.
-        java.util.List<String> builtinSugar = new java.util.ArrayList<>(DataModules.builtinSugar());
-        builtinSugar.add(logicsugar.assist.expr.SpanAccess.readBuiltin());
-        builtinSugar.add(logicsugar.assist.expr.SpanAccess.writeBuiltin());
-        SugarFunctions.LibraryIndex compileLibrary = SugarFunctions.withBuiltins(library, builtinSugar);
-        // analyze 之前安装轻量声明表：collectCalls 需要按声明类型把方法/下标糖解析成 intrinsic
-        //（包含注入函数可达性登记），而 DataModules.collectAll 要等 analyze 之后才执行。
-        java.util.List<LStatement> statementList = new java.util.ArrayList<>(statements.size);
-        for(LStatement statement : statements) statementList.add(statement);
-        Map<String, String> previousDeclaredKinds = ExprIntrinsics.enterDeclaredKinds(DataModules.declaredKinds(statementList));
+        boolean hasConcurrency = !librarySource && SugarMultiThread.containsConcurrency(statements);
+        SugarMultiThread.CompileContext mtCtx = hasConcurrency
+            ? SugarMultiThread.analyze(statements, autoDataParallel)
+            : new SugarMultiThread.CompileContext(false);
+        Seq<LStatement> masterStatements = hasConcurrency
+            ? SugarMultiThread.stripExtractedBlocks(statements)
+            : statements;
+        SugarMultiThread.CompileContext previousMtCtx = SugarMultiThread.enterContext(mtCtx);
+        Set<String> previousUserFunctions = null;
+        boolean userFunctionsEntered = false;
+        boolean previousPrivilegedSensors = false;
+        boolean privilegedEntered = false;
+        Map<String, String> previousDeclaredKinds = null;
+        boolean declaredKindsEntered = false;
         ArrayRegistry previousArrays = null;
         boolean arraysEntered = false;
         boolean modulesCollected = false;
         try{
-            SugarFunctions.FunctionSet functions = SugarFunctions.analyze(statements, compileLibrary);
+            Set<String> userFunctionNames = new HashSet<>();
+            for(LStatement statement : statements){
+                if(statement instanceof FuncDefStatement def) userFunctionNames.add(def.name);
+            }
+            if(library != null) userFunctionNames.addAll(library.functions.keySet());
+            previousUserFunctions = ExprIntrinsics.enterUserFunctions(userFunctionNames);
+            userFunctionsEntered = true;
+            previousPrivilegedSensors = ExprCompiler.enterPrivilegedSensors(privileged);
+            privilegedEntered = true;
+            java.util.List<String> builtinSugar = new java.util.ArrayList<>(DataModules.builtinSugar());
+            builtinSugar.add(logicsugar.assist.expr.SpanAccess.readBuiltin());
+            builtinSugar.add(logicsugar.assist.expr.SpanAccess.writeBuiltin());
+            if(mtCtx.defaultDataPool() != null){
+                builtinSugar.addAll(logicsugar.assist.expr.ParallelDataIntrinsics.builtinSugar(mtCtx));
+            }
+            SugarFunctions.LibraryIndex compileLibrary = SugarFunctions.withBuiltins(library, builtinSugar);
+            java.util.List<LStatement> statementList = new java.util.ArrayList<>(statements.size);
+            for(LStatement statement : statements) statementList.add(statement);
+            previousDeclaredKinds = ExprIntrinsics.enterDeclaredKinds(DataModules.declaredKinds(statementList));
+            declaredKindsEntered = true;
+            SugarFunctions.FunctionSet functions = SugarFunctions.analyze(masterStatements, compileLibrary);
 
             // Array declaration cards → program-level registry: the compile-time basis for
             // resolving `buf[i]` in condition/return/argument expressions (and for the editor's
@@ -665,24 +693,69 @@ public final class SugarCompiler{
             DataModules.collectAll(statementList, functionNames);
 
             StringBuilder out = new StringBuilder();
+            if(hasConcurrency){
+                SugarMultiThread.emitMasterSharedPreamble(mtCtx, out);
+            }
             SugarFunctions.CallIds ids = new SugarFunctions.CallIds();
             if(mode == FuncMode.normal){
                 SugarFunctions.lower(functions.main, "", functions, mode, out, ids, null, switchStrategy, assertEmit);
                 java.util.List<SugarFunctions.Function> hoisted = functions.hoistOrder();
                 if(!hoisted.isEmpty()){
-                    // Normal-mode function bodies sit right after the main program. A call site's
-                    // return point (the `set <result> <retName>` after its jump) is inside main;
-                    // once main runs past it, the instruction stream would fall through into the
-                    // shared function body and re-execute it every tick (caller variables like
-                    // <result> keep incrementing). Jump past all bodies at the end of main.
-                    out.append("jump __ls_end always x false\n");
-                    for(SugarFunctions.Function function : hoisted){
-                        out.append(function.entryName()).append(":\n");
-                        SugarFunctions.lower(function.body, "func_" + function.name + "_", functions, mode, out, ids, function.name, switchStrategy, assertEmit);
-                        out.append(function.exitName()).append(":\n");
-                        out.append("set @counter ").append(function.retName()).append('\n');
+                    if(hasConcurrency){
+                        java.util.Map<String, String> loweredBodies = new java.util.LinkedHashMap<>();
+                        java.util.Set<String> kept = new java.util.LinkedHashSet<>();
+                        StringBuilder reachableText = new StringBuilder(out.toString());
+                        for(SugarFunctions.Function fn : hoisted){
+                            if(!fn.name.startsWith("__ls_builtin_")){
+                                StringBuilder fb = new StringBuilder();
+                                fb.append(fn.entryName()).append(":\n");
+                                SugarFunctions.lower(fn.body, "func_" + fn.name + "_", functions, mode, fb, ids, fn.name, switchStrategy, assertEmit);
+                                fb.append(fn.exitName()).append(":\n");
+                                fb.append("set @counter ").append(fn.retName()).append('\n');
+                                String bodyText = fb.toString();
+                                loweredBodies.put(fn.name, bodyText);
+                                kept.add(fn.name);
+                                reachableText.append(bodyText);
+                            }
+                        }
+                        boolean added = true;
+                        while(added){
+                            added = false;
+                            String scan = reachableText.toString();
+                            for(SugarFunctions.Function fn : hoisted){
+                                if(kept.contains(fn.name)) continue;
+                                if(scan.contains(fn.entryName())){
+                                    StringBuilder fb = new StringBuilder();
+                                    fb.append(fn.entryName()).append(":\n");
+                                    SugarFunctions.lower(fn.body, "func_" + fn.name + "_", functions, mode, fb, ids, fn.name, switchStrategy, assertEmit);
+                                    fb.append(fn.exitName()).append(":\n");
+                                    fb.append("set @counter ").append(fn.retName()).append('\n');
+                                    String bodyText = fb.toString();
+                                    loweredBodies.put(fn.name, bodyText);
+                                    kept.add(fn.name);
+                                    reachableText.append(bodyText);
+                                    added = true;
+                                }
+                            }
+                        }
+                        if(!kept.isEmpty()){
+                            out.append("jump __ls_end always x false\n");
+                            for(SugarFunctions.Function fn : hoisted){
+                                String bodyText = loweredBodies.get(fn.name);
+                                if(bodyText != null) out.append(bodyText);
+                            }
+                            out.append("__ls_end:\n");
+                        }
+                    }else{
+                        out.append("jump __ls_end always x false\n");
+                        for(SugarFunctions.Function function : hoisted){
+                            out.append(function.entryName()).append(":\n");
+                            SugarFunctions.lower(function.body, "func_" + function.name + "_", functions, mode, out, ids, function.name, switchStrategy, assertEmit);
+                            out.append(function.exitName()).append(":\n");
+                            out.append("set @counter ").append(function.retName()).append('\n');
+                        }
+                        out.append("__ls_end:\n");
                     }
-                    out.append("__ls_end:\n");
                 }
             }else{
                 SugarFunctions.lower(functions.main, "", functions, mode, out, ids, null, switchStrategy, assertEmit);
@@ -692,7 +765,8 @@ public final class SugarCompiler{
             // label is immediately followed by another unconditional jump now points at the
             // final destination directly. Semantics-preserving; merges stacked structure-exit
             // defaults and jump-table hole rows that would otherwise hop twice at runtime.
-            String lowered = threadAlwaysJumpTargets(out.toString());
+            String rawLowered = hasConcurrency ? SugarMultiThread.rewriteMasterMemoryShared(out.toString(), mtCtx) : out.toString();
+            String lowered = threadAlwaysJumpTargets(rawLowered);
             // Anything still in the reserved constant namespace at this point came from a raw
             // token position (plain set/op card, simple condition fields, case values, raw jump).
             // Reject it instead of writing a variable whose name vanilla will never resolve.
@@ -760,16 +834,21 @@ public final class SugarCompiler{
                     + " jump locations; vanilla parsers allow at most " + MAX_JUMP_LOCATIONS + ".");
             }
 
+            Map<String, String> workerCodes = hasConcurrency && mtCtx.hasAnyWorkerOutput()
+                ? SugarMultiThread.buildWorkerPrograms(mtCtx, functions, mode, switchStrategy, assertEmit, privileged)
+                : java.util.Collections.emptyMap();
+
             StringBuilder result = new StringBuilder(lowered);
             appendMarker(result, source);
             result.append(carriers);
-            return result.toString();
+            return new SugarMultiThread.CompileBundle(result.toString(), workerCodes, java.util.Collections.emptyList());
         }finally{
             if(modulesCollected) DataModules.restore();
             if(arraysEntered) ArrayRegistry.restore(previousArrays);
-            ExprCompiler.restorePrivilegedSensors(previousPrivilegedSensors);
-            ExprIntrinsics.restoreUserFunctions(previousUserFunctions);
-            ExprIntrinsics.restoreDeclaredKinds(previousDeclaredKinds);
+            if(declaredKindsEntered) ExprIntrinsics.restoreDeclaredKinds(previousDeclaredKinds);
+            if(privilegedEntered) ExprCompiler.restorePrivilegedSensors(previousPrivilegedSensors);
+            if(userFunctionsEntered) ExprIntrinsics.restoreUserFunctions(previousUserFunctions);
+            SugarMultiThread.restoreContext(previousMtCtx);
         }
     }
 
@@ -1069,6 +1148,8 @@ public final class SugarCompiler{
                 invalid[i] |= !validConditionExpression(forBegin.conditionExpr, statements);
             }
         }
+
+        SugarMultiThread.markInvalid(statements, invalid);
 
         // an if chain may have at most one else, and no elif may follow it (shared rule,
         // also enforced by the compile path and the library builder)
@@ -1420,7 +1501,8 @@ public final class SugarCompiler{
         for(int i = 0; i < statements.size; i++){
             while(!stack.isEmpty() && ((BeginStatement)statements.get(stack.peek())).destIndex < i) stack.pop();
             if(!stack.isEmpty()) result[i] = stack.peek();
-            if(statements.get(i) instanceof FuncDefStatement) stack.push(i);
+            if(statements.get(i) instanceof FuncDefStatement
+                || statements.get(i) instanceof SugarStatements.OffloadDefStatement) stack.push(i);
         }
         return result;
     }
