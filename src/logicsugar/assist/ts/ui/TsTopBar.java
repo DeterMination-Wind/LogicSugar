@@ -5,6 +5,7 @@ import arc.scene.ui.Label;
 import arc.scene.ui.TextButton;
 import arc.scene.ui.layout.Table;
 import logicsugar.assist.L10n;
+import logicsugar.assist.ts.CodeLanguage;
 import mindustry.Vars;
 import mindustry.gen.Icon;
 import mindustry.gen.Tex;
@@ -24,6 +25,7 @@ public class TsTopBar extends Table{
         void onToggleDiagnostics();
         void onFormatCode();
         void onPreviewMlog();
+        void onCycleLanguage();
     }
 
     private final TextButton blockBtn;
@@ -32,6 +34,7 @@ public class TsTopBar extends Table{
     private final Label budgetLabel;
     private final Label caretLabel;
     private final TextButton diagBtn;
+    private final TextButton langBtn;
 
     private boolean codeMode = false;
 
@@ -44,7 +47,7 @@ public class TsTopBar extends Table{
         blockBtn.clicked(() -> {
             if(cb != null) cb.onSelectBlockMode();
         });
-        codeBtn = new TextButton(L10n.text("logicsugar.ts.mode.code", "TS Code"), Styles.flatBordert);
+        codeBtn = new TextButton(L10n.text("logicsugar.ts.mode.code", "Code View"), Styles.flatBordert);
         codeBtn.clicked(() -> {
             if(cb != null) cb.onSelectCodeMode();
         });
@@ -72,6 +75,12 @@ public class TsTopBar extends Table{
             if(cb != null) cb.onToggleDiagnostics();
         });
 
+        langBtn = new TextButton("TS", Styles.flatBordert);
+        langBtn.getLabel().setFontScale(0.82f);
+        langBtn.getLabel().setWrap(false);
+        langBtn.getLabel().setColor(Pal.accent);
+        langBtn.clicked(() -> { if(cb != null) cb.onCycleLanguage(); });
+        codeTools.add(langBtn).height(32f).minWidth(64f).padRight(8f);
         codeTools.add(budgetLabel).padRight(10f);
         codeTools.add(diagBtn).height(32f).minWidth(100f).padRight(10f);
         if(!Vars.mobile){
@@ -148,4 +157,10 @@ public class TsTopBar extends Table{
     public void updateCaret(int line, int col){
         caretLabel.setText("L" + line + ":" + col);
     }
+    public void updateLanguage(CodeLanguage lang){
+        if(langBtn != null && lang != null){
+            langBtn.setText(lang.displayName);
+        }
+    }
+
 }

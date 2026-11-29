@@ -19,6 +19,7 @@ import java.util.Set;
  */
 public final class TsEditorSelfTest{
     public static void main(String[] args){
+        mindustry.logic.SugarStatements.installParsers();
 
         testLexerAtHyphenAndErrors();
         testParserRecovery();
@@ -29,6 +30,30 @@ public final class TsEditorSelfTest{
         testContextAwareAutocomplete();
         testFormatterAndScheduler();
         testReviewRegressions();
+        testCppAndPythonStyles();
+        testReleaseAuditRegressions();
+
+
+        // Real-compiler Python assertions: and/or -> &&/||, True -> true (NOT false), for<= -> while with step, pyCond word-boundary
+        TsDiagnosticsEngine.AnalysisContext pyRealCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON);
+        TsToSugar.Result pyReal = TsBridge.tsToSugar(
+            "flag = True\nif flag and total > 5:\n  print(\"ok\")\n",
+            pyRealCtx
+        );
+        assertTrue(pyReal.diagnostics.isEmpty(), "Python True + and should lower without errors: " + pyReal.diagnostics);
+        assertTrue(pyReal.sugarCode.contains("set flag true"), "Python True must lower to true, got: " + pyReal.sugarCode);
+        assertTrue(pyReal.sugarCode.contains("&&"), "Python and must lower to &&, got: " + pyReal.sugarCode);
+        assertTrue(!pyReal.sugarCode.contains(" and "), "Python and must not leak raw 'and': " + pyReal.sugarCode);
+        String pyMlog = mindustry.logic.SugarCompiler.compile(pyReal.sugarCode);
+        assertTrue(pyMlog != null && pyMlog.contains("jump ") && !pyMlog.contains("\nifbegin ") && !pyMlog.contains(" and "), "compiledMlog must be real compiled mlog, not raw sugar: " + pyMlog);
+
+        SugarToTs.EmitResult pyForLe = TsBridge.sugarToCode("forbegin i 0 2 lessThanEq 10 2\nprint i\nblockend\n", false, CodeLanguage.PYTHON);
+        assertTrue(pyForLe.tsCode.contains("while i <= 10:") && pyForLe.tsCode.contains("i += 2"),
+            "Python fallback while loop must preserve step update: " + pyForLe.tsCode);
+
+        SugarToTs.EmitResult pyWordBoundary = TsBridge.sugarToCode("ifbegin expr \"is_true && msg == \\\"true\\\"\" 2\nprint 1\nblockend\n", false, CodeLanguage.PYTHON);
+        assertTrue(pyWordBoundary.tsCode.contains("is_true") && pyWordBoundary.tsCode.contains("\"true\""),
+            "pyCond must not corrupt identifiers or string literals: " + pyWordBoundary.tsCode);
 
         System.out.println("TsEditorSelfTest passed.");
     }
@@ -354,4 +379,118 @@ public final class TsEditorSelfTest{
         assertTrue(!TsCompletionEngine.shouldAutoTrigger("// hello", 8, 'o', cmtBuf),
             "Comment end must not auto-trigger completion");
     }
+    private static void testCppAndPythonStyles(){
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+
+        // 1. C++ style: types, functions, range-for unitfor, :: scope resolution, structured bindings
+        String cpp = ""
+            + "int add(int a, int b) {\n"
+            + "  return a + b;\n"
+            + "}\n"
+            + "auto sum = 0;\n"
+            + "for (int i = 0; i < 5; i++) {\n"
+            + "  sum = add(sum, i);\n"
+            + "}\n"
+            + "for (auto u : unitfor(2, @poly)) {\n"
+            + "  ucontrol::move(@thisx, @thisy);\n"
+            + "  unitfree(u);\n"
+            + "}\n"
+            + "auto [t, b, f] = ucontrol.getBlock(@thisx, @thisy);\n";
+        TsDiagnosticsEngine.AnalysisContext cppCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.CPP);
+        TsDiagnosticsEngine.DeepResult cppRes = TsBridge.compile(cpp, cppCtx, cCtx);
+        assertTrue(cppRes.canSave(), "C++ compile failed: " + cppRes.allDiagnostics);
+        assertTrue(cppRes.compiledMlog != null && cppRes.instructionCount > 0, "C++ produced empty mlog");
+
+        // Sugar -> C++ -> Sugar round-trip
+        SugarToTs.EmitResult cppEmit = TsBridge.sugarToCode(cppRes.sugarCode, false, CodeLanguage.CPP);
+        assertTrue(cppEmit.tsCode.contains("auto add(") && cppEmit.tsCode.contains("for (auto u : unitfor(2, @poly))"),
+            "SugarToCode C++ mismatch:\n" + cppEmit.tsCode);
+        TsDiagnosticsEngine.DeepResult cppRt = TsBridge.compile(cppEmit.tsCode, cppCtx, cCtx);
+        assertTrue(cppRt.canSave(), "C++ round-trip compile failed: " + cppRt.allDiagnostics + "\nCPP:\n" + cppEmit.tsCode);
+
+        // 2. Python style: def, indentation blocks, range(), unitfor(), match/case, tuple unpack, # comment
+        String py = ""
+            + "# Python logic example\n"
+            + "def add(a: int, b: int) -> int:\n"
+            + "  return a + b\n"
+            + "total = 0\n"
+            + "for i in range(0, 5):\n"
+            + "  total = add(total, i)\n"
+            + "if total > 5 and True:\n"
+            + "  print(\"ok\")\n"
+            + "  printflush(message1)\n"
+            + "else:\n"
+            + "  wait(0.5)\n"
+            + "for u in unitfor(2, @poly):\n"
+            + "  ucontrol.move(@thisx, @thisy)\n"
+            + "  unitfree(u)\n"
+            + "btype, bld, flr = ucontrol.getBlock(@thisx, @thisy)\n"
+            + "match total:\n"
+            + "  case 10:\n"
+            + "    print(\"ten\")\n"
+            + "  case _:\n"
+            + "    print(\"other\")\n";
+        TsDiagnosticsEngine.AnalysisContext pyCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON);
+        TsDiagnosticsEngine.DeepResult pyRes = TsBridge.compile(py, pyCtx, cCtx);
+        assertTrue(pyRes.canSave(), "Python compile failed: " + pyRes.allDiagnostics);
+        assertTrue(pyRes.sugarCode.contains("funcdef add a,b value") && pyRes.sugarCode.contains("forbegin i 0 1 lessThan 5")
+            && pyRes.sugarCode.contains("unitfor 2 @poly u") && pyRes.sugarCode.contains("switchbegin total"),
+            "Python lowering mismatch:\n" + pyRes.sugarCode);
+
+        // Sugar -> Python -> Sugar round-trip
+        SugarToTs.EmitResult pyEmit = TsBridge.sugarToCode(pyRes.sugarCode, false, CodeLanguage.PYTHON);
+        assertTrue(pyEmit.tsCode.contains("def add(") && pyEmit.tsCode.contains("for i in range(0, 5):")
+            && pyEmit.tsCode.contains("match total:"), "SugarToCode Python mismatch:\n" + pyEmit.tsCode);
+        TsDiagnosticsEngine.DeepResult pyRt = TsBridge.compile(pyEmit.tsCode, pyCtx, cCtx);
+        assertTrue(pyRt.canSave(), "Python round-trip compile failed: " + pyRt.allDiagnostics + "\nPY:\n" + pyEmit.tsCode);
+
+        // 3. Language-aware completion check
+        List<TsCompletionItem> pySnips = TsCompletionEngine.complete("de", 2, null, pyCtx, false);
+        assertTrue(hasLabel(pySnips, "def"), "Python completion should suggest def");
+        List<TsCompletionItem> cppSnips = TsCompletionEngine.complete("au", 2, null, cppCtx, false);
+        assertTrue(hasLabel(cppSnips, "auto"), "C++ completion should suggest auto");
+    }
+
+    private static void testReleaseAuditRegressions(){
+        TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+
+        // B-03: multi-step ExprStatement using _0 register must round-trip cleanly without reserved_ident error
+        SugarToTs.EmitResult exprEm = TsBridge.sugarToTs("op mul _0 a b\nop add x _0 c", false);
+        TsDiagnosticsEngine.DeepResult exprRt = TsBridge.compile(exprEm.tsCode, aCtx, cCtx);
+        assertTrue(exprRt.canSave(), "_0 register sanitization failed: " + exprRt.allDiagnostics + "\nTS:\n" + exprEm.tsCode);
+
+        // B-04: multithread block (pforbegin + blockend) must not emit stray '}'
+        String mtSugar = "workers pool \"processor1\" ~\npforbegin i 0 8 pool 3\nset a i\nblockend";
+        SugarToTs.EmitResult mtEm = TsBridge.sugarToTs(mtSugar, false);
+        TsDiagnosticsEngine.FastResult mtFast = TsDiagnosticsEngine.analyzeFast(mtEm.tsCode, 1L, aCtx, null);
+        assertTrue(!mtFast.hasErrors(), "Multithread block produced TS syntax error: " + mtFast.diagnostics + "\nTS:\n" + mtEm.tsCode);
+
+        // B-09: user function inside complex expression
+        String fnExprTs = "function add1(a: number): number { return a + 1; }\nlet x = add1(5) * 2;\n";
+        TsDiagnosticsEngine.DeepResult fnExprRes = TsBridge.compile(fnExprTs, aCtx, cCtx);
+        assertTrue(fnExprRes.canSave(), "User function in complex expr failed: " + fnExprRes.allDiagnostics);
+
+        // M-03: Chinese/Unicode identifier support
+        String zhTs = "let 血量 = 100;\nif (血量 > 50) { print(血量); }\n";
+        TsDiagnosticsEngine.DeepResult zhRes = TsBridge.compile(zhTs, aCtx, cCtx);
+        assertTrue(zhRes.canSave(), "Chinese variable name failed: " + zhRes.allDiagnostics);
+
+        // M-07: dynamic sensor(vault1, itemVar) must NOT force @itemVar
+        String dynSenTs = "let itemVar = lookup.item(0);\nlet amt = sensor(vault1, itemVar);\n";
+        TsToSugar.Result dynSen = TsBridge.tsToSugar(dynSenTs, aCtx);
+        assertTrue(dynSen.sugarCode != null && dynSen.sugarCode.contains("sensor amt vault1 itemVar"),
+            "Dynamic sensor forced @ onto variable: " + dynSen.sugarCode);
+
+        // M-09: ignored 0 slot in destructure round-trip
+        SugarToTs.EmitResult ignEm = TsBridge.sugarToTs("ucontrol getBlock x y type 0 floor", false);
+        TsDiagnosticsEngine.DeepResult ignRt = TsBridge.compile(ignEm.tsCode, aCtx, cCtx);
+        assertTrue(ignRt.canSave() && ignRt.sugarCode.contains("ucontrol getBlock x y type 0 floor"),
+            "Ignored 0 slot destructure failed: " + ignRt.allDiagnostics + "\nTS:\n" + ignEm.tsCode);
+
+        // B-10: // in Sugar expr must not become TS line comment
+        String cleanExpr = TsExprBridge.fromSugarExpr("a // 2 == 1");
+        assertTrue(!cleanExpr.contains("//"), "fromSugarExpr leaked // comment: " + cleanExpr);
+    }
+
 }

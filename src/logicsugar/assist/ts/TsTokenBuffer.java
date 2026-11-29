@@ -69,6 +69,8 @@ public final class TsTokenBuffer{
     public static final int SHR = 78;          // >>
     public static final int USHR = 79;         // >>>
     public static final int ARROW = 80;        // =>
+    public static final int COLON_COLON = 81;  // ::
+    public static final int THIN_ARROW = 82;   // ->
 
     public static final int UNKNOWN = 99;
 
@@ -181,6 +183,6 @@ public final class TsTokenBuffer{
     }
 
     public static boolean isOperator(int kind){
-        return kind >= ASSIGN && kind <= ARROW;
+        return kind >= ASSIGN && kind <= THIN_ARROW;
     }
 }

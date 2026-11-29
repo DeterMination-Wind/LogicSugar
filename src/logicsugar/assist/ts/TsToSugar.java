@@ -26,6 +26,7 @@ public final class TsToSugar{
     private final List<String> lines = new ArrayList<>();
     private final TsSourceMap sourceMap = new TsSourceMap();
     private final List<TsDiagnostic> diagnostics;
+    private final java.util.Set<String> knownFunctions = new java.util.HashSet<>();
     private int tempSeq = 0;
 
     private TsToSugar(List<TsDiagnostic> diagnostics){
@@ -36,6 +37,11 @@ public final class TsToSugar{
         List<TsDiagnostic> diags = diagnostics == null ? new ArrayList<>() : diagnostics;
         TsToSugar emitter = new TsToSugar(diags);
         if(program != null){
+            for(TsAst.Stmt st : program.statements){
+                if(st instanceof TsAst.FuncDeclStmt fn && fn.name != null && !fn.name.isEmpty()){
+                    emitter.knownFunctions.add(fn.name);
+                }
+            }
             for(TsAst.Stmt st : program.statements){
                 emitter.emitStmt(st);
             }
@@ -416,7 +422,7 @@ public final class TsToSugar{
         // General complex expression -> compile via ExprCompiler into real mlog/Sugar statements
         String exprText = TsExprBridge.toSugarExpr(rhs);
         try{
-            List<ExprCompiler.Line> compiled = ExprCompiler.compile(targetVar, exprText);
+            List<ExprCompiler.Line> compiled = ExprCompiler.compile(targetVar, exprText, fnName -> knownFunctions.contains(fnName) || TsCatalog.FUNCTIONS.containsKey(fnName));
             for(ExprCompiler.Line line : compiled){
                 emitLine(tsLine, line.toText());
             }
@@ -444,17 +450,17 @@ public final class TsToSugar{
             if("ucontrol".equals(nsName) && "getBlock".equals(sub)){
                 String x = argOp(call, 0, "0", dest.line);
                 String y = argOp(call, 1, "0", dest.line);
-                String t = out.size() > 0 ? out.get(0) : "0";
-                String b = out.size() > 1 ? out.get(1) : "0";
-                String f = out.size() > 2 ? out.get(2) : "0";
+                String t = slotOrZero(out, 0, "0");
+                String b = slotOrZero(out, 1, "0");
+                String f = slotOrZero(out, 2, "0");
                 emitLine(dest.line, "ucontrol getBlock " + x + " " + y + " " + t + " " + b + " " + f);
                 return;
             }
             if("ulocate".equals(nsName)){
-                String ox = out.size() > 0 ? out.get(0) : "outx";
-                String oy = out.size() > 1 ? out.get(1) : "outy";
-                String found = out.size() > 2 ? out.get(2) : "found";
-                String bld = out.size() > 3 ? out.get(3) : "building";
+                String ox = slotOrZero(out, 0, "outx");
+                String oy = slotOrZero(out, 1, "outy");
+                String found = slotOrZero(out, 2, "found");
+                String bld = slotOrZero(out, 3, "building");
                 if("ore".equals(sub)){
                     String ore = argOp(call, 0, "@copper", dest.line);
                     emitLine(dest.line, "ulocate ore core true " + ore + " " + ox + " " + oy + " " + found + " " + bld);
@@ -614,7 +620,7 @@ public final class TsToSugar{
                 case "sensor": {
                     String out = targetVar != null ? targetVar : "result";
                     String prop = argOp(call, 1, "@copper", tsLine);
-                    if(!prop.startsWith("@")) prop = "@" + prop;
+                    if(!prop.startsWith("@") && TsCatalog.isSensorProperty(prop)) prop = "@" + prop;
                     emitLine(tsLine, "sensor " + out + " " + argOp(call, 0, "block1", tsLine) + " " + prop);
                     return true;
                 }
@@ -865,6 +871,12 @@ public final class TsToSugar{
             else if(c < '0' || c > '9') return false;
         }
         return true;
+    }
+
+    private static String slotOrZero(List<String> out, int idx, String def){
+        if(idx >= out.size()) return def;
+        String v = out.get(idx);
+        return (v == null || v.isEmpty() || "_".equals(v)) ? "0" : v;
     }
 
 }

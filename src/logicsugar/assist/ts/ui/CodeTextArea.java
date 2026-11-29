@@ -15,6 +15,7 @@ import arc.scene.ui.ScrollPane;
 import arc.scene.ui.TextArea;
 import arc.scene.ui.TextField;
 import arc.util.Tmp;
+import logicsugar.assist.ts.CodeLanguage;
 import logicsugar.assist.ts.TsCatalog;
 import logicsugar.assist.ts.TsCompletionItem;
 import logicsugar.assist.ts.TsDiagnostic;
@@ -61,12 +62,14 @@ public class CodeTextArea extends TextArea{
     private static final Color COL_ACTIVE_LINE = new Color(1f, 1f, 1f, 0.05f);
 
     private TsTokenBuffer highlightTokens;
+    private CodeLanguage language = CodeLanguage.TS;
     private List<TsDiagnostic> diagnostics = Collections.emptyList();
     private final Map<Integer, TsDiagnostic.Severity> lineSeverity = new HashMap<>();
     private ScrollPane hostScrollPane;
     private float maxLineWidth = 360f;
     private boolean suppressNextNewlineTyped;
     private boolean suppressNextTabTyped;
+    private boolean internalTextChange;
     private long documentVersion = 0L;
     public Runnable onTouchDismissPopup;
 
@@ -119,6 +122,18 @@ public class CodeTextArea extends TextArea{
         return highlightTokens;
     }
 
+    public void setLanguage(CodeLanguage lang){
+        CodeLanguage next = lang == null ? CodeLanguage.TS : lang;
+        if(this.language != next){
+            this.language = next;
+            relexNow(this.text);
+        }
+    }
+
+    public CodeLanguage getLanguage(){
+        return language == null ? CodeLanguage.TS : language;
+    }
+
     public TsTokenBuffer getHighlightTokens(){
         return tokens();
     }
@@ -148,22 +163,70 @@ public class CodeTextArea extends TextArea{
 
     public void setCodeText(String newText){
         String safe = newText == null ? "" : newText.replace("\r\n", "\n").replace("\r", "\n");
-        super.setText(safe);
+        internalTextChange = true;
+        boolean prevMarkup = disableFontMarkup();
+        try{
+            super.setText(safe);
+        }finally{
+            restoreFontMarkup(prevMarkup);
+            internalTextChange = false;
+        }
         relexNow(safe);
         invalidateHierarchy();
+    }
+
+    @Override
+    public void setText(String str){
+        if(internalTextChange){
+            boolean prevMarkup = disableFontMarkup();
+            try{ super.setText(str); }finally{ restoreFontMarkup(prevMarkup); }
+            return;
+        }
+        String safe = str == null ? "" : str.replace("\r\n", "\n").replace("\r", "\n");
+        String before = this.text == null ? "" : this.text;
+        boolean prevMarkup = disableFontMarkup();
+        try{
+            super.setText(safe);
+        }finally{
+            restoreFontMarkup(prevMarkup);
+        }
+        relexNow(safe);
+        invalidateHierarchy();
+        if(!before.equals(safe) && onTextEdited != null){
+            onTextEdited.get(safe);
+        }
+    }
+
+    private boolean disableFontMarkup(){
+        if(style != null && style.font != null && style.font.getData() != null){
+            boolean prev = style.font.getData().markupEnabled;
+            style.font.getData().markupEnabled = false;
+            return prev;
+        }
+        return false;
+    }
+
+    private void restoreFontMarkup(boolean prev){
+        if(style != null && style.font != null && style.font.getData() != null){
+            style.font.getData().markupEnabled = prev;
+        }
     }
 
     private void relexNow(String src){
         TsTokenBuffer tok = tokens();
         documentVersion++;
         String safe = src == null ? "" : src;
-        TsLexer.lexInto(safe, tok, null);
+        TsLexer.lexInto(safe, tok, null, getLanguage());
         // Estimate widest physical line for horizontal scrolling (disables soft-wrap drift)
         int maxChars = 40;
         for(int l = 0; l < tok.lineCount; l++){
             int ls = tok.lineStarts[l];
             int le = (l + 1 < tok.lineCount) ? Math.max(ls, tok.lineStarts[l + 1] - 1) : safe.length();
-            if(le - ls > maxChars) maxChars = le - ls;
+            int w = 0;
+            for(int ci = ls; ci < le; ci++){
+                w += safe.charAt(ci) > 127 ? 2 : 1;
+            }
+            if(w > maxChars) maxChars = w;
         }
         float avgCharW = Math.max(8f, style != null && style.font != null ? style.font.getSpaceXadvance() * 1.45f : 11f);
         this.maxLineWidth = maxChars * avgCharW + 64f;
@@ -171,7 +234,8 @@ public class CodeTextArea extends TextArea{
 
     @Override
     protected void calculateOffsets(){
-        super.calculateOffsets();
+        boolean prevMarkup = disableFontMarkup();
+        try{ super.calculateOffsets(); }finally{ restoreFontMarkup(prevMarkup); }
         TsTokenBuffer tok = tokens();
         if(text != null && !text.equals(tok.source)){
             relexNow(text);
@@ -204,7 +268,7 @@ public class CodeTextArea extends TextArea{
 
     public void ensureCursorVisible(){
         if(hostScrollPane == null) return;
-        float lh = style.font.getLineHeight();
+        float lh = getLineHeight();
         int curLine0 = Math.max(0, getCurrentLineOneBased() - 1);
         float lineTop = curLine0 * lh;
         float lineBottom = lineTop + lh * 2f;
@@ -273,7 +337,7 @@ public class CodeTextArea extends TextArea{
 
     public void scrollToLine(int oneBasedLine){
         if(hostScrollPane == null) return;
-        float lh = style.font.getLineHeight();
+        float lh = getLineHeight();
         float targetY = Math.max(0f, (oneBasedLine - 3) * lh);
         hostScrollPane.setScrollY(targetY);
     }
@@ -283,7 +347,7 @@ public class CodeTextArea extends TextArea{
      * the host ScrollPane viewport (so the autocomplete popup hides if scrolled out of view).
      */
     public boolean getCaretStagePos(Vec2 out){
-        float lh = style.font.getLineHeight();
+        float lh = getLineHeight();
         int cur = Math.max(0, Math.min(getCursorPosition(), text.length()));
         int line = highlightTokens.lineOf(cur); // 1-based
         int lineStart = highlightTokens.lineStarts[Math.max(0, Math.min(line - 1, highlightTokens.lineCount - 1))];
@@ -495,13 +559,16 @@ public class CodeTextArea extends TextArea{
                 }
 
                 String before = getText();
-                boolean handled = base.keyDown(event, keycode);
+                boolean pm = disableFontMarkup();
+                boolean handled;
+                try{ handled = base.keyDown(event, keycode); }finally{ restoreFontMarkup(pm); }
                 String after = getText();
                 if(!before.equals(after)){
                     if(after.indexOf('\r') >= 0){
                         int cur = getCursorPosition();
                         after = after.replace("\r\n", "\n").replace("\r", "\n");
-                        CodeTextArea.super.setText(after);
+                        boolean pmCr = disableFontMarkup();
+                        try{ CodeTextArea.super.setText(after); }finally{ restoreFontMarkup(pmCr); }
                         setCursorPosition(Math.min(cur, after.length()));
                     }
                     relexNow(after);
@@ -527,7 +594,9 @@ public class CodeTextArea extends TextArea{
                 }
                 int linesBefore = getLineCount();
                 String before = getText();
-                boolean handled = base.keyTyped(event, character);
+                boolean pm = disableFontMarkup();
+                boolean handled;
+                try{ handled = base.keyTyped(event, character); }finally{ restoreFontMarkup(pm); }
                 String after = getText();
                 if(!before.equals(after)){
                     relexNow(after);

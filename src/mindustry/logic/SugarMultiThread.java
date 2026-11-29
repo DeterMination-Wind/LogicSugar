@@ -253,7 +253,7 @@ public final class SugarMultiThread{
         }
 
         public void addDynamicKernel(String worker, KernelEntry entry){
-            dynamicKernels.computeIfAbsent(worker, k -> new ArrayList<>()).add(entry);
+            List<KernelEntry> list = dynamicKernels.get(worker); if(list == null){ list = new ArrayList<>(); dynamicKernels.put(worker, list); } list.add(entry);
         }
 
         public boolean hasAnyWorkerOutput(){
@@ -524,7 +524,7 @@ public final class SugarMultiThread{
                         if(!local.add(m) || workerOwners.containsKey(m)) bad = true;
                     }
                     String comm = ws.commMem == null ? "" : ws.commMem.trim();
-                    if(!comm.isEmpty() && !isValidUserIdent(comm)) bad = true;
+                    if(!comm.isEmpty()) bad = true;
                     if(bad){
                         invalid[i] = true;
                     }else{
@@ -656,6 +656,7 @@ public final class SugarMultiThread{
         }finally{
             restoreContext(prev);
         }
+        rejectDirectSharedAccess(bodyBuf.toString(), ctx, "pfor at statement " + beginIndex);
         String bodyMlog = rewriteMasterMemoryShared(bodyBuf.toString(), ctx);
 
         List<String> captures = collectCapturedFromMlog(bodyMlog, spec.variable);
@@ -785,6 +786,30 @@ public final class SugarMultiThread{
         }
     }
 
+    private static void rejectDirectSharedAccess(String lowered, CompileContext ctx, String contextLabel){
+        if(ctx == null || ctx.sharedVars.isEmpty() || lowered == null || lowered.isEmpty()) return;
+        Set<String> directNames = new HashSet<>();
+        for(SharedVar sv : ctx.sharedVars.values()){
+            if(!sv.isMemoryBacked()) directNames.add(sv.name);
+        }
+        if(directNames.isEmpty()) return;
+        String[] lines = lowered.split("\n");
+        for(String rawLine : lines){
+            String line = rawLine.trim();
+            if(line.isEmpty() || line.startsWith("#") || line.endsWith(":")) continue;
+            List<String> toks = tokenizeMlogLine(line);
+            if(toks.size() < 2) continue;
+            String op = toks.get(0);
+            int startIdx = (op.equals("op") || op.equals("jump") || op.equals("draw") || op.equals("ucontrol") || op.equals("control") || op.equals("radar") || op.equals("uradar") || op.equals("ulocate")) ? 2 : 1;
+            for(int i = startIdx; i < toks.size(); i++){
+                String tok = toks.get(i);
+                if(directNames.contains(tok)){
+                    throw new IllegalArgumentException("Direct shared variable '" + tok + "' (without a memory block) cannot be used inside " + contextLabel + "; bind it to a memory block (e.g. cell1) or use a resident worker block.");
+                }
+            }
+        }
+    }
+
     public static String rewriteMasterMemoryShared(String lowered, CompileContext ctx){
         if(ctx == null || !ctx.hasMemoryBackedSharedVars()) return lowered;
         Map<String, SharedVar> memOnly = new LinkedHashMap<>();
@@ -834,6 +859,7 @@ public final class SugarMultiThread{
                 StringBuilder raw = new StringBuilder();
                 SugarFunctions.CallIds ids = new SugarFunctions.CallIds();
                 SugarFunctions.lower(fn.body, "off_" + fn.name + "_", functions, SugarCompiler.FuncMode.inline, raw, ids, fn.name, strategy, assertEmit);
+                rejectDirectSharedAccess(raw.toString(), ctx, "offloaddef '" + fn.name + "'");
                 String sharedRewritten = rewriteMasterMemoryShared(raw.toString(), ctx);
                 String lowered = rewriteOffloadReturns(sharedRewritten, fn.name, fn.returnsValue);
                 ctx.addDynamicKernel(fn.worker, new KernelEntry(fn.opId, "__ls_k_off_" + fn.name, lowered));
@@ -879,6 +905,7 @@ public final class SugarMultiThread{
         for(KernelEntry e : entries){
             sb.append("jump ").append(e.label).append(" equal __ls_op ").append(e.opId).append('\n');
         }
+        sb.append("set __ls_done 1\n");
         sb.append("jump __ls_idle always x false\n");
         for(KernelEntry e : entries){
             sb.append(e.label).append(":\n");
@@ -1031,6 +1058,8 @@ public final class SugarMultiThread{
                     jc.destIndex = jump.destIndex - base;
                 }
                 body.add(copy);
+            }else if(st instanceof LStatements.JumpStatement jump){
+                throw new IllegalArgumentException("Raw jump inside worker/pfor/offload block cannot target outside the block (destIndex=" + jump.destIndex + ").");
             }else{
                 body.add(st);
             }
@@ -1077,7 +1106,7 @@ public final class SugarMultiThread{
             }
             if(line.startsWith("draw ")) hasDraw = true;
             if(line.startsWith("drawflush ")) hasDrawFlush = true;
-            if(line.startsWith("print ")) hasPrint = true;
+            if(st instanceof SugarStatements.PrintFmtStatement || line.startsWith("print ")) hasPrint = true;
             if(line.startsWith("printflush ")) hasPrintFlush = true;
         }
         if(hasDraw && !hasDrawFlush){
@@ -1207,7 +1236,7 @@ public final class SugarMultiThread{
                 }
             }
 
-            int readStart = op.equals("jump") ? 3 : 1;
+            int readStart = op.equals("jump") ? 3 : ((op.equals("op") || op.equals("draw") || op.equals("control") || op.equals("ucontrol") || op.equals("lookup") || op.equals("select")) ? 2 : 1);
             Set<String> loaded = new HashSet<>();
             for(int k = readStart; k < parts.size(); k++){
                 if(isWriteSlot(writeSlots, k)) continue;

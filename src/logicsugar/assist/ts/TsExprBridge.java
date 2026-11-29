@@ -62,7 +62,7 @@ public final class TsExprBridge{
             // Math.fn(a, b) -> fn(a, b) for ExprCompiler intrinsics
             if(call.callee instanceof TsAst.MemberExpr m
                 && m.object instanceof TsAst.IdentExpr id
-                && "Math".equals(id.name)){
+                && ("Math".equals(id.name) || "std".equals(id.name))){
                 String fn = mapMathFuncToSugar(m.member);
                 if("pow".equals(fn) && call.args.size() == 2){
                     return "(" + toSugarExpr(call.args.get(0)) + " ^ " + toSugarExpr(call.args.get(1)) + ")";
@@ -138,6 +138,7 @@ public final class TsExprBridge{
                 i++;
                 continue;
             }
+
             if(c == '.' && i + 1 < len && s.charAt(i + 1) == '@'){
                 out.append('.');
                 i += 2;
@@ -153,7 +154,83 @@ public final class TsExprBridge{
             out.append(c);
             i++;
         }
-        return out.toString();
+        return rewriteFloorDiv(out.toString());
+    }
+
+    /** Rewrites Sugar integer division {@code a // b} to {@code Math.floor(a / b)} so it is neither
+     *  misread as a TS/C++ line comment nor silently downgraded to floating-point division. */
+    private static String rewriteFloorDiv(String expr){
+        if(expr == null || expr.indexOf("//") < 0) return expr;
+        String s = expr;
+        int guard = 0;
+        while(guard++ < 32){
+            int idx = findUnquoted(s, "//");
+            if(idx < 0) break;
+            int lEnd = idx;
+            while(lEnd > 0 && Character.isWhitespace(s.charAt(lEnd - 1))) lEnd--;
+            int lStart = scanOperandLeft(s, lEnd);
+            int rStart = idx + 2;
+            while(rStart < s.length() && Character.isWhitespace(s.charAt(rStart))) rStart++;
+            int rEnd = scanOperandRight(s, rStart);
+            if(lStart >= lEnd || rStart >= rEnd) break;
+            String lhs = s.substring(lStart, lEnd);
+            String rhs = s.substring(rStart, rEnd);
+            s = s.substring(0, lStart) + "Math.floor(" + lhs + " / " + rhs + ")" + s.substring(rEnd);
+        }
+        return s;
+    }
+
+    private static int findUnquoted(String s, String needle){
+        boolean inStr = false;
+        for(int i = 0; i + needle.length() <= s.length(); i++){
+            char c = s.charAt(i);
+            if(c == '"' && (i == 0 || s.charAt(i - 1) != '\\')) inStr = !inStr;
+            if(!inStr && s.startsWith(needle, i)) return i;
+        }
+        return -1;
+    }
+
+    private static int scanOperandLeft(String s, int end){
+        int i = end - 1;
+        if(i < 0) return end;
+        if(s.charAt(i) == ')' || s.charAt(i) == ']'){
+            int depth = 0;
+            while(i >= 0){
+                char c = s.charAt(i);
+                if(c == ')' || c == ']') depth++;
+                else if(c == '(' || c == '['){ depth--; if(depth == 0){ i--; break; } }
+                i--;
+            }
+            while(i >= 0 && (isWordChar(s.charAt(i)) || s.charAt(i) == '.' || s.charAt(i) == '@')) i--;
+            return i + 1;
+        }
+        while(i >= 0 && (isWordChar(s.charAt(i)) || s.charAt(i) == '.' || s.charAt(i) == '@')) i--;
+        return i + 1;
+    }
+
+    private static int scanOperandRight(String s, int start){
+        int i = start;
+        if(i >= s.length()) return start;
+        if(s.charAt(i) == '-' || s.charAt(i) == '+') i++;
+        if(i < s.length() && s.charAt(i) == '('){
+            int depth = 0;
+            while(i < s.length()){
+                char c = s.charAt(i++);
+                if(c == '(') depth++;
+                else if(c == ')'){ depth--; if(depth == 0) break; }
+            }
+            return i;
+        }
+        while(i < s.length() && (isWordChar(s.charAt(i)) || s.charAt(i) == '.' || s.charAt(i) == '@')) i++;
+        if(i < s.length() && (s.charAt(i) == '(' || s.charAt(i) == '[')){
+            int depth = 0;
+            while(i < s.length()){
+                char c = s.charAt(i++);
+                if(c == '(' || c == '[') depth++;
+                else if(c == ')' || c == ']'){ depth--; if(depth == 0) break; }
+            }
+        }
+        return i;
     }
 
     /** Escapes a string literal for mlog / Sugar double-quoted strings. */
@@ -207,6 +284,8 @@ public final class TsExprBridge{
             case TsTokenBuffer.CARET: return "xor";
             case TsTokenBuffer.STRICT_EQ: return "===";
             case TsTokenBuffer.STRICT_NEQ: return "!==";
+            case TsTokenBuffer.AND_AND: return "&&";
+            case TsTokenBuffer.OR_OR: return "||";
             default: return opText;
         }
     }

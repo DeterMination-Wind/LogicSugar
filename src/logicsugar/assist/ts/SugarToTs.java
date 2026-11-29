@@ -35,22 +35,32 @@ public final class SugarToTs{
     private enum BlockKind{
         NORMAL,
         SWITCH,
-        FUNC
+        FUNC,
+        RAW
     }
 
     private final StringBuilder out = new StringBuilder();
     private final TsSourceMap sourceMap = new TsSourceMap();
     private final List<TsDiagnostic> warnings = new ArrayList<>();
     private final Deque<BlockKind> blockStack = new ArrayDeque<>();
+    private final Deque<String> pendingBlockTail = new ArrayDeque<>();
     private final Set<String> declaredVars = new HashSet<>();
     private int indent = 0;
     private int currentTsLine = 1;
+    private final CodeLanguage lang;
     private boolean inSwitchCase = false;
+    private boolean blockHasBody = false;
 
-    private SugarToTs(){}
+    private SugarToTs(CodeLanguage lang){
+        this.lang = lang == null ? CodeLanguage.TS : lang;
+    }
 
     public static EmitResult emit(String sugarCode, boolean privileged){
-        SugarToTs emitter = new SugarToTs();
+        return emit(sugarCode, privileged, CodeLanguage.TS);
+    }
+
+    public static EmitResult emit(String sugarCode, boolean privileged, CodeLanguage lang){
+        SugarToTs emitter = new SugarToTs(lang);
         if(sugarCode == null || sugarCode.isEmpty()){
             return new EmitResult("", emitter.sourceMap, emitter.warnings);
         }
@@ -73,7 +83,7 @@ public final class SugarToTs{
             String trimmed = rawLines[i].trim();
             if(trimmed.isEmpty()) continue;
             if(trimmed.startsWith("#")){
-                emitter.writeLine("//" + trimmed.substring(1), -1);
+                emitter.writeLine((emitter.lang == CodeLanguage.PYTHON ? "#" : "//") + trimmed.substring(1), -1);
                 continue;
             }
             emitter.emitSugarLine(trimmed, sugarIdx);
@@ -101,42 +111,43 @@ public final class SugarToTs{
             String lhs = line.substring(0, eqIdx).trim();
             String rhs = line.substring(eqIdx + 1).trim();
             if(!lhs.contains(" ") || lhs.contains("[")){
-                String prefix = (!lhs.contains("[") && !lhs.startsWith("@") && declaredVars.add(lhs)) ? "let " : "";
-                writeLine(prefix + lhs + " = " + TsExprBridge.fromSugarExpr(rhs) + ";", sugarIdx);
+                String prefix = (!lhs.contains("[") && !lhs.startsWith("@") && declaredVars.add(lhs)) ? declKeyword() : "";
+                writeStmt(prefix + lhs + " = " + formatExpr(TsExprBridge.fromSugarExpr(rhs)), sugarIdx);
                 return;
             }
         }
 
         List<String> tok = tokenizeMlogLine(line);
         if(tok.isEmpty()) return;
+        sanitizeTempRegisters(tok);
         String op = tok.get(0);
 
         // Structured Sugar control flow
         if("ifbegin".equals(op) || "ifbeginc".equals(op)){
             String cond = parseSugarCond(tok, 1);
-            writeLine("if (" + cond + ") {", sugarIdx);
+            writeLine(lang == CodeLanguage.PYTHON ? ("if " + pyCond(cond) + ":") : ("if (" + cond + ") {"), sugarIdx);
             indent++;
-            blockStack.push(BlockKind.NORMAL);
+            blockStack.push(BlockKind.NORMAL); pendingBlockTail.push("");
             return;
         }
         if("elif".equals(op)){
             indent = Math.max(0, indent - 1);
             String cond = parseSugarCond(tok, 1);
-            writeLine("} else if (" + cond + ") {", sugarIdx);
+            writeLine(lang == CodeLanguage.PYTHON ? ("elif " + pyCond(cond) + ":") : ("} else if (" + cond + ") {"), sugarIdx);
             indent++;
             return;
         }
         if("else".equals(op)){
             indent = Math.max(0, indent - 1);
-            writeLine("} else {", sugarIdx);
+            writeLine(lang == CodeLanguage.PYTHON ? "else:" : "} else {", sugarIdx);
             indent++;
             return;
         }
         if("whilebegin".equals(op) || "whilebeginc".equals(op)){
             String cond = parseSugarCond(tok, 1);
-            writeLine("while (" + cond + ") {", sugarIdx);
+            writeLine(lang == CodeLanguage.PYTHON ? ("while " + pyCond(cond) + ":") : ("while (" + cond + ") {"), sugarIdx);
             indent++;
-            blockStack.push(BlockKind.NORMAL);
+            blockStack.push(BlockKind.NORMAL); pendingBlockTail.push("");
             return;
         }
         if("forbegin".equals(op) || "forbeginc".equals(op)){
@@ -144,24 +155,48 @@ public final class SugarToTs{
             String init = get(tok, 2, "~");
             String step = get(tok, 3, "~");
             String mode = get(tok, 4, "lessThan");
-            String initPart = "~".equals(init) ? "" : ("let " + var + " = " + init);
-            String condPart;
-            if("expr".equals(mode) || "exprsc".equals(mode)){
-                condPart = TsExprBridge.fromSugarExpr(unquote(get(tok, 5, "true")));
-            }else{
-                String cmp = get(tok, 5, "0");
-                condPart = var + " " + TsExprBridge.fromConditionOp(mode) + " " + cmp;
-            }
-            String stepPart;
-            if("~".equals(step)) stepPart = "";
-            else if("1".equals(step)) stepPart = var + "++";
-            else if("-1".equals(step)) stepPart = var + "--";
-            else if(step.startsWith("-")) stepPart = var + " -= " + step.substring(1);
-            else stepPart = var + " += " + step;
             declaredVars.add(var);
-            writeLine("for (" + initPart + "; " + condPart + "; " + stepPart + ") {", sugarIdx);
+            if(lang == CodeLanguage.PYTHON && "lessThan".equals(mode) && !"~".equals(init)){
+                String cmp = get(tok, 5, "0");
+                String rangeArgs = "1".equals(step) || "~".equals(step)
+                    ? (init + ", " + cmp)
+                    : (init + ", " + cmp + ", " + step);
+                writeLine("for " + var + " in range(" + rangeArgs + "):", sugarIdx);
+            }else if(lang == CodeLanguage.PYTHON){
+                String condPart = ("expr".equals(mode) || "exprsc".equals(mode))
+                    ? pyCond(TsExprBridge.fromSugarExpr(unquote(get(tok, 5, "true"))))
+                    : (var + " " + TsExprBridge.fromConditionOp(mode) + " " + get(tok, 5, "0"));
+                if(!"~".equals(init)) writeLine(var + " = " + init, sugarIdx);
+                writeLine("while " + condPart + ":", sugarIdx);
+                String tailStep = "";
+                if(!"~".equals(step)){
+                    if(step.startsWith("-")) tailStep = var + " -= " + step.substring(1);
+                    else tailStep = var + " += " + step;
+                }
+                indent++;
+                blockStack.push(BlockKind.NORMAL);
+                pendingBlockTail.push(tailStep);
+                return;
+            }else{
+                String initKw = lang == CodeLanguage.CPP ? "int " : "let ";
+                String initPart = "~".equals(init) ? "" : (initKw + var + " = " + init);
+                String condPart;
+                if("expr".equals(mode) || "exprsc".equals(mode)){
+                    condPart = TsExprBridge.fromSugarExpr(unquote(get(tok, 5, "true")));
+                }else{
+                    String cmp = get(tok, 5, "0");
+                    condPart = var + " " + TsExprBridge.fromConditionOp(mode) + " " + cmp;
+                }
+                String stepPart;
+                if("~".equals(step)) stepPart = "";
+                else if("1".equals(step)) stepPart = var + "++";
+                else if("-1".equals(step)) stepPart = var + "--";
+                else if(step.startsWith("-")) stepPart = var + " -= " + step.substring(1);
+                else stepPart = var + " += " + step;
+                writeLine("for (" + initPart + "; " + condPart + "; " + stepPart + ") {", sugarIdx);
+            }
             indent++;
-            blockStack.push(BlockKind.NORMAL);
+            blockStack.push(BlockKind.NORMAL); pendingBlockTail.push("");
             return;
         }
         if("unitfor".equals(op) || "unitforc".equals(op)){
@@ -169,16 +204,22 @@ public final class SugarToTs{
             String type = get(tok, 2, "@poly");
             String var = get(tok, 3, "u");
             declaredVars.add(var);
-            writeLine("for (const " + var + " of unitfor(" + cnt + ", " + type + ")) {", sugarIdx);
+            if(lang == CodeLanguage.PYTHON){
+                writeLine("for " + var + " in unitfor(" + cnt + ", " + type + "):", sugarIdx);
+            }else if(lang == CodeLanguage.CPP){
+                writeLine("for (auto " + var + " : unitfor(" + cnt + ", " + type + ")) {", sugarIdx);
+            }else{
+                writeLine("for (const " + var + " of unitfor(" + cnt + ", " + type + ")) {", sugarIdx);
+            }
             indent++;
-            blockStack.push(BlockKind.NORMAL);
+            blockStack.push(BlockKind.NORMAL); pendingBlockTail.push("");
             return;
         }
         if("switchbegin".equals(op) || "switchbeginc".equals(op)){
             String val = get(tok, 1, "i");
-            writeLine("switch (" + val + ") {", sugarIdx);
+            writeLine(lang == CodeLanguage.PYTHON ? ("match " + val + ":") : ("switch (" + val + ") {"), sugarIdx);
             indent++;
-            blockStack.push(BlockKind.SWITCH);
+            blockStack.push(BlockKind.SWITCH); pendingBlockTail.push("");
             inSwitchCase = false;
             return;
         }
@@ -191,7 +232,7 @@ public final class SugarToTs{
         }
         if("default".equals(op)){
             if(inSwitchCase) indent = Math.max(0, indent - 1);
-            writeLine("default:", sugarIdx);
+            writeLine(lang == CodeLanguage.PYTHON ? "case _:" : "default:", sugarIdx);
             indent++;
             inSwitchCase = true;
             return;
@@ -209,9 +250,25 @@ public final class SugarToTs{
                     retSuffix = ": any";
                 }
             }
-            writeLine("function " + name + "(" + params + ")" + retSuffix + " {", sugarIdx);
+            if(lang == CodeLanguage.PYTHON){
+                String pyRet = retSuffix.contains("void") ? " -> None" : "";
+                writeLine("def " + name + "(" + params + ")" + pyRet + ":", sugarIdx);
+            }else if(lang == CodeLanguage.CPP){
+                String cppRet = retSuffix.contains("void") ? "void " : "auto ";
+                StringBuilder cppParams = new StringBuilder();
+                if(!params.isEmpty()){
+                    String[] ps = params.split(",");
+                    for(int k = 0; k < ps.length; k++){
+                        if(k > 0) cppParams.append(", ");
+                        cppParams.append("auto ").append(ps[k].trim());
+                    }
+                }
+                writeLine(cppRet + name + "(" + cppParams + ") {", sugarIdx);
+            }else{
+                writeLine("function " + name + "(" + params + ")" + retSuffix + " {", sugarIdx);
+            }
             indent++;
-            blockStack.push(BlockKind.FUNC);
+            blockStack.push(BlockKind.FUNC); pendingBlockTail.push("");
             return;
         }
         if("funccall".equals(op)){
@@ -230,7 +287,7 @@ public final class SugarToTs{
             String operation = get(tok, 1, "op");
             String res = get(tok, 2, "~");
             String args = TsExprBridge.fromSugarExpr(unquote(get(tok, 3, "")));
-            int comma = args.indexOf(',');
+            int comma = findTopLevelComma(args);
             String callExpr;
             if(comma > 0){
                 String recv = args.substring(0, comma).trim();
@@ -265,7 +322,18 @@ public final class SugarToTs{
             writeLine("continue;", sugarIdx);
             return;
         }
+        if("workerbegin".equals(op) || "workerbeginc".equals(op) || "pforbegin".equals(op) || "pforbeginc".equals(op)
+            || "offloaddef".equals(op) || "offloaddefc".equals(op)){
+            writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+            blockStack.push(BlockKind.RAW); pendingBlockTail.push("");
+            return;
+        }
         if("blockend".equals(op) || "forend".equals(op) || "whileend".equals(op) || "switchend".equals(op)){
+            if(!blockStack.isEmpty() && blockStack.peek() == BlockKind.RAW){
+                blockStack.pop(); if(!pendingBlockTail.isEmpty()) pendingBlockTail.pop();
+                writeLine("__raw(\"blockend\");", sugarIdx);
+                return;
+            }
             closeBlock(sugarIdx);
             return;
         }
@@ -371,7 +439,7 @@ public final class SugarToTs{
                 writeLine(assignPrefix(get(tok, 1, "result")) + "packcolor(" + get(tok, 2, "1") + ", " + get(tok, 3, "1") + ", " + get(tok, 4, "1") + ", " + get(tok, 5, "1") + ");", sugarIdx);
                 return;
             case "unpackcolor":
-                writeLine("[" + get(tok, 1, "r") + ", " + get(tok, 2, "g") + ", " + get(tok, 3, "b") + ", " + get(tok, 4, "a") + "] = unpackcolor(" + get(tok, 5, "0") + ");", sugarIdx);
+                writeDestructure(new String[]{get(tok, 1, "r"), get(tok, 2, "g"), get(tok, 3, "b"), get(tok, 4, "a")}, "unpackcolor(" + get(tok, 5, "0") + ")", sugarIdx);
                 return;
             case "wait":
                 writeLine("wait(" + get(tok, 1, "0.5") + ");", sugarIdx);
@@ -445,6 +513,7 @@ public final class SugarToTs{
             case "sub": writeLine(prefix + a + " - " + b + ";", sugarIdx); return;
             case "mul": writeLine(prefix + a + " * " + b + ";", sugarIdx); return;
             case "div": writeLine(prefix + a + " / " + b + ";", sugarIdx); return;
+            case "idiv": writeLine(prefix + "Math.floor(" + a + " / " + b + ");", sugarIdx); return;
             case "mod": writeLine(prefix + a + " % " + b + ";", sugarIdx); return;
             case "pow": writeLine(prefix + a + " ** " + b + ";", sugarIdx); return;
             case "equal": writeLine(prefix + a + " == " + b + ";", sugarIdx); return;
@@ -491,7 +560,7 @@ public final class SugarToTs{
                 writeLine(prefix + "Math.random(" + a + ");", sugarIdx);
                 return;
             default:
-                writeLine("__raw(" + TsExprBridge.quoteMlog(String.join(" ", tok)) + ");", sugarIdx);
+                writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx);
         }
     }
 
@@ -521,7 +590,7 @@ public final class SugarToTs{
             return;
         }
         if("getBlock".equals(sub)){
-            writeLine("[" + get(tok, 4, "type") + ", " + get(tok, 5, "building") + ", " + get(tok, 6, "floor") + "] = ucontrol.getBlock(" + get(tok, 2, "0") + ", " + get(tok, 3, "0") + ");", sugarIdx);
+            writeDestructure(new String[]{get(tok, 4, "type"), get(tok, 5, "building"), get(tok, 6, "floor")}, "ucontrol.getBlock(" + get(tok, 2, "0") + ", " + get(tok, 3, "0") + ")", sugarIdx);
             return;
         }
         TsCatalog.SubcommandSpec spec = TsCatalog.NAMESPACES.get("ucontrol").get(sub);
@@ -542,36 +611,131 @@ public final class SugarToTs{
         String found = get(tok, 7, "found");
         String bld = get(tok, 8, "building");
         if("ore".equals(sub)){
-            writeLine("[" + ox + ", " + oy + ", " + found + "] = ulocate.ore(" + get(tok, 4, "@copper") + ");", sugarIdx);
+            writeDestructure(new String[]{ox, oy, found}, "ulocate.ore(" + get(tok, 4, "@copper") + ")", sugarIdx);
         }else if("building".equals(sub)){
-            writeLine("[" + ox + ", " + oy + ", " + found + ", " + bld + "] = ulocate.building(\"" + get(tok, 2, "core") + "\", " + get(tok, 3, "true") + ");", sugarIdx);
+            writeDestructure(new String[]{ox, oy, found, bld}, "ulocate.building(\"" + get(tok, 2, "core") + "\", " + pyBool(get(tok, 3, "true")) + ")", sugarIdx);
         }else{
-            writeLine("[" + ox + ", " + oy + ", " + found + ", " + bld + "] = ulocate." + sub + "();", sugarIdx);
+            writeDestructure(new String[]{ox, oy, found, bld}, "ulocate." + sub + "()", sugarIdx);
         }
     }
 
     private void closeBlock(int sugarIdx){
         BlockKind kind = blockStack.isEmpty() ? BlockKind.NORMAL : blockStack.pop();
+        String tail = pendingBlockTail.isEmpty() ? "" : pendingBlockTail.pop();
+        if(!tail.isEmpty()){
+            writeLine(tail, sugarIdx);
+        }
         if(kind == BlockKind.SWITCH && inSwitchCase){
             indent = Math.max(0, indent - 1);
             inSwitchCase = false;
         }
+        if(lang == CodeLanguage.PYTHON){
+            if(!blockHasBody){
+                writeLine("pass", -1);
+            }
+            indent = Math.max(0, indent - 1);
+            blockHasBody = true;
+            return;
+        }
         indent = Math.max(0, indent - 1);
         writeLine("}", sugarIdx);
+    }
+
+    private String declKeyword(){
+        if(lang == CodeLanguage.PYTHON) return "";
+        if(lang == CodeLanguage.CPP) return "auto ";
+        return "let ";
     }
 
     private String assignPrefix(String dst){
         if(dst.startsWith("@") || !declaredVars.add(dst)){
             return dst + " = ";
         }
-        return "let " + dst + " = ";
+        return declKeyword() + dst + " = ";
+    }
+
+    private void writeStmt(String stmt, int sugarIdx){
+        writeLine(lang == CodeLanguage.PYTHON ? stmt : (stmt + ";"), sugarIdx);
+    }
+
+    private void writeDestructure(String[] names, String rhs, int sugarIdx){
+        String[] clean = new String[names.length];
+        for(int i = 0; i < names.length; i++) clean[i] = "0".equals(names[i]) ? "_" : names[i];
+        String joined = joinArray(", ", clean);
+        if(lang == CodeLanguage.PYTHON){
+            writeLine(joined + " = " + rhs, sugarIdx);
+        }else if(lang == CodeLanguage.CPP){
+            writeLine("auto [" + joined + "] = " + rhs + ";", sugarIdx);
+        }else{
+            writeLine("[" + joined + "] = " + rhs + ";", sugarIdx);
+        }
+    }
+
+    private String pyCond(String cond){
+        if(lang != CodeLanguage.PYTHON || cond == null) return cond;
+        StringBuilder sb = new StringBuilder(cond.length() + 8);
+        int i = 0, len = cond.length();
+        while(i < len){
+            char c = cond.charAt(i);
+            if(c == '"'){
+                sb.append(c);
+                i++;
+                while(i < len){
+                    char ch = cond.charAt(i++);
+                    sb.append(ch);
+                    if(ch == '\\' && i < len){ sb.append(cond.charAt(i++)); }
+                    else if(ch == '"') break;
+                }
+                continue;
+            }
+            if(c == '&' && i + 1 < len && cond.charAt(i + 1) == '&'){
+                sb.append(" and ");
+                i += 2;
+                continue;
+            }
+            if(c == '|' && i + 1 < len && cond.charAt(i + 1) == '|'){
+                sb.append(" or ");
+                i += 2;
+                continue;
+            }
+            if(Character.isLetter(c) || c == '_'){
+                int start = i;
+                while(i < len && (Character.isLetterOrDigit(cond.charAt(i)) || cond.charAt(i) == '_')) i++;
+                String word = cond.substring(start, i);
+                if("true".equals(word)) sb.append("True");
+                else if("false".equals(word)) sb.append("False");
+                else if("null".equals(word)) sb.append("None");
+                else sb.append(word);
+                continue;
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private String pyBool(String v){
+        if(lang != CodeLanguage.PYTHON) return v;
+        if("true".equals(v)) return "True";
+        if("false".equals(v)) return "False";
+        return v;
+    }
+
+    private String formatExpr(String e){
+        return lang == CodeLanguage.PYTHON ? pyCond(e) : e;
     }
 
     private void writeLine(String text, int sugarIdx){
+        String lineText = text;
+        if(lang == CodeLanguage.PYTHON && lineText != null){
+            if(lineText.endsWith(";")) lineText = lineText.substring(0, lineText.length() - 1);
+            if("break".equals(lineText) && inSwitchCase) return; // Python match does not need break
+        }
+        blockHasBody = !lineText.endsWith(":");
         for(int i = 0; i < indent; i++){
             out.append("  ");
         }
-        out.append(text).append('\n');
+        out.append(lineText).append('\n');
         if(sugarIdx >= 0){
             sourceMap.add(currentTsLine, sugarIdx, sugarIdx + 1);
         }
@@ -656,4 +820,55 @@ public final class SugarToTs{
         }
         return s;
     }
+    private static void sanitizeTempRegisters(List<String> tok){
+        // Rename compiler temp registers _0.._9 to _tmp0.._tmp9 so TS semantic check never rejects them
+        String op = tok.get(0);
+        if("__raw".equals(op) || "__debug".equals(op)) return;
+        for(int i = 1; i < tok.size(); i++){
+            String t = tok.get(i);
+            if(t.length() >= 2 && t.charAt(0) == '_'){
+                boolean allDigits = true;
+                for(int k = 1; k < t.length(); k++){
+                    char c = t.charAt(k);
+                    if(c < '0' || c > '9'){ allDigits = false; break; }
+                }
+                if(allDigits) tok.set(i, "_tmp" + t.substring(1));
+            }
+        }
+    }
+
+    private static int findTopLevelComma(String s){
+        int p = 0, b = 0;
+        boolean q = false;
+        for(int i = 0; i < s.length(); i++){
+            char c = s.charAt(i);
+            if(c == '"' && (i == 0 || s.charAt(i - 1) != '\\')){ q = !q; continue; }
+            if(q) continue;
+            if(c == '(') p++;
+            else if(c == ')') p--;
+            else if(c == '[') b++;
+            else if(c == ']') b--;
+            else if(c == ',' && p == 0 && b == 0) return i;
+        }
+        return -1;
+    }
+
+    private static String joinTokens(List<String> list){
+        StringBuilder sb = new StringBuilder();
+        for(int i = 0; i < list.size(); i++){
+            if(i > 0) sb.append(' ');
+            sb.append(list.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static String joinArray(String sep, String[] arr){
+        StringBuilder sb = new StringBuilder();
+        for(int i = 0; i < arr.length; i++){
+            if(i > 0) sb.append(sep);
+            sb.append(arr[i]);
+        }
+        return sb.toString();
+    }
+
 }

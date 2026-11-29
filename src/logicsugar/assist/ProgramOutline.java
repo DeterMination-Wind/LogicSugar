@@ -61,7 +61,7 @@ public final class ProgramOutline{
             if(tokens.length == 1 && tokens[0].endsWith(":")) continue;
 
             String kind = tokens[0];
-            if("funcdef".equals(kind) && tokens.length >= 2){
+            if(("funcdef".equals(kind) || "funcdefc".equals(kind) || "offloaddef".equals(kind) || "offloaddefc".equals(kind)) && tokens.length >= 2){
                 String name = tokens[1];
                 String params = tokens.length >= 3 ? formatParams(tokens[2]) : "";
                 entries.add(new OutlineEntry(statementIndex, Kind.FUNC, name, "(" + params + ")"));
