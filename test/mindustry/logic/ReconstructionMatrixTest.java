@@ -445,6 +445,26 @@ public final class ReconstructionMatrixTest{
             check(covered.contains(operation),
                 "no reconstruction fixture for registered data operation '" + operation + "'");
         }
+
+        // Multi-processor concurrency cards (Stages 1-3 + automatic data acceleration)
+        String mtAll = String.join("\n",
+            "workers pool \"processor1 + processor2\" ~",
+            "shared score ~ ~",
+            "array buf bank1 0 64",
+            "workerbegin processor3 5",
+            "op add score score 1",
+            "blockend",
+            "offloaddef calc \"a, b\" value processor4 8",
+            "return \"a + b\"",
+            "blockend",
+            "pforbegin i 0 64 pool 11",
+            "write i bank1 i",
+            "blockend",
+            "asynccall calc \"1, 2\"",
+            "await calc out",
+            "datacall array_sort ~ \"buf\""
+        );
+        addCarrier("concurrency.allCards", mtAll, mtAll);
     }
 
 

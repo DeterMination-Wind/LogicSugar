@@ -154,8 +154,15 @@ public final class ArrayBulkIntrinsics implements ExprIntrinsics.Provider{
 
     @Override
     public List<String> callees(String name, int argc){
-        String builtin = builtinOf(name);
-        return builtin == null ? Collections.emptyList() : Collections.singletonList(builtin);
+        String canon = canonical(name);
+        String builtin = builtinOf(canon);
+        List<String> extra = ParallelDataIntrinsics.extraCallees(canon);
+        if(builtin == null) return extra;
+        if(extra.isEmpty()) return Collections.singletonList(builtin);
+        List<String> all = new ArrayList<>(1 + extra.size());
+        all.add(builtin);
+        all.addAll(extra);
+        return all;
     }
 
     /** 注入函数的 sugar 源文本（每项一个完整 funcdef 块）。 */
@@ -201,23 +208,37 @@ public final class ArrayBulkIntrinsics implements ExprIntrinsics.Provider{
 
     // ===== 展开 =====
 
+    private static String resolveTargetBuiltin(String singleBuiltin, String op, String sizeStr){
+        String canon = canonical(op);
+        int size;
+        try{ size = Integer.parseInt(sizeStr); }catch(NumberFormatException e){ return singleBuiltin; }
+        String par = ParallelDataIntrinsics.parallelBuiltinName(canon, size);
+        if(par != null){
+            ParallelDataIntrinsics.markOpRequested(canon);
+            return par;
+        }
+        return singleBuiltin;
+    }
+
     private static List<ExprCompiler.Line> arrayOp(String builtin, String op, List<ExprCompiler.Node> args,
                                                    ExprIntrinsics.Ctx ctx, String... extra){
         String[] flat = flat(op, args.get(0), ctx);
+        String target = resolveTargetBuiltin(builtin, op, flat[2]);
         List<String> operands = new ArrayList<>();
         Collections.addAll(operands, flat);
         Collections.addAll(operands, extra);
-        return emit(builtin, ctx, operands);
+        return emit(target, ctx, operands);
     }
 
     private static List<ExprCompiler.Line> valueOp(String builtin, String op, List<ExprCompiler.Node> args,
                                                    ExprIntrinsics.Ctx ctx){
         String[] flat = flat(op, args.get(0), ctx);
+        String target = resolveTargetBuiltin(builtin, op, flat[2]);
         String value = ctx.compile(args.get(1));
         List<String> operands = new ArrayList<>();
         Collections.addAll(operands, flat);
         operands.add(value);
-        return emit(builtin, ctx, operands);
+        return emit(target, ctx, operands);
     }
 
     private static List<ExprCompiler.Line> copyOp(List<ExprCompiler.Node> args, ExprIntrinsics.Ctx ctx){
@@ -227,20 +248,33 @@ public final class ArrayBulkIntrinsics implements ExprIntrinsics.Provider{
             throw ctx.error(ExprIntrinsics.text("la.err.intrinsic_copy_size",
                 "copy() requires arrays of equal size ({0} vs {1})", dst[2], src[2]));
         }
+        boolean overlapsSameMem = false;
+        if(dst[0].equals(src[0])){
+            try{
+                long dBase = Long.parseLong(dst[1]);
+                long sBase = Long.parseLong(src[1]);
+                long len = Long.parseLong(dst[2]);
+                overlapsSameMem = dBase < sBase + len && sBase < dBase + len;
+            }catch(NumberFormatException ignored){
+                overlapsSameMem = true;
+            }
+        }
+        String target = overlapsSameMem ? BUILTIN_COPY : resolveTargetBuiltin(BUILTIN_COPY, "array_copy", dst[2]);
         List<String> operands = new ArrayList<>();
         Collections.addAll(operands, dst[0], dst[1], src[0], src[1], dst[2]);
-        return emit(BUILTIN_COPY, ctx, operands);
+        return emit(target, ctx, operands);
     }
 
     private static List<ExprCompiler.Line> replaceOp(List<ExprCompiler.Node> args, ExprIntrinsics.Ctx ctx){
         String[] flat = flat("array_replace", args.get(0), ctx);
+        String target = resolveTargetBuiltin(BUILTIN_REPLACE, "array_replace", flat[2]);
         String oldValue = ctx.compile(args.get(1));
         String newValue = ctx.compile(args.get(2));
         List<String> operands = new ArrayList<>();
         Collections.addAll(operands, flat);
         operands.add(oldValue);
         operands.add(newValue);
-        return emit(BUILTIN_REPLACE, ctx, operands);
+        return emit(target, ctx, operands);
     }
 
     private static List<ExprCompiler.Line> swapOp(List<ExprCompiler.Node> args, ExprIntrinsics.Ctx ctx){

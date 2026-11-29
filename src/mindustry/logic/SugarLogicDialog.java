@@ -1210,6 +1210,11 @@ public class SugarLogicDialog extends LogicDialog{
         this.editingPrivileged = privileged;
         discardButton.visible = executor == null;
         this.openedCode = code;
+        if(executor != null && SugarMultiThread.isManagedWorkerCode(code)){
+            String info = SugarMultiThread.managedWorkerInfo(code);
+            Core.app.post(() -> Vars.ui.showInfoFade(
+                Core.bundle.format("logicsugar.worker.managedNotice", info == null ? "" : info)));
+        }
         this.openedUnreadable = false;
         this.originalCode = null;
         this.recoveredSugar = null;
@@ -1320,9 +1325,10 @@ public class SugarLogicDialog extends LogicDialog{
             }
         }
         try{
-            String compiled = SugarCompiler.compile(sugar, SugarCompiler.currentMode(), effectiveLibrary.index,
+            SugarMultiThread.CompileBundle bundle = SugarCompiler.compileBundle(sugar, SugarCompiler.currentMode(), effectiveLibrary.index,
                 effectiveLibrary.text, SugarCompiler.currentStrategy(), SugarCompiler.currentAssertEmit(), editingPrivileged,
                 executor == null);
+            String compiled = bundle.masterCode;
             if(executor != null && executor.build != null && !executor.build.isValid()){
                 drafts.remove(key);
                 return;
@@ -1331,7 +1337,20 @@ public class SugarLogicDialog extends LogicDialog{
                 compiled = enforceStorageLimit(compiled, executor);
             }
             drafts.remove(key);
-            modified.get(compiled);
+            final String finalCompiled = compiled;
+            if(executor != null && executor.build != null && bundle.hasWorkers()){
+                java.util.List<String> deployWarnings = SugarMultiThread.deployWorkers(executor.build, bundle, () -> modified.get(finalCompiled));
+                if(!deployWarnings.isEmpty()){
+                    String msg = String.join("\n", deployWarnings);
+                    Core.app.post(() -> Vars.ui.showInfoFade(msg));
+                }else{
+                    int count = bundle.workerCodes.size();
+                    Core.app.post(() -> Vars.ui.showInfoFade(
+                        Core.bundle.format("logicsugar.worker.deployed", count)));
+                }
+            }else{
+                modified.get(finalCompiled);
+            }
         }catch(IllegalArgumentException exception){
             if(closing && key != null) drafts.put(key, sugar);
             if(closing && executor == null && passThroughSugarOnError){
