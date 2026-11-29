@@ -90,4 +90,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ steps.tag.outputs.name }}" "${{ env.jar_path }}" --clobber
+          gh release upload "${{ steps.tag.outputs.name }}" "${{ env.jar_path }}" -R "${{ github.repository }}" --clobber
