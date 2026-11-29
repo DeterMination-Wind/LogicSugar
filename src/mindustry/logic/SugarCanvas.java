@@ -213,7 +213,7 @@ public class SugarCanvas extends LCanvas{
             if(!(child instanceof LCanvas.JumpCurve curve)) continue;
             LCanvas.JumpButton button = curve.button;
             if(button == null) continue;
-            LCanvas.StatementElem src = button.elem;
+            LCanvas.StatementElem src = ClientCompat.jumpButtonElem(button);
             if(src == null) continue;
             // 目标：JumpStatement.dest 是 public，可跨 classloader 访问；Begin 结构走
             // StructureJumpCurve（target!=null 时不画），无需处理。
@@ -221,10 +221,12 @@ public class SugarCanvas extends LCanvas{
             if(src.st instanceof JumpStatement jump){
                 dst = jump.dest;
             }
-            // 起点或终点任一处于折叠隐藏态（visible=false）→ 该线不绘制
-            if(!src.visible || (dst != null && !dst.visible)){
-                // height 是 Element 的 protected 字段，不能直接写；用 public setSize(0,0)
-                // 把 width/height 压为 0，JumpCurve.draw() 的 if(height == 0) return 生效。
+            // 起点或终点任一处于折叠隐藏态（visible=false）→ 该线不绘制。
+            // 原版 JumpCurve.draw() 检查 height == 0，但 Foo's Client 的 JumpCurve.draw() 不检查
+            // height；同时维护 curve.visible 可在原版与 Foo's Client 下都通过 Group.drawChildren() 隐藏。
+            boolean hidden = !src.visible || (dst != null && !dst.visible);
+            curve.visible = !hidden;
+            if(hidden){
                 curve.setSize(0, 0);
             }
         }
