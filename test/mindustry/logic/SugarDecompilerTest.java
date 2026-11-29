@@ -889,10 +889,29 @@ public final class SugarDecompilerTest{
             "an unparseable source did not fall back to the stored program");
         check(fallback.failure != null, "the fallback lost the parse error it has to report");
 
-        // Nothing to fall back to: the refusal stays, with the parse error as the reason.
-        SugarDecompiler.OpenDecision refused = SugarDecompiler.openableSource(unreadable, unreadable, true, false);
-        check(refused.source == null && refused.failure != null,
-            "an unparseable stored program must still refuse to open");
+        // Nothing parseable in a processor: open an empty editor with unreadable=true so the
+        // dialog still opens (e.g. MDT preserving faulty code), while untouched closes do not wipe it.
+        SugarDecompiler.OpenDecision emptyFallback = SugarDecompiler.openableSource(unreadable, unreadable, true, false);
+        check("".equals(emptyFallback.source) && emptyFallback.fallback && emptyFallback.unreadable
+            && emptyFallback.failure != null,
+            "an unparseable processor program must fall back to an empty unreadable session");
+
+        // Real MDT repro: unclosed string literal with escaped trailing quote.
+        String mdtFaulty = " print \"asdf\\\"\nprintflush message1\n";
+        SugarDecompiler.Opening faultyOpening = SugarDecompiler.openingSource(mdtFaulty, false, false);
+        SugarDecompiler.OpenDecision faultyDecision = SugarDecompiler.openableSource(faultyOpening.source, mdtFaulty, false, false);
+        check("".equals(faultyDecision.source) && faultyDecision.fallback && faultyDecision.unreadable
+            && faultyDecision.failure != null,
+            "MDT faulty processor code must open as an empty unreadable session");
+        check(!SugarCompiler.shouldSubmit("", faultyDecision.source, mdtFaulty, mdtFaulty, faultyDecision.unreadable),
+            "closing an untouched unreadable session must not wipe the processor's stored code");
+        check(SugarCompiler.shouldSubmit("print 1\n", faultyDecision.source, mdtFaulty, mdtFaulty, faultyDecision.unreadable),
+            "editing an unreadable session must submit the replacement program");
+
+        // Library sessions with unreadable content still refuse to open.
+        SugarDecompiler.OpenDecision refusedLib = SugarDecompiler.openableSource(unreadable, unreadable, true, true);
+        check(refusedLib.source == null && !refusedLib.unreadable && refusedLib.failure != null,
+            "an unparseable library session must still refuse to open");
 
         // Library sessions parse as library text (raised statement limit), not as a program.
         String library = "funcdef f a value 2\nreturn \"a + 1\"\nblockend\n";

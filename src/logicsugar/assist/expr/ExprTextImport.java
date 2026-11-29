@@ -264,11 +264,26 @@ public final class ExprTextImport{
         // {@code read x cell1 3}）。重开/推断时 {@code ArrayRegistry.active()} 是空的或上一份
         // 画布，上下文只能来自这份文本自己（声明语句 + 注释标记块里的源文本）：
         // 数组/矩阵/span 的声明卡不产指令，产物里它们只以注释形态存在。
-        ArrayRegistry previous = ArrayRegistry.enter(textDeclarations(source));
+        Seq<LStatement> decls = textDeclarationStatements(source);
+        List<LStatement> declList = new ArrayList<>(decls.size);
+        for(LStatement s : decls) declList.add(s);
+        Map<String, String> previousKinds = ExprIntrinsics.enterDeclaredKinds(logicsugar.assist.data.DataModules.declaredKinds(declList));
+        ArrayRegistry previousArrays = ArrayRegistry.enter(ArrayRegistry.lenientRegistry(decls));
+        ConstRegistry previousConsts = ConstRegistry.enter(ConstRegistry.lenientRegistry(decls));
+        boolean modulesEntered = false;
         try{
+            try{
+                modulesEntered = true;
+                logicsugar.assist.data.DataModules.collectAll(declList, Collections.emptySet());
+            }catch(Exception ignored){
+                // Invalid declaration in lenient marker scan; keep partial context safely.
+            }
             return attachCardMarkersInContext(text, markers);
         }finally{
-            ArrayRegistry.restore(previous);
+            if(modulesEntered) logicsugar.assist.data.DataModules.restore();
+            ConstRegistry.restore(previousConsts);
+            ArrayRegistry.restore(previousArrays);
+            ExprIntrinsics.restoreDeclaredKinds(previousKinds);
         }
     }
 
@@ -313,7 +328,7 @@ public final class ExprTextImport{
      * {@code # @logic-sugar-line array …} 的注释形态存在）。宽松建表：不合法的声明留给标红；
      * 认领仍要求语句逐字存在，所以上下文错了的方向永远是“少认领”。</p>
      */
-    private static ArrayRegistry textDeclarations(String source){
+    private static Seq<LStatement> textDeclarationStatements(String source){
         Seq<LStatement> statements = new Seq<>();
         String normalized = source.replace("\r\n", "\n");
         parseInto(statements, normalized);
@@ -323,7 +338,7 @@ public final class ExprTextImport{
             if(inner != null) marked.append(inner).append('\n');
         }
         if(marked.length() > 0) parseInto(statements, marked.toString());
-        return ArrayRegistry.lenientRegistry(statements);
+        return statements;
     }
 
     /** 解析一段文本并追加到语句列表；解析失败（半截文本、超出解析上限）当作没有这些声明。 */
@@ -402,7 +417,8 @@ public final class ExprTextImport{
         return applied;
     }
 
-    /** 单行判定：返回 (dest, expr)，不是表达式语句时返回 null。 */
+    /** 单行判定：返回 (dest, expr)，不是表达式语句时返回 null。
+     *  支持普通赋值 {@code lhs = expr} 与复合赋值 {@code +=, -=, *=, /=, %=, //=}。 */
     private static Assignment parseAssignment(String line){
         String code = stripCommentAndStatements(line);
         if(code == null) return null;
@@ -412,15 +428,86 @@ public final class ExprTextImport{
         // 原版/其它 mod 认领的首 token 行（set / op / array / …）一律不动。
         if(claimed(firstToken(code))) return null;
 
-        int eq = code.indexOf('=');
+        int eq = findTopLevelEquals(code);
         if(eq <= 0) return null;
         if(isOperatorChar(code.charAt(eq - 1))) return null;
         if(eq + 1 < code.length() && code.charAt(eq + 1) == '=') return null;
 
-        String dest = code.substring(0, eq).trim();
-        String expr = code.substring(eq + 1).trim();
+        String compoundOp = null;
+        int lhsEnd = eq;
+        if(eq >= 2 && code.charAt(eq - 1) == '/' && code.charAt(eq - 2) == '/'){
+            compoundOp = "//";
+            lhsEnd = eq - 2;
+        }else if(isCompoundOpChar(code.charAt(eq - 1))){
+            compoundOp = String.valueOf(code.charAt(eq - 1));
+            lhsEnd = eq - 1;
+        }
+
+        String dest = code.substring(0, lhsEnd).trim();
+        String rhs = code.substring(eq + 1).trim();
         if(!assignTarget.matcher(dest).matches()) return null;
-        return new Assignment(dest, expr);
+        if(compoundOp != null){
+            if(rhs.isEmpty()) return null;
+            String normalized = isSimpleRhs(rhs)
+                ? dest + " " + compoundOp + " " + rhs
+                : dest + " " + compoundOp + " (" + rhs + ")";
+            return new Assignment(dest, normalized);
+        }
+        return new Assignment(dest, rhs);
+    }
+
+    /** Finds the first '=' outside [...] brackets and "..." strings. */
+    private static int findTopLevelEquals(String code){
+        boolean inString = false;
+        int bracketDepth = 0;
+        for(int i = 0; i < code.length(); i++){
+            char c = code.charAt(i);
+            if(inString){
+                if(c == '\\') i++;
+                else if(c == '"') inString = false;
+            }else if(c == '"'){
+                inString = true;
+            }else if(c == '['){
+                bracketDepth++;
+            }else if(c == ']'){
+                if(bracketDepth > 0) bracketDepth--;
+            }else if(c == '=' && bracketDepth == 0){
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isCompoundOpChar(char c){
+        return c == '+' || c == '-' || c == '*' || c == '/' || c == '%';
+    }
+
+    /** True when rhs is a single identifier, @builtin, or non-negative numeric literal. */
+    private static boolean isSimpleRhs(String rhs){
+        if(rhs.isEmpty()) return false;
+        char first = rhs.charAt(0);
+        if(Character.isDigit(first)){
+            int dots = 0;
+            for(int i = 0; i < rhs.length(); i++){
+                char c = rhs.charAt(i);
+                if(c == '.'){
+                    if(++dots > 1) return false;
+                }else if(!Character.isDigit(c)){
+                    return false;
+                }
+            }
+            return true;
+        }
+        if(Character.isLetter(first) || first == '_' || first == '@'){
+            int start = first == '@' ? 1 : 0;
+            if(start >= rhs.length()) return false;
+            for(int i = start; i < rhs.length(); i++){
+                char c = rhs.charAt(i);
+                if(!Character.isLetterOrDigit(c) && c != '_') return false;
+            }
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -471,6 +558,11 @@ public final class ExprTextImport{
         if(token.isEmpty()) return true;
         int eq = token.indexOf('=');
         String head = eq > 0 ? token.substring(0, eq) : token;
+        if(head.endsWith("//")){
+            head = head.substring(0, head.length() - 2);
+        }else if(!head.isEmpty() && isCompoundOpChar(head.charAt(head.length() - 1))){
+            head = head.substring(0, head.length() - 1);
+        }
         return isClaimedToken(token) || isClaimedToken(head);
     }
 

@@ -99,7 +99,7 @@ public class ExprStatement extends LStatement{
         // read/write 同样写标记——数组声明只说明这些 cell 归数组所有，不能说明这一行是下标
         // 访问，声明卡旁边的原版读写积木必须保持原版（2026-10 报告）。
         // write() 恒按 strip 口径编译：emit 构建的越界检查只属于编译产物，糖源码不含它。
-        if(ExprHook.keepsCard(lines) && dest != null){
+        if((ExprHook.keepsCard(lines) || (lines.size() == 1 && lines.get(0) instanceof ExprCompiler.SelectLine)) && dest != null){
             builder.append('\n').append(ExprTextImport.cardMarker(dest, expr));
         }
     }
@@ -115,6 +115,7 @@ public class ExprStatement extends LStatement{
         // span 的两个注入函数与编译器同口径：它们会并进本次编译的函数库，
         // 编辑器不能把它们当未定义函数（编辑与提交的行为必须一致）。
         names.addAll(SpanAccess.builtinFunctionNames());
+        names.add(ContainerIntrinsics.BUILTIN_SAFE_READ);
         SugarCanvas canvas = SugarCanvas.current();
         if(canvas != null && canvas.statements != null){
             for(arc.scene.Element child : canvas.statements.getChildren()){

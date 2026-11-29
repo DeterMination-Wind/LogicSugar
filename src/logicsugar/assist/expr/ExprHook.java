@@ -72,9 +72,12 @@ public class ExprHook{
         // ArrayRegistry.active() 反复回退到画布探测。finally 恢复，异常不泄漏上下文。
         ArrayRegistry snapshot = ArrayRegistry.canvasRegistry(canvas);
         ArrayRegistry previousArrays = ArrayRegistry.enter(snapshot == null ? ArrayRegistry.empty() : snapshot);
+        ConstRegistry constSnapshot = ConstRegistry.canvasRegistry(canvas);
+        ConstRegistry previousConsts = ConstRegistry.enter(constSnapshot == null ? ConstRegistry.empty() : constSnapshot);
         try{
             foldAllInContext(canvas, children);
         }finally{
+            ConstRegistry.restore(previousConsts);
             ArrayRegistry.restore(previousArrays);
         }
     }
@@ -445,6 +448,8 @@ public class ExprHook{
         // 与 foldAll/unfoldAll 同一个数组/span 注册表快照：地址换算与越界检查要对着同一份声明表
         ArrayRegistry snapshot = ArrayRegistry.canvasRegistry(canvas);
         ArrayRegistry previousArrays = ArrayRegistry.enter(snapshot == null ? ArrayRegistry.empty() : snapshot);
+        ConstRegistry constSnapshot = ConstRegistry.canvasRegistry(canvas);
+        ConstRegistry previousConsts = ConstRegistry.enter(constSnapshot == null ? ConstRegistry.empty() : constSnapshot);
         try{
             List<LStatement> statements = new ArrayList<>();
             for(Element child : canvas.statements.getChildren()){
@@ -452,6 +457,7 @@ public class ExprHook{
             }
             return unfoldedText(statements, assertEmitEnabled());
         }finally{
+            ConstRegistry.restore(previousConsts);
             ArrayRegistry.restore(previousArrays);
         }
     }
@@ -591,9 +597,12 @@ public class ExprHook{
         // 对着同一份声明表（保存拦截的严格口径由 write()/compile 阶段负责）
         ArrayRegistry snapshot = ArrayRegistry.canvasRegistry(canvas);
         ArrayRegistry previousArrays = ArrayRegistry.enter(snapshot == null ? ArrayRegistry.empty() : snapshot);
+        ConstRegistry constSnapshot = ConstRegistry.canvasRegistry(canvas);
+        ConstRegistry previousConsts = ConstRegistry.enter(constSnapshot == null ? ConstRegistry.empty() : constSnapshot);
         try{
             unfoldAllInContext(canvas, children);
         }finally{
+            ConstRegistry.restore(previousConsts);
             ArrayRegistry.restore(previousArrays);
         }
     }

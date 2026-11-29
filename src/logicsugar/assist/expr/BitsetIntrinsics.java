@@ -127,6 +127,11 @@ public final class BitsetIntrinsics implements ExprIntrinsics.Provider{
     public String indexIntrinsic(String kind){
         return BitsetModule.ID.equals(kind) ? "bitset_test" : null;
     }
+
+    @Override
+    public String indexWriteIntrinsic(String target){
+        return BitsetModule.ID.equals(target) ? "bitset_set" : null;
+    }
     // ===== 展开 =====
 
     /**
