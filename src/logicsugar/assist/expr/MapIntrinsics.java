@@ -147,6 +147,11 @@ public final class MapIntrinsics implements ExprIntrinsics.Provider{
     }
 
     @Override
+    public String indexWriteIntrinsic(String target){
+        return MapModule.ID.equals(target) ? "map_set" : null;
+    }
+
+    @Override
     public boolean isMemberBase(ExprCompiler.Node base){
         return false;
     }

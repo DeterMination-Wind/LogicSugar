@@ -14,6 +14,7 @@ import arc.scene.ui.Dialog;
 import arc.scene.ui.Label;
 import arc.scene.ui.TextButton;
 import arc.scene.ui.TextButton.TextButtonStyle;
+import arc.scene.ui.TextField;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
@@ -38,19 +39,27 @@ import logicsugar.assist.EditHistory;
 import logicsugar.assist.InstructionBudget;
 import logicsugar.assist.SelectionClipboardUi;
 import logicsugar.assist.SugarTooltip;
+import logicsugar.assist.ProgramDiagnostics;
+import logicsugar.assist.ProgramOutline;
+import logicsugar.assist.SymbolRefactor;
 import logicsugar.assist.VarClipboard;
 import logicsugar.assist.expr.ExprCompiler;
+import logicsugar.assist.expr.ExprHook;
 import logicsugar.assist.expr.ExprStatement;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 public class SugarLogicDialog extends LogicDialog{
     private static final String compiledCopyName = "logicsugar-copy-compiled";
     private static final String originalViewName = "logicsugar-view-original";
+    private static final String ideDiagnosticsName = "logicsugar-ide-diagnostics";
+    private static final String ideRenameName = "logicsugar-ide-rename";
+    private static final String ideOutlineName = "logicsugar-ide-outline";
     private static final Field consumerField = field(LogicDialog.class, "consumer");
     /** LogicDialog.privileged is package-private and lives in the MindustryX mod class loader at
      *  runtime, so it must be read reflectively (cross-loader package access throws
@@ -187,6 +196,7 @@ public class SugarLogicDialog extends LogicDialog{
                 installCompiledCopy();
                 installOriginalView();
                 installInspectionCopy();
+                installIdeTools();
             }
             selectionClipboard.tick(canvas, this);
             budgetTimer += Time.delta;
@@ -592,6 +602,7 @@ public class SugarLogicDialog extends LogicDialog{
             // window, and the instance can be re-validated (still shown / still front) on retry.
             pendingExportDialog = SelectionClipboardUi.exportDialog();
             installCompiledCopy();
+            installIdeTools();
         }));
     }
 
@@ -685,6 +696,181 @@ public class SugarLogicDialog extends LogicDialog{
             installMenuButton(cachedCopyMenu, VarClipboard.copyBufferButtonName, "@logicsugar.copybuffer",
                 Icon.copy, () -> copyInspection(VarClipboard::bufferToText));
         }
+    }
+
+    /** Mounts IDE assist tools (Diagnostics, Rename Symbol, Outline) into the edit menu. */
+    private void installIdeTools(){
+        if(cachedCopyMenu == null || cachedCopyDialog == null) return;
+        Dialog dialog = cachedCopyDialog;
+        if(cachedCopyMenu.find(ideDiagnosticsName) == null){
+            installMenuButton(cachedCopyMenu, ideDiagnosticsName,
+                Core.bundle.get("logicsugar.menu.diagnostics", "Diagnostics"),
+                Icon.warning, () -> {
+                    dialog.hide();
+                    showDiagnosticsDialog();
+                });
+        }
+        if(cachedCopyMenu.find(ideRenameName) == null){
+            installMenuButton(cachedCopyMenu, ideRenameName,
+                Core.bundle.get("logicsugar.menu.rename", "Rename Symbol"),
+                Icon.edit, () -> {
+                    dialog.hide();
+                    showRenameDialog();
+                });
+        }
+        if(cachedCopyMenu.find(ideOutlineName) == null){
+            installMenuButton(cachedCopyMenu, ideOutlineName,
+                Core.bundle.get("logicsugar.menu.outline", "Outline"),
+                Icon.list, () -> {
+                    dialog.hide();
+                    showOutlineDialog();
+                });
+        }
+    }
+
+    private void showDiagnosticsDialog(){
+        List<ProgramDiagnostics.Diagnostic> findings = ProgramDiagnostics.analyze(readonlyCanvasText());
+        BaseDialog dialog = new BaseDialog(Core.bundle.get("logicsugar.menu.diagnostics", "Diagnostics"));
+        float panelWidth = Math.min(680f, Core.graphics.getWidth() / 1.15f / Scl.scl(1f));
+        if(findings.isEmpty()){
+            dialog.cont.add(Core.bundle.get("logicsugar.diagnostics.empty", "No issues found."))
+                .color(Color.lightGray).pad(16f);
+        }else{
+            dialog.cont.pane(list -> {
+                list.top().left();
+                for(ProgramDiagnostics.Diagnostic diag : findings){
+                    Color sevColor = switch(diag.severity()){
+                        case ERROR -> Pal.remove;
+                        case WARNING -> Pal.accent;
+                        case INFO -> Color.lightGray;
+                    };
+                    String text = "[" + diag.severity().name() + "] #" + diag.statementIndex()
+                        + " (" + diag.code() + "): " + diag.message();
+                    TextButton row = list.button(text, Styles.flatt, () -> {
+                        dialog.hide();
+                        scrollToStatement(diag.statementIndex());
+                    }).width(panelWidth - 24f).minHeight(48f).left().padBottom(4f).get();
+                    row.getLabel().setAlignment(Align.left);
+                    row.getLabel().setWrap(true);
+                    row.getLabel().setColor(sevColor);
+                    row.getLabelCell().growX().padLeft(8f).padRight(8f);
+                    list.row();
+                }
+            }).width(panelWidth).maxHeight(Core.graphics.getHeight() * 0.7f / Scl.scl(1f));
+        }
+        dialog.addCloseButton();
+        dialog.show();
+    }
+
+    private void showRenameDialog(){
+        BaseDialog dialog = new BaseDialog(Core.bundle.get("logicsugar.menu.rename", "Rename Symbol"));
+        float fieldWidth = Math.min(360f, Core.graphics.getWidth() / 1.5f / Scl.scl(1f));
+        TextField[] fromHolder = new TextField[1];
+        TextField[] toHolder = new TextField[1];
+        Label[] statusHolder = new Label[1];
+
+        dialog.cont.table(form -> {
+            form.left();
+            form.add(Core.bundle.get("logicsugar.rename.from", "From:")).padRight(8f).left();
+            fromHolder[0] = form.field("", text -> {}).width(fieldWidth).get();
+            form.row();
+            form.add(Core.bundle.get("logicsugar.rename.to", "To:")).padRight(8f).padTop(8f).left();
+            toHolder[0] = form.field("", text -> {}).width(fieldWidth).padTop(8f).get();
+            form.row();
+            statusHolder[0] = form.add("").colspan(2).color(Pal.remove).padTop(8f).width(fieldWidth + 80f).wrap().get();
+        }).pad(12f);
+
+        dialog.buttons.defaults().size(180f, 54f).pad(4f);
+        dialog.buttons.button("@cancel", Icon.cancel, dialog::hide);
+        dialog.buttons.button(Core.bundle.get("logicsugar.rename.apply", "Rename"), Icon.edit, () -> {
+            String from = fromHolder[0].getText().trim();
+            String to = toHolder[0].getText().trim();
+            String current = readonlyCanvasText();
+            SymbolRefactor.RenameResult res = SymbolRefactor.renameSymbol(current, from, to);
+            if(res.error() != null){
+                statusHolder[0].setText(res.error());
+                return;
+            }
+            if(res.replacements() == 0){
+                dialog.hide();
+                Vars.ui.showInfoFade(Core.bundle.get("logicsugar.rename.none",
+                    "No matching symbol occurrences found."));
+                return;
+            }
+            history.record(current);
+            canvas.load(res.updatedSource());
+            recordCanvasHistory();
+            dialog.hide();
+            String msg = Core.bundle.has("logicsugar.rename.done")
+                ? Core.bundle.format("logicsugar.rename.done", res.replacements())
+                : "Renamed " + res.replacements() + " occurrence(s).";
+            Vars.ui.showInfoFade(msg);
+        });
+        dialog.show();
+    }
+
+    private void showOutlineDialog(){
+        List<ProgramOutline.OutlineEntry> entries = ProgramOutline.extract(readonlyCanvasText());
+        BaseDialog dialog = new BaseDialog(Core.bundle.get("logicsugar.menu.outline", "Outline"));
+        float panelWidth = Math.min(620f, Core.graphics.getWidth() / 1.15f / Scl.scl(1f));
+        if(entries.isEmpty()){
+            dialog.cont.add(Core.bundle.get("logicsugar.outline.empty", "No outline entries found."))
+                .color(Color.lightGray).pad(16f);
+        }else{
+            dialog.cont.pane(list -> {
+                list.top().left();
+                for(ProgramOutline.OutlineEntry entry : entries){
+                    Color kindColor = switch(entry.kind()){
+                        case FUNC -> Pal.accent;
+                        case DATA -> Pal.logicOperations;
+                        case SECTION -> Color.lightGray;
+                    };
+                    String detail = entry.detail() == null || entry.detail().isEmpty() ? "" : "  " + entry.detail();
+                    String text = "[" + entry.kind().name() + "] #" + entry.statementIndex()
+                        + "  " + entry.label() + detail;
+                    TextButton row = list.button(text, Styles.flatt, () -> {
+                        dialog.hide();
+                        scrollToStatement(entry.statementIndex());
+                    }).width(panelWidth - 24f).minHeight(44f).left().padBottom(4f).get();
+                    row.getLabel().setAlignment(Align.left);
+                    row.getLabel().setWrap(true);
+                    row.getLabel().setColor(kindColor);
+                    row.getLabelCell().growX().padLeft(8f).padRight(8f);
+                    list.row();
+                }
+            }).width(panelWidth).maxHeight(Core.graphics.getHeight() * 0.7f / Scl.scl(1f));
+        }
+        dialog.addCloseButton();
+        dialog.show();
+    }
+
+    /** Scrolls the canvas viewport to bring the target unfolded statement index into view. */
+    private void scrollToStatement(int unfoldedStatementIndex){
+        if(canvas == null || canvas.statements == null || canvas.pane == null) return;
+        Seq<Element> children = canvas.statements.getChildren();
+        if(children.isEmpty()) return;
+        int childIdx = 0;
+        int unfoldedCursor = 0;
+        for(int i = 0; i < children.size; i++){
+            int span = 1;
+            Element el = children.get(i);
+            if(el instanceof LCanvas.StatementElem se && se.st instanceof ExprStatement exprSt){
+                try{
+                    List<ExprCompiler.Line> compiled = ExprCompiler.compile(exprSt.dest, exprSt.expr, ExprStatement.functionChecker());
+                    if(compiled != null && compiled.size() > 1 && !ExprHook.keepsCard(compiled)) span = compiled.size();
+                }catch(Exception ignored){}
+            }
+            if(unfoldedStatementIndex < unfoldedCursor + span){
+                childIdx = i;
+                break;
+            }
+            unfoldedCursor += span;
+            childIdx = i;
+        }
+        int clamped = Math.max(0, Math.min(childIdx, children.size - 1));
+        Element target = children.get(clamped);
+        canvas.pane.scrollTo(target.getX(Align.left), target.getY(Align.bottom), target.getWidth(), target.getHeight(), false, true);
+        canvas.pane.updateVisualScroll();
     }
 
     /** Reads the live processor at click time (the session may have been re-shown in between),

@@ -62,6 +62,27 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
     public static final String BUILTIN_QUEUE_PUSH = "__ls_builtin_quepush";
     /** 注入函数：双端队列前端 push（返回新 head；满时不写入并返回旧 head）。 */
     public static final String BUILTIN_DEQUE_PUSH_FRONT = "__ls_builtin_deqpushf";
+    /** 注入函数：v160 #12459 安全空容器读取（空时显式执行 {@code op div __ls_ct_r 0 0} 产出 NaN，不依赖越界 read -1）。 */
+    public static final String BUILTIN_SAFE_READ = "__ls_builtin_ctread";
+
+    private static boolean explicitNaNSentinel;
+
+    /** 是否启用 v160 #12459 显式 NaN 哨兵模式（空容器 pop/peek 经 {@link #BUILTIN_SAFE_READ} 返回 {@code op div 0 0}）。 */
+    public static boolean explicitNaNSentinel(){
+        return explicitNaNSentinel;
+    }
+
+    /** 切换 v160 显式 NaN 哨兵模式，返回先前值供 {@link #leaveExplicitNaNSentinel} 配对恢复。 */
+    public static boolean enterExplicitNaNSentinel(boolean value){
+        boolean previous = explicitNaNSentinel;
+        explicitNaNSentinel = value;
+        return previous;
+    }
+
+    /** 恢复 {@link #enterExplicitNaNSentinel} 返回的先前模式。 */
+    public static void leaveExplicitNaNSentinel(boolean previous){
+        explicitNaNSentinel = previous;
+    }
 
     private static final String[] CALL_NAMES = {
         "stack_push", "stack_pop", "stack_top", "stack_size", "stack_clear",
@@ -186,7 +207,15 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         if("stack_push".equals(canon)) return Collections.singletonList(BUILTIN_STACK_PUSH);
         if("queue_push".equals(canon) || "deque_push_back".equals(canon)) return Collections.singletonList(BUILTIN_QUEUE_PUSH);
         if("deque_push_front".equals(canon)) return Collections.singletonList(BUILTIN_DEQUE_PUSH_FRONT);
+        if(explicitNaNSentinel && isReadSentinelOp(canon)) return Collections.singletonList(BUILTIN_SAFE_READ);
         return Collections.emptyList();
+    }
+
+    private static boolean isReadSentinelOp(String canon){
+        return "stack_pop".equals(canon) || "stack_top".equals(canon)
+            || "queue_pop".equals(canon) || "queue_front".equals(canon)
+            || "deque_pop_front".equals(canon) || "deque_pop_back".equals(canon)
+            || "deque_front".equals(canon) || "deque_back".equals(canon);
     }
 
     // ===== 方法糖（只读 getter）=====
@@ -419,7 +448,7 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         return out;
     }
 
-    /** {@code speek(s)}：空 → 越界读 → NaN；否则读 base+top-1。 */
+    /** {@code speek(s)}：空 → NaN（v160 模式下经 {@link #BUILTIN_SAFE_READ} 显式 {@code op div 0 0}）；否则读 base+top-1。 */
     private static List<ExprCompiler.Line> stackPeek(List<ExprCompiler.Node> args, ExprIntrinsics.Ctx ctx){
         ContainerModule.Info info = resolve("stack_top", args.get(0), ContainerModule.KIND_STACK, ctx);
         String top = info.stateVar(ContainerModule.FIELD_TOP);
@@ -431,13 +460,18 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         out.add(new ExprCompiler.OpLine("sub", index, top, "1"));
         out.add(new ExprCompiler.OpLine("add", address, base, index));
         out.add(new ExprCompiler.OpLine("lessThanEq", empty, top, "0"));
+        if(explicitNaNSentinel){
+            out.add(new ExprCompiler.CallLine(BUILTIN_SAFE_READ,
+                info.memory + ", " + address + ", " + empty, ctx.temp()));
+            return out;
+        }
         out.add(new ExprCompiler.OpLine("mul", empty, empty, base));
         out.add(new ExprCompiler.OpLine("sub", address, address, empty));
         out.add(new ExprCompiler.ReadLine(ctx.temp(), info.memory, address));
         return out;
     }
 
-    /** {@code spop(s)}：先算读地址（空 → -1），再 top = max(top-1, 0)，最后读出结果。 */
+    /** {@code spop(s)}：先算读地址与空标志，再 top = max(top-1, 0)，最后读出结果（空返回 NaN）。 */
     private static List<ExprCompiler.Line> stackPop(List<ExprCompiler.Node> args, ExprIntrinsics.Ctx ctx){
         ContainerModule.Info info = resolve("stack_pop", args.get(0), ContainerModule.KIND_STACK, ctx);
         String top = info.stateVar(ContainerModule.FIELD_TOP);
@@ -449,6 +483,13 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         out.add(new ExprCompiler.OpLine("sub", index, top, "1"));
         out.add(new ExprCompiler.OpLine("add", address, base, index));
         out.add(new ExprCompiler.OpLine("lessThanEq", empty, top, "0"));
+        if(explicitNaNSentinel){
+            out.add(new ExprCompiler.OpLine("sub", top, top, "1"));
+            out.add(new ExprCompiler.OpLine("max", top, top, "0"));
+            out.add(new ExprCompiler.CallLine(BUILTIN_SAFE_READ,
+                info.memory + ", " + address + ", " + empty, ctx.temp()));
+            return out;
+        }
         out.add(new ExprCompiler.OpLine("mul", empty, empty, base));
         out.add(new ExprCompiler.OpLine("sub", address, address, empty));
         out.add(new ExprCompiler.OpLine("sub", top, top, "1"));
@@ -498,7 +539,7 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         return out;
     }
 
-    /** {@code qpeek(q)}：空 → 越界读 → NaN；否则读 base+head。 */
+    /** {@code qpeek(q)}：空 → NaN；否则读 base+head。 */
     private static List<ExprCompiler.Line> queuePeek(List<ExprCompiler.Node> args, ExprIntrinsics.Ctx ctx){
         ContainerModule.Info info = resolve("queue_front", args.get(0), ContainerModule.KIND_QUEUE, ctx);
         String head = info.stateVar(ContainerModule.FIELD_HEAD);
@@ -507,6 +548,13 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         List<ExprCompiler.Line> out = new ArrayList<>(6);
         String empty = ctx.temp();
         String address = ctx.temp();
+        if(explicitNaNSentinel){
+            out.add(new ExprCompiler.OpLine("lessThanEq", empty, count, "0"));
+            out.add(new ExprCompiler.OpLine("add", address, base, head));
+            out.add(new ExprCompiler.CallLine(BUILTIN_SAFE_READ,
+                info.memory + ", " + address + ", " + empty, ctx.temp()));
+            return out;
+        }
         String bump = ctx.temp();
         out.add(new ExprCompiler.OpLine("lessThanEq", empty, count, "0"));
         out.add(new ExprCompiler.OpLine("add", address, base, head));
@@ -527,12 +575,14 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         List<ExprCompiler.Line> out = new ArrayList<>(11);
         String empty = ctx.temp();
         String address = ctx.temp();
-        String bump = ctx.temp();
         out.add(new ExprCompiler.OpLine("lessThanEq", empty, count, "0"));
         out.add(new ExprCompiler.OpLine("add", address, base, head));
-        out.add(new ExprCompiler.OpLine("add", bump, address, "1"));
-        out.add(new ExprCompiler.OpLine("mul", empty, empty, bump));
-        out.add(new ExprCompiler.OpLine("sub", address, address, empty));
+        if(!explicitNaNSentinel){
+            String bump = ctx.temp();
+            out.add(new ExprCompiler.OpLine("add", bump, address, "1"));
+            out.add(new ExprCompiler.OpLine("mul", empty, empty, bump));
+            out.add(new ExprCompiler.OpLine("sub", address, address, empty));
+        }
         String step = ctx.temp();
         String moved = ctx.temp();
         out.add(new ExprCompiler.OpLine("min", step, count, "1"));
@@ -540,7 +590,12 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         out.add(new ExprCompiler.OpLine("mod", head, moved, size));
         out.add(new ExprCompiler.OpLine("sub", count, count, "1"));
         out.add(new ExprCompiler.OpLine("max", count, count, "0"));
-        out.add(new ExprCompiler.ReadLine(ctx.temp(), info.memory, address));
+        if(explicitNaNSentinel){
+            out.add(new ExprCompiler.CallLine(BUILTIN_SAFE_READ,
+                info.memory + ", " + address + ", " + empty, ctx.temp()));
+        }else{
+            out.add(new ExprCompiler.ReadLine(ctx.temp(), info.memory, address));
+        }
         return out;
     }
 
@@ -618,7 +673,6 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         String empty = ctx.temp();
         String index = ctx.temp();
         String address = ctx.temp();
-        String bump = ctx.temp();
         out.add(new ExprCompiler.OpLine("lessThanEq", empty, count, "0"));
         // (head + count - 1 + size) % size：先加 size 再减 1，避免空时 head-1 对负数取模
         out.add(new ExprCompiler.OpLine("add", index, head, count));
@@ -626,14 +680,22 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         out.add(new ExprCompiler.OpLine("sub", index, index, "1"));
         out.add(new ExprCompiler.OpLine("mod", index, index, size));
         out.add(new ExprCompiler.OpLine("add", address, base, index));
-        out.add(new ExprCompiler.OpLine("add", bump, address, "1"));
-        out.add(new ExprCompiler.OpLine("mul", empty, empty, bump));
-        out.add(new ExprCompiler.OpLine("sub", address, address, empty));
+        if(!explicitNaNSentinel){
+            String bump = ctx.temp();
+            out.add(new ExprCompiler.OpLine("add", bump, address, "1"));
+            out.add(new ExprCompiler.OpLine("mul", empty, empty, bump));
+            out.add(new ExprCompiler.OpLine("sub", address, address, empty));
+        }
         out.add(new ExprCompiler.OpLine("sub", count, count, "1"));
         out.add(new ExprCompiler.OpLine("max", count, count, "0"));
         out.add(new ExprCompiler.OpLine("add", tail, head, count));
         out.add(new ExprCompiler.OpLine("mod", tail, tail, size));
-        out.add(new ExprCompiler.ReadLine(ctx.temp(), info.memory, address));
+        if(explicitNaNSentinel){
+            out.add(new ExprCompiler.CallLine(BUILTIN_SAFE_READ,
+                info.memory + ", " + address + ", " + empty, ctx.temp()));
+        }else{
+            out.add(new ExprCompiler.ReadLine(ctx.temp(), info.memory, address));
+        }
         return out;
     }
 
@@ -684,7 +746,7 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         List<ExprCompiler.Line> out = new ArrayList<>(10);
         String empty = ctx.temp();
         String address = ctx.temp();
-        String bump = ctx.temp();
+        String bump = explicitNaNSentinel ? null : ctx.temp();
         out.add(new ExprCompiler.OpLine("lessThanEq", empty, count, "0"));
         if(front){
             out.add(new ExprCompiler.OpLine("add", address, base, head));
@@ -695,6 +757,11 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
             out.add(new ExprCompiler.OpLine("sub", index, index, "1"));
             out.add(new ExprCompiler.OpLine("mod", index, index, size));
             out.add(new ExprCompiler.OpLine("add", address, base, index));
+        }
+        if(explicitNaNSentinel){
+            out.add(new ExprCompiler.CallLine(BUILTIN_SAFE_READ,
+                info.memory + ", " + address + ", " + empty, ctx.temp()));
+            return out;
         }
         out.add(new ExprCompiler.OpLine("add", bump, address, "1"));
         out.add(new ExprCompiler.OpLine("mul", empty, empty, bump));
@@ -712,12 +779,14 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         List<ExprCompiler.Line> out = new ArrayList<>(11);
         String empty = ctx.temp();
         String address = ctx.temp();
-        String bump = ctx.temp();
         out.add(new ExprCompiler.OpLine("lessThanEq", empty, count, "0"));
         out.add(new ExprCompiler.OpLine("add", address, base, head));
-        out.add(new ExprCompiler.OpLine("add", bump, address, "1"));
-        out.add(new ExprCompiler.OpLine("mul", empty, empty, bump));
-        out.add(new ExprCompiler.OpLine("sub", address, address, empty));
+        if(!explicitNaNSentinel){
+            String bump = ctx.temp();
+            out.add(new ExprCompiler.OpLine("add", bump, address, "1"));
+            out.add(new ExprCompiler.OpLine("mul", empty, empty, bump));
+            out.add(new ExprCompiler.OpLine("sub", address, address, empty));
+        }
         String step = ctx.temp();
         String moved = ctx.temp();
         out.add(new ExprCompiler.OpLine("min", step, count, "1"));
@@ -725,7 +794,12 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         out.add(new ExprCompiler.OpLine("mod", head, moved, size));
         out.add(new ExprCompiler.OpLine("sub", count, count, "1"));
         out.add(new ExprCompiler.OpLine("max", count, count, "0"));
-        out.add(new ExprCompiler.ReadLine(ctx.temp(), info.memory, address));
+        if(explicitNaNSentinel){
+            out.add(new ExprCompiler.CallLine(BUILTIN_SAFE_READ,
+                info.memory + ", " + address + ", " + empty, ctx.temp()));
+        }else{
+            out.add(new ExprCompiler.ReadLine(ctx.temp(), info.memory, address));
+        }
         return out;
     }
 
@@ -807,6 +881,22 @@ public final class ContainerIntrinsics implements ExprIntrinsics.Provider{
         fn.jump("L_end", "always", "x", "false");
         fn.label("L_full");
         fn.op("add", "__ls_ct_r", "size", "0");
+        fn.label("L_end");
+        fn.line("return \"__ls_ct_r\"");
+        return fn.build();
+    }
+
+    /**
+     * v160 #12459 安全空容器读取：empty != 0 时显式执行 {@code op div __ls_ct_r 0 0} 产出 NaN
+     * （不依赖越界 {@code read mem -1}，兼容 Mindustry v160+ 对象内存语义），否则正常读取 {@code mem[addr]}。
+     */
+    public static String safeReadBuiltinSugar(){
+        Fn fn = new Fn(BUILTIN_SAFE_READ, "mem,addr,empty");
+        fn.jump("L_empty", "notEqual", "empty", "0");
+        fn.line("read __ls_ct_r mem addr");
+        fn.jump("L_end", "always", "x", "false");
+        fn.label("L_empty");
+        fn.op("div", "__ls_ct_r", "0", "0");
         fn.label("L_end");
         fn.line("return \"__ls_ct_r\"");
         return fn.build();
