@@ -1,0 +1,93 @@
+name: Build & Publish Cross-Platform Release JAR
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing or target GitHub Release tag (e.g. v6.0.0)'
+        required: true
+        default: 'v6.0.0'
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Determine release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out LogicSugar
+        uses: actions/checkout@v7
+        with:
+          path: LogicSugar
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Check out Mindustry v160.1
+        uses: actions/checkout@v7
+        with:
+          repository: Anuken/Mindustry
+          ref: 84cdf2bbfeeee981ff9922f5872b16433591da7b
+          path: Mindustry-master
+          fetch-depth: 1
+
+      - name: Check out the matching Arc revision
+        uses: actions/checkout@v7
+        with:
+          repository: Anuken/Arc
+          ref: 5a9696f1d41ea32455568876e1f6b553f99dd8b5
+          path: Arc
+          fetch-depth: 1
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build Mindustry desktop dependency
+        working-directory: Mindustry-master
+        run: ./gradlew --no-daemon desktop:dist
+
+      - name: Verify Mindustry dependency JAR
+        run: test -s Mindustry-master/desktop/build/libs/Mindustry.jar
+
+      - name: Verify Android SDK & D8 availability
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          ls -la "${ANDROID_HOME}/build-tools" "${ANDROID_HOME}/platforms"
+
+      - name: Build cross-platform release JAR (Desktop + Android classes.dex)
+        working-directory: LogicSugar
+        run: bash ./gradlew --no-daemon deploy --stacktrace --console=plain
+
+      - name: Verify merged JAR contains classes.dex
+        working-directory: LogicSugar
+        run: |
+          JAR_FILE=$(ls build/libs/LogicSugar-v*.jar | grep -v -- '-desktop.jar' | grep -v -- '-android.jar' | head -n 1)
+          echo "MERGED_JAR=$JAR_FILE"
+          test -s "$JAR_FILE"
+          jar tf "$JAR_FILE" | grep -q '^classes.dex$'
+          echo "jar_path=LogicSugar/$JAR_FILE" >> "$GITHUB_ENV"
+
+      - name: Upload cross-platform JAR to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ steps.tag.outputs.name }}" "${{ env.jar_path }}" --clobber
