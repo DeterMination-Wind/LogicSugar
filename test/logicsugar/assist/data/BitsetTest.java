@@ -155,7 +155,11 @@ public class BitsetTest{
             checkLine(textOf(ExprCompiler.compile("x", "btest(bs, i)")), textOf(ExprCompiler.compile("x", "bs[i]")));
             checkLine(textOf(ExprCompiler.compile("x", "btest(bs, i)")), textOf(ExprCompiler.compile("x", "bs.test(i)")));
             checkLine(textOf(ExprCompiler.compile("x", "btest(bs, i)")), textOf(ExprCompiler.compile("x", "bs.get(i)")));
-            checkThrows(() -> ExprCompiler.compile("bs[i]", "1"), "indexed assignment to a bitset");
+            String setSugar = textOf(ExprCompiler.compile("bs[i]", "1"));
+            String clrSugar = textOf(ExprCompiler.compile("bs[i]", "0"));
+            check(setSugar.contains("op or ") && setSugar.contains("funccall __ls_builtin_bwrite"), "bs[i] = 1 should lower to bitset_set: " + setSugar);
+            check(clrSugar.contains("op not ") && clrSugar.contains("funccall __ls_builtin_bwrite"), "bs[i] = 0 should lower to bitset_reset: " + clrSugar);
+            checkThrows(() -> ExprCompiler.compile("bs[i]", "v"), "non-constant bitset indexed assignment");
             checkThrows(() -> ExprCompiler.compile("x", "bs.bogus()"), "unknown bitset method");
         });
     }

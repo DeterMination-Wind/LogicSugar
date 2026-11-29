@@ -176,9 +176,13 @@ public class ExprCompiler{
     // ===== AST 节点 =====
     abstract static class Node{}
     static class Num extends Node{ final double val; Num(double v){val=v;} }
+    /** String literal substituted from a {@link ConstRegistry} declaration (already quoted). */
+    static class Str extends Node{ final String text; Str(String t){text=t;} }
     static class Var extends Node{ final String name; Var(String n){name=n;} }
     static class Unary extends Node{ final String op; final Node operand; Unary(String o,Node n){op=o;operand=n;} }
     static class Binary extends Node{ final String op; final Node l,r; Binary(String o,Node a,Node b){op=o;l=a;r=b;} }
+    /** Ternary conditional operator: {@code cond ? thenExpr : elseExpr} (right-associative). */
+    static class Ternary extends Node{ final Node cond, thenExpr, elseExpr; Ternary(Node c, Node t, Node e){cond=c; thenExpr=t; elseExpr=e;} }
     /** 成员访问：unit.Health → sensor。base 可以是任意值表达式，prop 是属性名。 */
     static class Member extends Node{ final Node base; final String prop; Member(Node b,String p){base=b;prop=p;} }
     /** 数组下标：buf[i] → read。base 必须是已声明数组的名字（经注册表解析），index 是逻辑下标。
@@ -408,7 +412,7 @@ public class ExprCompiler{
     static final String[] MULTI_OPS = {"===", ">>>", "<=", ">=", "==", "!=", "<<", ">>", "%%", "//", "&&", "||"};
     /** "." 是成员访问符（a.b）；小数点在前面的数字分支处理（.5、1.5），互不冲突。
      *  "[" "]" 是数组下标符（buf[i]），解析进 Index 节点后按注册表编译为 read/write。 */
-    static final String[] SINGLE_OPS = {"+", "-", "*", "/", "%", "^", "<", ">", "&", "|", "~", "!", "(", ")", ",", ".", "[", "]"};
+    static final String[] SINGLE_OPS = {"+", "-", "*", "/", "%", "^", "<", ">", "&", "|", "~", "!", "?", ":", "(", ")", ",", ".", "[", "]"};
 
     static List<Token> tokenize(String expr){
         List<Token> tokens = new ArrayList<>();
@@ -486,7 +490,22 @@ public class ExprCompiler{
             return node;
         }
 
-        Node parseExpr(){ return parseOr(); }
+        Node parseExpr(){ return parseTernary(); }
+
+        /** Ternary conditional {@code cond ? thenExpr : elseExpr} (right-associative). */
+        Node parseTernary(){
+            Node cond = parseOr();
+            if(isOp("?")){
+                next();
+                Node thenExpr = parseTernary();
+                if(!isOp(":"))
+                    throw new ParseException(msg("la.err.expected_colon"));
+                next();
+                Node elseExpr = parseTernary();
+                return new Ternary(cond, thenExpr, elseExpr);
+            }
+            return cond;
+        }
 
         Node parseOr(){
             Node left = parseAnd();
@@ -651,7 +670,13 @@ public class ExprCompiler{
                     }else if(SugarConstants.isReserved(name)){
                         throw new ParseException(SugarConstants.unknown(name));
                     }else{
-                        base = new Var(name);
+                        ConstRegistry consts = ConstRegistry.active();
+                        ConstRegistry.ConstInfo cinfo = consts == null ? null : consts.get(name);
+                        if(cinfo != null){
+                            base = cinfo.numericValue != null ? new Num(cinfo.numericValue) : new Str(cinfo.rawValue);
+                        }else{
+                            base = new Var(name);
+                        }
                     }
                 }
             }else{
@@ -883,7 +908,8 @@ public class ExprCompiler{
         // 范围刻意收窄到这一个目标：其他表达式卡的产物保持原样，不动任何既有存档的载体校验。
         foldCounterConstants = isCounterName(dest);
         try{
-            String result = compileNode(ast, ops, temps);
+            Node optimized = optimizeNode(ast, true);
+            String result = compileNode(optimized, ops, temps);
             return finishResult(dest, ops, result);
         }finally{
             foldCounterConstants = previousCounterFold;
@@ -934,8 +960,145 @@ public class ExprCompiler{
             case "logn": return Math.log(a) / Math.log(b);
             // Dual of LogicOp.land: only an exact 0 is false. -0 matches 0; NaN is not folded.
             case "lor": return (a != 0d || b != 0d) ? 1d : 0d;
+            case "land": return (a != 0d && b != 0d) ? 1d : 0d;
+            case "equal": return Math.abs(a - b) < 0.000001d ? 1d : 0d;
+            case "notEqual": return Math.abs(a - b) >= 0.000001d ? 1d : 0d;
+            case "lessThan": return a < b ? 1d : 0d;
+            case "lessThanEq": return a <= b ? 1d : 0d;
+            case "greaterThan": return a > b ? 1d : 0d;
+            case "greaterThanEq": return a >= b ? 1d : 0d;
+            case "and": return (double)((long)a & (long)b);
+            case "or": return (double)((long)a | (long)b);
+            case "xor": return (double)((long)a ^ (long)b);
+            case "shl": return (double)((long)a << (long)b);
+            case "shr": return (double)((long)a >> (long)b);
+            case "ushr": return (double)((long)a >>> (long)b);
             default: return null;
         }
+    }
+
+    /** Safe deterministic unary constant folding (excludes {@code rand} and trig/log/sqrt). */
+    private static Double unaryConstant(String op, double v){
+        switch(op){
+            case "neg": return v == 0.0 ? 0.0 : -v;
+            case "lnot": return v == 0.0 ? 1.0 : 0.0;
+            case "not": return (double)(~(long)v);
+            case "abs": return Math.abs(v);
+            case "sign": return Math.signum(v);
+            case "floor": return Math.floor(v);
+            case "ceil": return Math.ceil(v);
+            case "round": return (double)Math.round(v);
+            default: return null;
+        }
+    }
+
+    private static boolean isSimpleLiteralLeaf(Node node){
+        return node instanceof Num || node instanceof ArrayLen;
+    }
+
+    private static boolean isZeroNum(Node node){
+        return node instanceof Num num && num.val == 0.0;
+    }
+
+    private static boolean isOneNum(Node node){
+        return node instanceof Num num && num.val == 1.0;
+    }
+
+    /**
+     * Compile-time constant folding and safe algebraic simplification on the AST.
+     *
+     * <p>Preserves a bare single-operation literal binary at the root of non-{@code @counter}
+     * expressions (e.g. {@code result = 5*2}, {@code len(buf) + 1}, {@code @__UNKNOWN__ + 1})
+     * so existing saved programs and compatibility tests keep their 1-instruction {@code op}
+     * unchanged. Multi-op constant expressions (e.g. {@code 2 + 3 * 4} -&gt; {@code 14}),
+     * nested constant subtrees, safe unary constants, and algebraic identities
+     * ({@code x + 0}, {@code 0 + x}, {@code x - 0}, {@code x * 1}, {@code 1 * x}, {@code x / 1})
+     * are folded/simplified cleanly.</p>
+     */
+    private static Node optimizeNode(Node node, boolean isRoot){
+        if(node instanceof Num || node instanceof Str || node instanceof Var || node instanceof ArrayLen){
+            return node;
+        }
+        if(node instanceof Unary u){
+            Node operand = optimizeNode(u.operand, false);
+            if(operand instanceof Num num && !"rand".equals(u.op)){
+                Double folded = unaryConstant(u.op, num.val);
+                if(folded != null && Double.isFinite(folded)){
+                    return new Num(folded);
+                }
+            }
+            return operand == u.operand ? u : new Unary(u.op, operand);
+        }
+        if(node instanceof Binary b){
+            // Preserve bare 1-op literal binaries at the root for non-@counter targets
+            if(isRoot && !foldCounterConstants && isSimpleLiteralLeaf(b.l) && isSimpleLiteralLeaf(b.r)){
+                return b;
+            }
+            Node left = optimizeNode(b.l, false);
+            Node right = optimizeNode(b.r, false);
+            // Constant folding on pure numeric literals (avoiding div/idiv/mod/emod by 0)
+            if(left instanceof Num ln && right instanceof Num rn){
+                boolean divOrMod = "div".equals(b.op) || "idiv".equals(b.op)
+                    || "mod".equals(b.op) || "emod".equals(b.op);
+                if(!divOrMod || rn.val != 0.0){
+                    Double folded = binaryConstant(b.op, ln.val, rn.val);
+                    if(folded != null && Double.isFinite(folded)){
+                        return new Num(folded);
+                    }
+                }
+            }
+            // Safe algebraic identities
+            if("add".equals(b.op)){
+                if(isZeroNum(right)) return left;
+                if(isZeroNum(left)) return right;
+            }else if("sub".equals(b.op)){
+                if(isZeroNum(right)) return left;
+            }else if("mul".equals(b.op)){
+                if(isOneNum(right)) return left;
+                if(isOneNum(left)) return right;
+            }else if("div".equals(b.op)){
+                if(isOneNum(right)) return left;
+            }
+            return (left == b.l && right == b.r) ? b : new Binary(b.op, left, right);
+        }
+        if(node instanceof Ternary t){
+            Node cond = optimizeNode(t.cond, false);
+            Node thenExpr = optimizeNode(t.thenExpr, false);
+            Node elseExpr = optimizeNode(t.elseExpr, false);
+            return (cond == t.cond && thenExpr == t.thenExpr && elseExpr == t.elseExpr)
+                ? t : new Ternary(cond, thenExpr, elseExpr);
+        }
+        if(node instanceof Index ix){
+            Node base = optimizeNode(ix.base, false);
+            Node idx = optimizeNode(ix.index, false);
+            return (base == ix.base && idx == ix.index) ? ix : new Index(base, idx);
+        }
+        if(node instanceof Member m){
+            Node base = optimizeNode(m.base, false);
+            return base == m.base ? m : new Member(base, m.prop);
+        }
+        if(node instanceof Method m){
+            Node base = optimizeNode(m.base, false);
+            List<Node> args = new ArrayList<>(m.args.size());
+            boolean changed = base != m.base;
+            for(Node arg : m.args){
+                Node opt = optimizeNode(arg, false);
+                if(opt != arg) changed = true;
+                args.add(opt);
+            }
+            return changed ? new Method(base, m.name, args) : m;
+        }
+        if(node instanceof Call c){
+            List<Node> args = new ArrayList<>(c.args.size());
+            boolean changed = false;
+            for(Node arg : c.args){
+                Node opt = optimizeNode(arg, false);
+                if(opt != arg) changed = true;
+                args.add(opt);
+            }
+            return changed ? new Call(c.name, args) : c;
+        }
+        return node;
     }
 
     private static Double finiteNumber(String text){
@@ -968,6 +1131,8 @@ public class ExprCompiler{
                     ops.set(ops.size() - 1, new CopyLine(dest, copyLine.src));
                 }else if(last instanceof CallLine callLine){
                     ops.set(ops.size() - 1, new CallLine(callLine.name, callLine.args, dest));
+                }else if(last instanceof SelectLine sel){
+                    ops.set(ops.size() - 1, new SelectLine(dest, sel.op, sel.comp0, sel.comp1, sel.a, sel.b));
                 }else{
                     throw new ParseException(msg("la.err.unknown_node"));
                 }
@@ -985,14 +1150,43 @@ public class ExprCompiler{
     /** 下标赋值写路径：先编译 value 表达式，再编译下标并计算地址（base + idx），
      *  产出 write <value> <memory> <address>。 */
     private static List<Line> compileAssignment(Index target, Node valueAst){
-        // 数据结构下标糖目前只读；写路径必须显式用 lset/bset/cset，否则老行为会把
-        // `l[i] = v` 静默降级成 write <v> l <i>。已声明数组优先，保持既有语义。
-        if(!isDeclaredArrayBase(target.base) && ExprIntrinsics.isIndexSugarBase(target.base)){
+        // 数据结构下标写糖：已声明数组优先；非数组且已注册写 intrinsic 时直接分派到对应 setter。
+        if(!isDeclaredArrayBase(target.base) && target.base instanceof Var baseVar){
+            String writeIntrinsic = ExprIntrinsics.resolveIndexWrite(baseVar.name);
+            if(writeIntrinsic != null){
+                List<Line> ops = new ArrayList<>();
+                TempStack temps = new TempStack();
+                Node optVal = optimizeNode(valueAst, false);
+                String effectiveIntrinsic = writeIntrinsic;
+                List<Node> args;
+                if("bitset_set".equals(writeIntrinsic)){
+                    if(optVal instanceof Num n && n.val == 1.0){
+                        effectiveIntrinsic = "bitset_set";
+                        args = Arrays.asList(baseVar, target.index);
+                    }else if(optVal instanceof Num n && n.val == 0.0){
+                        effectiveIntrinsic = "bitset_reset";
+                        args = Arrays.asList(baseVar, target.index);
+                    }else{
+                        throw new ParseException(msg("la.err.index_assign_unsupported", nodeToString(target.base)));
+                    }
+                }else{
+                    args = Arrays.asList(baseVar, target.index, optVal);
+                }
+                List<Line> expanded = ExprIntrinsics.tryExpandRootCall(effectiveIntrinsic, args, new IntrinsicCtx(ops, temps));
+                if(expanded != null && !expanded.isEmpty()){
+                    ops.addAll(expanded);
+                    return ops;
+                }
+            }
+            if(ExprIntrinsics.isIndexSugarBase(target.base)){
+                throw new ParseException(msg("la.err.index_assign_unsupported", nodeToString(target.base)));
+            }
+        }else if(!isDeclaredArrayBase(target.base) && ExprIntrinsics.isIndexSugarBase(target.base)){
             throw new ParseException(msg("la.err.index_assign_unsupported", nodeToString(target.base)));
         }
         List<Line> ops = new ArrayList<>();
         TempStack temps = new TempStack();
-        String value = compileNode(valueAst, ops, temps);
+        String value = compileNode(optimizeNode(valueAst, false), ops, temps);
         String[] memoryAddress = emitArrayAddress(target, ops, temps);
         ops.add(new WriteLine(value, memoryAddress[0], memoryAddress[1]));
         return ops;
@@ -1169,8 +1363,16 @@ public class ExprCompiler{
         return null;
     }
 
+    private static boolean isSelectConditionOp(String op){
+        return "equal".equals(op) || "notEqual".equals(op)
+            || "lessThan".equals(op) || "lessThanEq".equals(op)
+            || "greaterThan".equals(op) || "greaterThanEq".equals(op)
+            || "strictEqual".equals(op);
+    }
+
     static String compileNode(Node node, List<Line> ops, TempStack temps){
         if(node instanceof Num) return formatNum(((Num)node).val);
+        if(node instanceof Str) return ((Str)node).text;
         if(node instanceof Var) return ((Var)node).name;
 
         if(node instanceof ArrayLen){
@@ -1295,6 +1497,24 @@ public class ExprCompiler{
             return temp;
         }
 
+        if(node instanceof Ternary t){
+            if(t.cond instanceof Binary bc && isSelectConditionOp(bc.op)){
+                String lhs = compileNode(bc.l, ops, temps);
+                String rhs = compileNode(bc.r, ops, temps);
+                String thenVal = compileNode(t.thenExpr, ops, temps);
+                String elseVal = compileNode(t.elseExpr, ops, temps);
+                String temp = temps.alloc(lhs, rhs, thenVal, elseVal);
+                ops.add(new SelectLine(temp, bc.op, lhs, rhs, thenVal, elseVal));
+                return temp;
+            }
+            String condVal = compileNode(t.cond, ops, temps);
+            String thenVal = compileNode(t.thenExpr, ops, temps);
+            String elseVal = compileNode(t.elseExpr, ops, temps);
+            String temp = temps.alloc(condVal, thenVal, elseVal);
+            ops.add(new SelectLine(temp, "notEqual", condVal, "0", thenVal, elseVal));
+            return temp;
+        }
+
         throw new ParseException(msg("la.err.unknown_node"));
     }
 
@@ -1325,6 +1545,12 @@ public class ExprCompiler{
             Node inner = foldLogicalOr(unary.operand);
             return inner == unary.operand ? unary : new Unary(unary.op, inner);
         }
+        if(node instanceof Ternary t){
+            Node c = foldLogicalOr(t.cond);
+            Node th = foldLogicalOr(t.thenExpr);
+            Node el = foldLogicalOr(t.elseExpr);
+            return (c == t.cond && th == t.thenExpr && el == t.elseExpr) ? t : new Ternary(c, th, el);
+        }
         if(!(node instanceof Binary)) return node;
         Binary binary = (Binary)node;
         Node left = foldLogicalOr(binary.l);
@@ -1344,7 +1570,12 @@ public class ExprCompiler{
         if(a == b) return true;
         if(a == null || b == null || a.getClass() != b.getClass()) return false;
         if(a instanceof Var) return ((Var)a).name.equals(((Var)b).name);
+        if(a instanceof Str) return ((Str)a).text.equals(((Str)b).text);
         if(a instanceof Num) return Double.doubleToLongBits(((Num)a).val) == Double.doubleToLongBits(((Num)b).val);
+        if(a instanceof Ternary){
+            Ternary ta = (Ternary)a, tb = (Ternary)b;
+            return sameNode(ta.cond, tb.cond) && sameNode(ta.thenExpr, tb.thenExpr) && sameNode(ta.elseExpr, tb.elseExpr);
+        }
         if(a instanceof Unary) return ((Unary)a).op.equals(((Unary)b).op) && sameNode(((Unary)a).operand, ((Unary)b).operand);
         if(a instanceof Binary){
             return ((Binary)a).op.equals(((Binary)b).op)
@@ -1929,6 +2160,7 @@ public class ExprCompiler{
         if(line instanceof OpLine op) return op.dest;
         if(line instanceof CallLine call) return call.dest;
         if(line instanceof CopyLine copy) return copy.dest;
+        if(line instanceof SelectLine sel) return sel.result;
         return null;
     }
 
@@ -2051,6 +2283,10 @@ public class ExprCompiler{
         }else if(node instanceof Binary){
             collectCallNodes(((Binary)node).l, out);
             collectCallNodes(((Binary)node).r, out);
+        }else if(node instanceof Ternary t){
+            collectCallNodes(t.cond, out);
+            collectCallNodes(t.thenExpr, out);
+            collectCallNodes(t.elseExpr, out);
         }
     }
 
@@ -2104,6 +2340,12 @@ public class ExprCompiler{
                 substituteTemp(b.l, tempName, replacement),
                 substituteTemp(b.r, tempName, replacement));
         }
+        if(node instanceof Ternary t){
+            return new Ternary(
+                substituteTemp(t.cond, tempName, replacement),
+                substituteTemp(t.thenExpr, tempName, replacement),
+                substituteTemp(t.elseExpr, tempName, replacement));
+        }
         return node;
     }
 
@@ -2111,6 +2353,7 @@ public class ExprCompiler{
 
     static String nodeToString(Node node){
         if(node instanceof Num) return formatNum(((Num)node).val);
+        if(node instanceof Str) return ((Str)node).text;
         if(node instanceof Var) return ((Var)node).name;
 
         if(node instanceof Call){
@@ -2127,7 +2370,7 @@ public class ExprCompiler{
             Index ix = (Index)node;
             String base = nodeToString(ix.base);
             // 下标基底是复合表达式时加括号（当前编译只产 Var 基底，此处兜底）
-            if(ix.base instanceof Binary || ix.base instanceof Unary){
+            if(ix.base instanceof Binary || ix.base instanceof Unary || ix.base instanceof Ternary){
                 base = "(" + base + ")";
             }
             return base + "[" + nodeToString(ix.index) + "]";
@@ -2151,7 +2394,7 @@ public class ExprCompiler{
             Member m = (Member)node;
             String base = nodeToString(m.base);
             // 成员访问优先级高于二元/一元：(-a).Health、(a+b).Health 必须加括号
-            if(m.base instanceof Binary || m.base instanceof Unary){
+            if(m.base instanceof Binary || m.base instanceof Unary || m.base instanceof Ternary){
                 base = "(" + base + ")";
             }
             return base + "." + m.prop;
@@ -2161,14 +2404,14 @@ public class ExprCompiler{
             Unary u = (Unary)node;
             String inner = nodeToString(u.operand);
             if(u.op.equals("neg")){
-                if(u.operand instanceof Binary) return "-(" + inner + ")";
+                if(u.operand instanceof Binary || u.operand instanceof Ternary) return "-(" + inner + ")";
                 if(u.operand instanceof Num) return "-" + inner;
                 if(u.operand instanceof Unary && ((Unary)u.operand).op.equals("neg"))
                     return "-(" + inner + ")";
                 return "-" + inner;
             }
             if(u.op.equals("lnot")){
-                if(u.operand instanceof Binary) return "!(" + inner + ")";
+                if(u.operand instanceof Binary || u.operand instanceof Ternary) return "!(" + inner + ")";
                 return "!" + inner;
             }
             // 函数调用：cos(a), sin(a) 等
@@ -2196,10 +2439,19 @@ public class ExprCompiler{
                     right = "(" + right + ")";
             }
 
+            if(b.l instanceof Ternary) left = "(" + left + ")";
+            if(b.r instanceof Ternary) right = "(" + right + ")";
+
             if(FUNC_BINARY_OPS.contains(b.op)){
                 return b.op + "(" + left + ", " + right + ")";
             }
             return left + sym + right;
+        }
+
+        if(node instanceof Ternary t){
+            String c = nodeToString(t.cond);
+            if(t.cond instanceof Ternary) c = "(" + c + ")";
+            return c + " ? " + nodeToString(t.thenExpr) + " : " + nodeToString(t.elseExpr);
         }
 
         throw new ParseException(msg("la.err.unknown_node"));

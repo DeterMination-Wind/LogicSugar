@@ -208,6 +208,11 @@ public final class ChainIntrinsics implements ExprIntrinsics.Provider{
         return ChainModule.KIND_CHAIN.equals(kind) ? "chain_get" : null;
     }
 
+    @Override
+    public String indexWriteIntrinsic(String target){
+        return ChainModule.KIND_CHAIN.equals(target) ? "chain_set" : null;
+    }
+
     /** 注入函数的 sugar 源文本（每项一个完整 funcdef 块）。 */
     public static List<String> builtinSugar(){
         List<String> result = new ArrayList<>(7);

@@ -40,6 +40,19 @@ public final class ReconstructionMatrixTest{
         addAssertionFixtures();
 
         check(fixtures.size() >= 100, "reconstruction matrix must contain at least 100 fixtures, got " + fixtures.size());
+        // New cards & expression features: const, printfmt, and ternary ?:
+        addCarrier("decl.const.basic",
+            "const MAX_HP 500\nset x MAX_HP",
+            "const MAX_HP 500\nset x MAX_HP");
+        addCarrier("io.printfmt.basic",
+            "printfmt \"HP={hp}\"",
+            "printfmt \"HP={hp}\"");
+        addCarrier("io.printfmt.funcall",
+            "funcdef dbl x 2\nreturn x * 2\nblockend\nprintfmt \"V={dbl(a)}\"",
+            "funcdef dbl x 2\nreturn x * 2\nblockend\nprintfmt \"V={dbl(a)}\"");
+        addCarrier("expr.ternary.select",
+            "ifbegin expr \"(a > 0 ? 1 : 2) == 1\" 2\nset x 1\nblockend",
+            "ifbegin expr \"(a > 0 ? 1 : 2) == 1\" 2\nset x 1\nblockend");
         assertEveryPaletteOperationHasFixture();
 
         for(Fixture fixture : fixtures){
