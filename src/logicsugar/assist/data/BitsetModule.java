@@ -75,16 +75,16 @@ public class BitsetModule extends DataModule{
     /** {@code bitset <name> <memory> <base> <words>} 解析器（空槽 {@code ~}）。 */
     public static LStatement parseBitset(String[] tokens){
         BitsetStatement result = new BitsetStatement();
-        result.name = optionalValue(tokens[1]);
+        result.name = optionalValue(tokens != null && tokens.length > 1 ? tokens[1] : null);
         if(result.name.isEmpty()){
             throw new IllegalArgumentException("Invalid bitset statement: missing bitset name");
         }
-        result.memory = optionalValue(tokens[2]);
+        result.memory = optionalValue(tokens != null && tokens.length > 2 ? tokens[2] : null);
         if(result.memory.isEmpty()){
             throw new IllegalArgumentException("Invalid bitset statement: missing memory cell");
         }
-        result.base = optionalValue(tokens[3]);
-        result.words = optionalValue(tokens[4]);
+        result.base = optionalValue(tokens != null && tokens.length > 3 ? tokens[3] : null);
+        result.words = optionalValue(tokens != null && tokens.length > 4 ? tokens[4] : null);
         return result;
     }
 

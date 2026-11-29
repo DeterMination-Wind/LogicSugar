@@ -72,7 +72,7 @@ public final class TsCompletionEngine{
                 break;
             case STMT_START:
                 collectScopeCompletions(caret, fast, ctx, out, seen);
-                collectKeywordAndSnippetCompletions(caret, out, seen);
+                collectKeywordAndSnippetCompletions(caret, ctx != null ? ctx.language : CodeLanguage.TS, out, seen);
                 collectNamespaceAndCommandCompletions(caret, privileged, out, seen);
                 break;
             case EXPR:
@@ -84,7 +84,13 @@ public final class TsCompletionEngine{
                 break;
         }
 
-        out.sort(Comparator.comparingInt((TsCompletionItem a) -> -a.score).thenComparing(a -> a.label));
+        Collections.sort(out, new Comparator<TsCompletionItem>(){
+            @Override
+            public int compare(TsCompletionItem a, TsCompletionItem b){
+                int c = Integer.compare(b.score, a.score);
+                return c != 0 ? c : a.label.compareTo(b.label);
+            }
+        });
         if(out.size() > MAX_RESULTS){
             return new ArrayList<>(out.subList(0, MAX_RESULTS));
         }
@@ -198,7 +204,8 @@ public final class TsCompletionEngine{
                 int s = fuzzyScore(caret.prefix, libFn);
                 if(s < 0) continue;
                 if(!seen.add(libFn)) continue;
-                int arity = ctx.libraryArity != null ? ctx.libraryArity.getOrDefault(libFn, 0) : 0;
+                Integer arityObj = ctx.libraryArity != null ? ctx.libraryArity.get(libFn) : null;
+                int arity = arityObj != null ? arityObj : 0;
                 out.add(new TsCompletionItem(libFn, libFn + "()", "lib", libFn + "(...)",
                     "Function Library", TsCompletionItem.Kind.FUNC, caret.replaceStart, arity > 0 ? -1 : 0, s + 95));
             }
@@ -247,7 +254,38 @@ public final class TsCompletionEngine{
             TsCompletionItem.Kind.NAMESPACE, caret.replaceStart, 0, s + 90));
     }
 
-    private static void collectKeywordAndSnippetCompletions(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
+    private static void collectKeywordAndSnippetCompletions(TsCaretContext caret, CodeLanguage lang, List<TsCompletionItem> out, Set<String> seen){
+        if(lang == CodeLanguage.PYTHON){
+            addSnippet(caret, "if", "if $0:\n  pass", 0, "if cond:", "Conditional block", out, seen);
+            addSnippet(caret, "while", "while $0:\n  pass", 0, "while cond:", "While loop", out, seen);
+            addSnippet(caret, "for", "for i in range($0):\n  pass", 0, "for i in range(n):", "Counted for loop", out, seen);
+            addSnippet(caret, "unitfor", "for u in unitfor(4, @poly):\n  $0", 0, "for u in unitfor(n, @type):", "Iterate claimed units", out, seen);
+            addSnippet(caret, "match", "match $0:\n  case 0:\n    pass\n  case _:\n    pass", 0, "match x: case ...", "Match statement", out, seen);
+            addSnippet(caret, "def", "def $0(a, b):\n  return a", 0, "def name(args):", "Define reusable function", out, seen);
+            for(String kw : new String[]{"elif", "else", "return", "break", "continue", "pass"}){
+                int s = fuzzyScore(caret.prefix, kw);
+                if(s < 0 || !seen.add(kw)) continue;
+                out.add(new TsCompletionItem(kw, kw + ("return".equals(kw) ? " " : ""), "kw", kw, "Python keyword",
+                    TsCompletionItem.Kind.KEYWORD, caret.replaceStart, 0, s + 70));
+            }
+            return;
+        }
+        if(lang == CodeLanguage.CPP){
+            addSnippet(caret, "if", "if ($0) {\n  \n}", 0, "if (...) { ... }", "Conditional block", out, seen);
+            addSnippet(caret, "while", "while ($0) {\n  \n}", 0, "while (...) { ... }", "While loop", out, seen);
+            addSnippet(caret, "for", "for (int i = 0; i < 10; i++) {\n  $0\n}", 0, "for (int i = 0; i < n; i++)", "Counted for loop", out, seen);
+            addSnippet(caret, "unitfor", "for (auto u : unitfor(4, @poly)) {\n  $0\n}", 0, "for (auto u : unitfor(n, @type))", "Iterate claimed units", out, seen);
+            addSnippet(caret, "switch", "switch ($0) {\n  case 0:\n    break;\n  default:\n    break;\n}", 0, "switch (x) { case ... }", "Switch branch", out, seen);
+            addSnippet(caret, "auto", "auto $0 = 0;", 0, "auto x = ...;", "Variable declaration", out, seen);
+            for(String kw : new String[]{"int", "double", "bool", "void", "const", "else", "return", "break", "continue"}){
+                int s = fuzzyScore(caret.prefix, kw);
+                if(s < 0 || !seen.add(kw)) continue;
+                String insert = ("break".equals(kw) || "continue".equals(kw)) ? kw + ";" : kw + " ";
+                out.add(new TsCompletionItem(kw, insert, "kw", kw, "C++ keyword",
+                    TsCompletionItem.Kind.KEYWORD, caret.replaceStart, 0, s + 70));
+            }
+            return;
+        }
         addSnippet(caret, "if", "if ($0) {\n  \n}", 0, "if (...) { ... }", "Conditional block", out, seen);
         addSnippet(caret, "while", "while ($0) {\n  \n}", 0, "while (...) { ... }", "While loop", out, seen);
         addSnippet(caret, "for", "for (let i = 0; i < 10; i++) {\n  $0\n}", 0, "for (let i = 0; i < n; i++)", "Counted for loop", out, seen);

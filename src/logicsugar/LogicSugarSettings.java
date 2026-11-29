@@ -30,6 +30,7 @@ public final class LogicSugarSettings{
     public static final String settingAssertEmit = "logicsugar.assertEmit";
     public static final String settingEditorDefaultMode = "logicsugar.editorDefaultMode";
     public static final String settingLastEditorMode = "logicsugar.lastEditorMode";
+    public static final String settingCodeStyle = "logicsugar.codeStyle";
 
     /** The page this mod owns. Kept so its descriptions can be re-flowed whenever the page is
      *  opened: the line breaks depend on the window width, which can change while the game runs. */
@@ -392,8 +393,58 @@ public final class LogicSugarSettings{
         }
     }
 
+    public static logicsugar.assist.ts.CodeLanguage codeStyle(){
+        try{
+            return logicsugar.assist.ts.CodeLanguage.fromId(Core.settings == null ? "ts" : Core.settings.getString(settingCodeStyle, "ts"));
+        }catch(Throwable ignored){
+            return logicsugar.assist.ts.CodeLanguage.TS;
+        }
+    }
+
+    public static void setCodeStyle(logicsugar.assist.ts.CodeLanguage lang){
+        try{
+            if(Core.settings != null && lang != null) Core.settings.put(settingCodeStyle, lang.id);
+        }catch(Throwable ignored){}
+    }
+
     public static void addTsEditorPrefs(SettingsMenuDialog.SettingsTable table){
         table.pref(new EditorDefaultModeSetting(settingEditorDefaultMode, "block"));
+        table.pref(new CodeStyleSetting(settingCodeStyle, "ts"));
+    }
+
+    public static class CodeStyleSetting extends SettingsMenuDialog.SettingsTable.Setting{
+        private static final String[] styles = {"ts", "cpp", "python"};
+        private final String def;
+
+        public CodeStyleSetting(String name, String def){
+            super(name);
+            this.def = def;
+            Core.settings.defaults(name, def);
+        }
+
+        @Override
+        public void add(SettingsMenuDialog.SettingsTable table){
+            addDesc(table.table(box -> {
+                box.left();
+                box.add(title).left().growX().wrap().padRight(8f);
+                arc.scene.ui.TextButton[] btnRef = {null};
+                btnRef[0] = box.button(valueLabel(Core.settings.getString(name, def)), Styles.logict, () -> {
+                    String now = Core.settings.getString(name, def);
+                    int idx = 0;
+                    for(int i = 0; i < styles.length; i++){
+                        if(styles[i].equals(now)){ idx = i; break; }
+                    }
+                    String next = styles[(idx + 1) % styles.length];
+                    Core.settings.put(name, next);
+                    if(btnRef[0] != null) btnRef[0].setText(valueLabel(next));
+                }).minWidth(150f).height(44f).right().get();
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
+            table.row();
+        }
+
+        private String valueLabel(String style){
+            return Core.bundle.get("logicsugar.ts.setting.style." + style, style);
+        }
     }
 
     public static class EditorDefaultModeSetting extends SettingsMenuDialog.SettingsTable.Setting{
