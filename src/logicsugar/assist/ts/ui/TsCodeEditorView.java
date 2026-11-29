@@ -7,6 +7,7 @@ import arc.scene.ui.ScrollPane;
 import arc.scene.ui.layout.Table;
 import arc.util.Time;
 import logicsugar.assist.EditHistory;
+import logicsugar.assist.ts.CodeLanguage;
 import logicsugar.assist.ts.TsAssistScheduler;
 import logicsugar.assist.ts.TsBridge;
 import logicsugar.assist.ts.TsCompletionEngine;
@@ -54,6 +55,7 @@ public class TsCodeEditorView extends Table{
         scrollPane = new ScrollPane(codeArea, Styles.smallPane);
         scrollPane.setFadeScrollBars(false);
         scrollPane.setScrollingDisabled(false, false);
+        if(!mindustry.Vars.mobile) scrollPane.setFlickScroll(false);
         codeArea.setHostScrollPane(scrollPane);
 
         gutter = new CodeGutter(codeArea, scrollPane);
@@ -119,6 +121,10 @@ public class TsCodeEditorView extends Table{
         this.statusListener = listener;
     }
 
+    public void setLanguage(CodeLanguage lang){
+        codeArea.setLanguage(lang);
+    }
+
     public void loadCode(String tsCode, boolean markDirty){
         String safe = tsCode == null ? "" : tsCode;
         popup.hidePopup();
@@ -168,8 +174,10 @@ public class TsCodeEditorView extends Table{
     }
 
     public void formatCurrentCode(){
-        boolean priv = analysisCtxProv != null && analysisCtxProv.get().privileged;
-        String formatted = TsBridge.format(codeArea.getText(), priv);
+        TsDiagnosticsEngine.AnalysisContext ctx = analysisCtxProv != null ? analysisCtxProv.get() : null;
+        boolean priv = ctx != null && ctx.privileged;
+        CodeLanguage lang = ctx != null ? ctx.language : CodeLanguage.TS;
+        String formatted = TsBridge.format(codeArea.getText(), priv, lang);
         if(!formatted.equals(codeArea.getText())){
             int cur = Math.min(codeArea.getCursorPosition(), formatted.length());
             codeArea.setCodeText(formatted);
@@ -188,6 +196,7 @@ public class TsCodeEditorView extends Table{
         applyingHistory = true;
         try{
             codeArea.setCodeText(prev);
+            history.applied(prev);
             setDirty(true);
             scheduler.onDocumentEdited(prev, Time.millis());
         }finally{
@@ -202,6 +211,7 @@ public class TsCodeEditorView extends Table{
         applyingHistory = true;
         try{
             codeArea.setCodeText(next);
+            history.applied(next);
             setDirty(true);
             scheduler.onDocumentEdited(next, Time.millis());
         }finally{
@@ -239,7 +249,7 @@ public class TsCodeEditorView extends Table{
         if(popup.isShowing()){
             float sy = scrollPane.getVisualScrollY();
             if((lastScrollY >= 0f && Math.abs(sy - lastScrollY) > 2f)
-                || (Core.scene != null && Core.scene.getKeyboardFocus() != codeArea)){
+                || (Core.scene != null && Core.scene.getKeyboardFocus() != codeArea && !popup.isInteracting())){
                 popup.hidePopup();
             }
             lastScrollY = sy;
