@@ -83,6 +83,27 @@ public final class MlogLint{
         "playsound", "playmusic", "setmarker", "makemarker", "localeprint"
     )));
 
+    /** LogicSugar custom statement kinds registered via LAssembler.customParsers. */
+    private static final Set<String> SUGAR_KINDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "forbegin", "whilebegin", "switchbegin", "ifbegin", "case", "default", "elseif", "else",
+        "break", "continue", "blockend", "forend", "whileend", "switchend",
+        "funcdef", "funccall", "return",
+        "array", "arrayinit", "matrix", "span", "record", "const", "printfmt",
+        "stack", "queue", "deque", "bitset", "map", "uset", "list", "heap", "chain",
+        "datacall",
+        "unitbind", "unitnext", "unitforbegin", "unitfree"
+    )));
+
+    /** True when {@code kind} is a known LogicSugar statement keyword. */
+    public static boolean isSugarKind(String kind){
+        return kind != null && SUGAR_KINDS.contains(kind);
+    }
+
+    /** True when {@code kind} is one of the 53 vanilla Mindustry @RegisterStatement ids. */
+    public static boolean isKnownVanillaKind(String kind){
+        return kind != null && KNOWN_KINDS.contains(kind);
+    }
+
     /** Lints a tokenized statement list; findings come back in line order. */
     public static List<Warning> lint(List<String[]> lines){
         List<Warning> result = new ArrayList<>();
