@@ -36,7 +36,7 @@ public class TsTopBar extends Table{
     private boolean codeMode = false;
 
     public TsTopBar(Callbacks cb){
-        setBackground(Styles.black6);
+        setBackground(Styles.black8);
         left().margin(4f, 8f, 4f, 8f);
 
         // Mode switcher: [Blocks | TS Code]
@@ -67,12 +67,13 @@ public class TsTopBar extends Table{
 
         diagBtn = new TextButton(L10n.text("logicsugar.ts.diag.ok", "OK"), Styles.flatBordert);
         diagBtn.getLabel().setFontScale(0.82f);
+        diagBtn.getLabel().setWrap(false);
         diagBtn.clicked(() -> {
             if(cb != null) cb.onToggleDiagnostics();
         });
 
         codeTools.add(budgetLabel).padRight(10f);
-        codeTools.add(diagBtn).height(30f).minWidth(76f).padRight(10f);
+        codeTools.add(diagBtn).height(32f).minWidth(100f).padRight(10f);
         if(!Vars.mobile){
             codeTools.add(caretLabel).padRight(10f);
         }
