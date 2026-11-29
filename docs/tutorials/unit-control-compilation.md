@@ -1,18 +1,18 @@
-# 单位控制卡是怎么编译的
+# 单位控制卡编译展开详解
 
 > 返回 [教程目录](README.md) · 玩家向教程 [unit-control.md](unit-control.md) · English: [en/unit-control-compilation.md](en/unit-control-compilation.md)
 
-## 先看结论
+## 核心结论
 
-四张单位控制卡不是“一条 `ubind` 的语法糖”。它们把一套完整的 flag 认领协议展开：先算本处理器的 flag，再扫描单位、跳过不能用的、写 flag、回到顶部，最后在下一次进入时复核，把单位交给你的变量或循环体。
+本节面向希望彻底看清底层指令流的玩家与开发者，完整拆解 `unitbind`、`unitnext`、`unitfree`、`unitfor` 四张单位控制卡的**编译展开**（Lowering）。当你准备排查多处理器竞态、评估指令与标签预算，或者审计无载体推断规则时，直接对照这里的逐行指令与分段解析就能定位问题。全文涵盖符号改名表、四张卡的完整 mlog 产物、尾部载体结构、原版 v160.1 `EndI` 的精确语义以及一套可复现的审计步骤。
 
-产物只使用原版指令：`op`、`set`、`ubind`、`sensor`、`ucontrol`、`jump`、`end`，加上你自己写在循环体里的语句。原版客户端能直接解析和运行，不需要装模组。
+先把底层定位说透：四张单位控制卡展开的是一整套完整的**标志位认领协议**（Flag Claim Protocol），远超单条 `ubind` 的轻量封装。它们会依次完成“计算本处理器 flag → 扫描并过滤单位 → 写入 flag 并回到顶部 → 在下一次进入卡片时完成复核”，最终才把单位交付给你的变量或循环体。
 
-代价是代码很长。下面会看到 `unitbind`、`unitnext`、`unitfree`、`unitfor` 的完整 lowering；它们会明显吃处理器的 1000 条指令预算。
+编译产物只使用原版 mlog 指令：`op`、`set`、`ubind`、`sensor`、`ucontrol`、`jump`、`end`，外加你写在循环体中的语句。原版客户端可以直接解析并运行，无需安装任何模组。相应的代价是代码体量较大——下面我们将逐张拆解四张卡的完整展开，你可以直观看到它们对处理器 1000 条指令预算（以及 `LParser` 500 个跳转位置上限）的实际消耗。
 
-## 变量与标签改名
+## 符号改名对照
 
-真实产物里的名字是 `__ls_ub_*`，读起来很吵。下面统一换成短名，但保留“原名 → 短名 → 含义”的对照；你自己在 Original 视图里看到的仍是左列。
+真实编译产物里，编译器生成的内部符号统一使用 `__ls_ub_*` 前缀，直接通读会显得非常嘈杂。为了方便我们逐段推演，下文把这些符号统一替换为简短易读的别名，并在下表保留完整的“原名 → 短名 → 含义”映射；你在游戏内切到 Original 视图时看到的依然是左列原名。
 
 | 原名 | 短名 | 含义 |
 | --- | --- | --- |
@@ -43,16 +43,16 @@
 | `__ls_stmt_3` | `afterLoop` | `unitfor` 块之后的语句位置 |
 | `__ls_ub_step_<i>` | `step` | `unitfor` 的 `continue` 落点（有 `continue` 时才生成） |
 
-两个读表时容易误会的地方：
+读这张表时，有两处命名细节需要提前留意：
 
-- `_0` 是**语句下标**，不是“第 0 张卡”。同一个程序里的第二张卡会用 `_1`，第三张 `_2`，以此类推。
-- `afterLoop` 不是固定叫 `__ls_stmt_3`。它是 `__ls_stmt_<destIndex + 1>`，也就是 `blockend` 之后的位置。下面 `unitfor` 例子里，`unitfor` 的下标是 0、正文是 1、`blockend` 的下标是 2，所以出口标签是 `__ls_stmt_3`；换个位置就会变。
+- 后缀 `_0` 对应的是**语句下标**（Statement Index），与“第几张单位控制卡”无直接绑定。同一个程序里的第二条语句若也是控制卡会用 `_1`，第三条用 `_2`，依此类推。
+- `afterLoop` 对应的原名随位置动态变化，格式为 `__ls_stmt_<destIndex + 1>`，指向 `blockend` 之后的下一条语句。下文 `unitfor` 示例中，`unitfor` 本身下标为 `0`、正文为 `1`、`blockend` 为 `2`，因此出口标签恰好是 `__ls_stmt_3`；换到程序别的位置，数字会跟着变。
 
-`__ls_` 前缀是 LogicSugar 保留的，不要在你的程序里占用这些名字。
+`__ls_` 前缀属于 LogicSugar 编译器保留命名空间，**不要**在用户代码里手动占用这些名字。
 
-## 共同前缀：myFlag
+## 共同前缀：`myFlag`
 
-每张卡开头都会重新算一次：
+每张单位控制卡的入口都会先重算一次本处理器的身份标识：
 
 ```mlog
 op mul myFlag @thisx 100000
@@ -60,19 +60,19 @@ op add myFlag myFlag @thisy
 op add myFlag myFlag 1
 ```
 
-`@thisx` / `@thisy` 是处理器所在格的坐标。`@thisx * 100000` 把横坐标放到高位，`+ @thisy` 把纵坐标拼进去，最后 `+ 1`。
+`@thisx` 和 `@thisy` 分别是当前处理器所在的网格坐标。`@thisx * 100000` 把横坐标推入高位，`+ @thisy` 拼入纵坐标，末尾再执行 `+ 1`。
 
-为什么要有 `+ 1`？因为地图原点 `(0, 0)` 的处理器如果只做乘加，flag 会是 `0`；而协议把 `0` 保留给“没有主人”。加 1 之后，本处理器在原点也有非零 flag。
+末尾 `+ 1` 的理由很直接：地图原点 `(0, 0)` 上的处理器只做乘加会得到 `0`，而协议把 `0` 保留给了“未认领的空闲单位”。加上 `1` 之后，原点处理器也能获得合法的非零 flag。
 
-这个值有三个性质：
+这套编码带来三个核心性质：
 
-- 同一处理器的所有单位控制卡共用它，所以它们操作的是同一队单位；
-- 不同处理器坐标不同，flag 不同，不会互相认领；
-- 它是普通变量，不是内置常量；每次进卡都重算，所以把处理器换到别的位置会换 flag。
+- 同一台处理器内的所有单位控制卡共享同一个 `myFlag`，彼此识别同一支队伍；
+- 不同坐标的处理器拥有互不相同的 `myFlag`，天然隔离认领范围；
+- `myFlag` 存放在普通变量里，每次进入卡片都会按当前坐标重新计算，因此挪动处理器位置会直接改变 `myFlag`。
 
-## unitbind：完整 53 行（卡片 51 行）的 A/B/C/D
+## `unitbind`：完整 53 行（卡片 51 行）
 
-示例是 `unitbind @poly unit`，程序后面还有一条 `print unit`。下面 51 行只列卡片本身的 lowering；标题里的 53 行是完整示例产物：51 行卡 + 示例正文 `print unit` + 程序级的入口跳过 `set @counter 0`（载体另算）。
+示例源码为 `unitbind @poly unit`，后接一条 `print unit`。下面列出的是卡片本身的 51 行 lowering；标题中的 53 行指完整示例产物，即 51 行卡片 + 1 行正文 `print unit` + 1 行程序级入口跳过 `set @counter 0`（载体另计）。
 
 ### 卡片 lowering（已改名）
 
@@ -130,7 +130,9 @@ set held null
 ok:
 ```
 
-### A. 复用 held
+下面我们把这 51 行拆成 A、B、C、D 四段，逐段核对逻辑。
+
+### A. 复用 `held`
 
 ```mlog
 jump scan equal held null
@@ -144,17 +146,17 @@ lost:
 set held null
 ```
 
-`held` 是上一次这张卡认领/复用的单位。`ubind held` 不是按类型绑定，而是绑定 `held` 这个**单位对象**本身，所以只要它还在，卡就能准确回到同一只。
+`held` 保存着这张卡上一次认领或复用的候选单位。注意 `ubind held` 直接按**单位对象**绑定（区别于按单位类型轮询），只要这只单位仍在场上，处理器就能一步精确切回它。
 
-这里检查三件事：
+进入 `take` 前，这一段会依次做三项校验：
 
-- `@unit` 是不是 `null`：单位可能已经死了、被移除，或者变量本身是空的；
-- `@dead` 是不是非零：单位死了；
-- `@flag` 是不是仍然是 `myFlag`：单位可能被别的处理器重新认领，或者被 `unitfree` 放回空闲。
+- 检查 `@unit` 是否为 `null`：单位可能已阵亡、被移除，或者变量尚未指向有效实例；
+- 检查 `@dead` 是否非零：确认单位存活；
+- 检查 `@flag` 是否仍等于 `myFlag`：排除单位被其他处理器抢占或被 `unitfree` 释放的情况。
 
-任何一条不满足就跳到 `lost`，把 `held` 清空，然后进入扫描。三条都满足就直接 `take`，把 `unit` 和 `held` 都设成 `@unit`，不扫描、不写 flag。
+任意一项未通过就会跳到 `lost:`，把 `held` 置空并转入扫描；三项全部通过则直接跳到 `take:`，把 `unit` 和 `held` 同步为 `@unit`，零扫描、零写 flag。
 
-注意：这段复用时只看 `@dead` 和 `@flag`，不看 `@controlled`。已经带 `myFlag` 的单位即使被玩家或指挥接管，也会被复用；`@controlled` 只在“要不要认领一只陌生单位”时起作用。
+**注意**：复用分支只校验 `@dead` 与 `@flag`，不检查 `@controlled`。已经贴着 `myFlag` 的单位即便被玩家或指挥系统接管，依然会被正常复用；`@controlled` 守卫只在准备认领陌生单位时生效。
 
 ### B. 扫描
 
@@ -182,21 +184,21 @@ sensor flag @unit @flag
 jump loop notEqual flag 0
 ```
 
-`ubind @poly` 每次取下一只该类型的单位，取到列表末尾会回到开头。`anchor` 记录本轮看到的第一只单位；如果又看到它，说明已经绕了一圈，没有更多候选了，跳 `fail`。
+`ubind @poly` 沿着原版单位游标逐只取出该类型单位，抵达末尾后会自动回绕。`anchor` 记下本轮扫描见到的第一只单位；当再次撞见 `anchor` 时，说明整个列表已经完整绕完一圈且无可用候选，直接跳往 `fail:`。
 
-`steps` 是硬上限：`8192` 步还没绕回 `anchor`，就不再扫了。单位列表可能在扫描过程中变化（单位死亡、新单位出生），没有这个上限，某些情况下会一直循环。
+`steps` 是一道硬保险：扫描超过 `8192` 步仍未绕回 `anchor` 时强制终止。由于扫描过程中单位可能随时阵亡或新出生，没有这道步数上限，游标在极端情况下可能陷入死循环。
 
-扫描时的跳过规则，顺序很重要：
+扫描体内部的过滤顺序经过刻意编排：
 
-- `@dead != 0`：死的不要；
-- `flag == myFlag`：自己的，直接 `take`；
-- `flag != 0`：已经有别的主人，跳过；
-- `@controlled != 0`：没有主人的单位如果已经被逻辑、玩家或指挥控制，跳过；
-- 再读一次 `flag`：如果在这之间被别的处理器抢走，跳过。
+- `@dead != 0`：跳过死单位；
+- `flag == myFlag`：遇到已归属本处理器的单位，直接跳 `take:`；
+- `flag != 0`：带有他人 flag，跳过；
+- `@controlled != 0`：虽无主但已被玩家、指挥或其他逻辑控制，跳过；
+- 第二次读取 `flag`：复查在此间隙内是否被别的处理器插队写走，若已非零则跳过。
 
-注意 `@flag` 读了两次：先在 `sensor flag` 后判断是不是自己的，再在 `@controlled` 检查之后重新读一次。这样做的目的是缩小“读 flag 和写 flag 之间被别的处理器插队”的窗口；它不是原子操作，只是把竞争窗口压窄。
+这里对 `@flag` 做了两次读取：第一次用于判定是否归己或归人，第二次放在 `@controlled` 检查之后。这样做的意图是将“读 flag 与写 flag 之间被竞态插队”的时间窗口压到最窄；它属于缩窄窗口的防御手段，在 mlog 语义下无法构成真正的原子操作。
 
-`jump take equal flag myFlag` 在跳过非零 flag 之前，所以扫描也可能捡到一只**已经带本处理器 flag** 的单位。这是 `unitbind` 和 `unitnext` 的一个区别：前者的扫描接受自己的单位，后者在扫描里跳过所有非零 flag，只在顶部 `held` 分支确认上一轮刚认领的那一只。
+留意 `jump take equal flag myFlag` 排在跳过非零 flag 之前——这意味着 `unitbind` 在扫描阶段会直接回收**已经带有本处理器 flag** 的单位。这也是它与 `unitnext` 的核心分水岭：`unitnext` 在扫描阶段会跳过一切非零 flag（含本处理器自己的），只认领纯空闲单位，仅在顶部 `held` 分支里确认上一轮刚贴完 flag 的那一只。
 
 ### C. 认领握手
 
@@ -213,18 +215,18 @@ sensor flag @unit @flag
 jump loop notEqual flag myFlag
 ```
 
-认领分四步：
+这段认领逻辑在代码形态上分为四步：
 
-1. 把当前候选记到 `held`；
-2. `ucontrol flag myFlag` 写 flag，同时把单位纳入逻辑控制；
-3. 写四个 `end`；
-4. 复核 `ubind held` / `sensor flag` / `jump loop`。
+1. 将当前候选存入 `held`；
+2. 执行 `ucontrol flag myFlag 0 0 0 0` 写下工牌，并把单位纳入逻辑控制；
+3. 连续排列四个 `end`；
+4. 紧跟 `ubind held` / `sensor flag` / `jump loop` 的复核语句。
 
-这里最容易读错的是第 3、4 步。按原版 v160.1 的 `EndI`，`end` 只做一件事：把 `@counter` 设成指令总数，当前这一轮执行到此结束；下一次 `runOnce` 把它重置为 0，从第 0 条重新开始。默认 1 条/tick 时“下一次”就是下一 tick；如果处理器每 tick 指令数调高、还有剩余额度，同一 tick 里也可能从顶部接着跑。所以第一个 `end` 之后，紧跟着的 `ubind held` 不会顺序执行，后三个 `end` 也没有跳转指向。四个 `end` 不是四拍，也不提供固定等待。
+读这段展开时，第 3、4 步最容易引起误解。按照原版 v160.1 `EndI` 的实现，`end` 的唯一动作是把 `@counter` 置为指令总数，立即结束本轮执行；下一次 `runOnce` 检测到计数器越界，将其归零并从第 0 条指令重新开始。在默认 1 条/tick 下，“下一次”即下一 tick；若处理器每 tick 指令数更高且当前 tick 仍有剩余额度，则在同一 tick 内从顶部接着跑。因此，第一个 `end` 落地后，紧随其后的 `ubind held` 不会顺序执行，后三个 `end` 也没有任何跳转指向——四个 `end` 既不代表四个 tick，也不提供固定延时。
 
-那复核在哪里完成？在**下一次进入这张卡**时的 A 段：`held` 已经记下了候选，`ubind held` 绑回它，读 flag；如果还是 `myFlag`，就 `take`。这就是“延迟确认”在实践中的落点。
+真正的复核发生在**下一次进入这张卡时的 A 段**：由于 `held` 已经记录了候选，`ubind held` 会重新绑回该单位并重读 `@flag`；若此时仍等于 `myFlag`，便正式跳入 `take:`。这就是**延迟确认**（Deferred Confirmation）在运行时的真实落点。
 
-为什么要延迟？因为另一台处理器可能在同一刻也看到了“flag 为 0”，并且也准备写自己的 flag。写完回到顶部，下一次进入时再读，才能判断最终是谁赢；输的那一方读到的 flag 不是自己的，就放弃这只。
+之所以必须采用延迟确认，是因为另一台处理器可能在同一刻同样读到 `flag == 0` 并紧接着写入它自己的 flag。写完后立刻回到顶部，等下一轮重入时再读一次，才能裁定最终胜出者；落败方读到的 flag 已经变成对手的编号，于是放弃该单位并继续扫描。
 
 ### D. 成功与失败
 
@@ -239,13 +241,13 @@ set held null
 ok:
 ```
 
-成功时把单位写进用户变量 `unit`，同时更新 `held`，然后跳过失败分支。失败时把两者都清成 `null`。
+命中 `take:` 时，把单位同时写入用户变量 `unit` 和隐藏变量 `held`，随后跳过 `fail:`；命中 `fail:` 时，将两者一并清空为 `null`。
 
-`unit` 是你的变量，`@unit` 是原版当前绑定单位。成功时它们指向同一只；失败时 `unit` 保证是 `null`，但 `@unit` 不保证是 `null`，它可能还停在最后扫描到的那只单位上。
+请始终区分用户变量 `unit` 与原版内置变量 `@unit`：成功时二者指向同一只单位；失败时 `unit` 严格保证为 `null`，而 `@unit` 往往还停留在扫描结束前最后触碰到的单位上。
 
-## unitnext：完整 51 行（卡片 50 行），一次性确认
+## `unitnext`：完整 51 行（卡片 50 行）
 
-示例是 `unitnext @flare scout`。下面 50 行是卡片本身；加上程序级入口跳过 `set @counter 0` 共 51 行。
+示例源码为 `unitnext @flare scout`。下方 50 行为卡片本身的 lowering；加上程序级入口跳过 `set @counter 0` 共 51 行。
 
 ### 卡片 lowering（已改名）
 
@@ -302,27 +304,27 @@ set held null
 ok:
 ```
 
-和 `unitbind` 对比，差异有几处：
+将它与 `unitbind` 逐行对照，差异精准地落在三处：
 
-- 开头也有 `held` 复核分支，但 `take` 里多了一条 `set held null`：确认并交付后立刻清空，下一次重新扫描，不会像 `unitbind` 那样粘住；
-- 扫描里没有 `jump take equal flag myFlag`，所以任何非零 flag 都被跳过，包括自己的；只有顶部的 `held` 分支会接受“上一轮刚认领的那一只”；
-- 失败分支把 `scout` 设成 `null`，同时清空 `held`。
+- 入口同样包含 `held` 复核分支，但 `take:` 分支改为 `set held null`——确认并交付给 `scout` 后立即清空 `held`，下一次运行强制重新扫描，绝不粘在原单位上；
+- 扫描段去掉了 `jump take equal flag myFlag`，所有非零 flag（含本处理器已拥有的单位）一律跳过，只有入口 `held` 分支会接纳“上一轮刚认领的那一只”；
+- `fail:` 分支将 `scout` 与 `held` 同时清空为 `null`。
 
 ### 一次性确认
 
-`take:` 在列表里位于认领握手之后。和 `unitbind` 一样，它不是靠 `end` 后面的顺序代码到达的，而是靠下一次进入卡片时的顶部 `held` 分支：
+虽然 `take:` 在文本顺序上排在认领握手之后，但和 `unitbind` 一样，控制流抵达 `take:` 靠的是下一次进入卡片时的入口 `held` 分支，遵循下面 5 步：
 
-1. 认领时 `set held @unit`，写 flag，`end`；
-2. 下一次进入卡片，`jump scan equal held null` 发现 `held` 非空；
-3. `ubind held` 绑回候选，查 `@dead`、查 `flag == myFlag`；
-4. 都通过就跳 `take`，执行 `set scout @unit`，然后 `set held null`；
-5. 下一次调用 `unitnext` 时 `held` 已经是 `null`，重新扫描，找下一只空闲单位。
+1. 认领阶段执行 `set held @unit`，写入 `myFlag`，触发 `end` 回到程序顶部；
+2. 下一次执行流进入卡片，`jump scan equal held null` 检测到 `held` 非空，顺序落入复核；
+3. `ubind held` 绑回候选单位，校验 `@dead == 0` 且 `flag == myFlag`；
+4. 校验通过则跳至 `take:`，执行 `set scout @unit`，紧接着执行 `set held null`；
+5. 再下一次调用 `unitnext` 时，`held` 已为 `null`，直接跳进 `scan:` 寻找下一只空闲单位。
 
-所以 `unitnext` 的 `held` 是“一次性收据”：只用来确认上一轮刚认领的那只，确认完就丢掉。`unitbind` 的 `held` 是“长期记忆”，确认后继续指向同一只。两者的延迟确认都落在下一次进入卡片，但交付语义不同。
+概括地说，`unitnext` 的 `held` 是一张**一次性收据**（One-Shot Receipt），专用于核销上一轮刚认领的候选，交付即毁；而 `unitbind` 的 `held` 是**长期记忆**，交付后持续绑定该单位。两者的延迟确认机制完全一致，差异全在交付后的状态处置上。
 
-## unitfree：完整 14 行（卡片 13 行）
+## `unitfree`：完整 14 行（卡片 13 行）
 
-示例是 `unitfree unit`。下面 13 行是卡片本身；加上程序级入口跳过 `set @counter 0` 共 14 行。
+示例源码为 `unitfree unit`。下方 13 行为卡片本身的 lowering；加上程序级入口跳过 `set @counter 0` 共 14 行。
 
 ### 卡片 lowering（已改名）
 
@@ -342,25 +344,25 @@ set unit null
 free:
 ```
 
-它只做一件事：把自己的单位放回空闲。条件全部满足才执行：
+`unitfree` 的职责单一且严格：只把归属本处理器的单位放回空闲池。以下三个前置条件必须同时成立才会执行释放：
 
-1. `ubind unit` 后 `@unit` 不是 `null`；
-2. `@dead` 是 `0`；
-3. `@flag` 正好等于 `myFlag`。
+1. `ubind unit` 之后 `@unit` 非 `null`；
+2. `@dead` 等于 `0`；
+3. `@flag` 严格等于 `myFlag`。
 
-然后：
+条件全部满足后，依次执行三条清理动作：
 
-- `ucontrol flag 0` 把 flag 清成 0；
-- `ucontrol unbind` 让单位脱离逻辑控制；
-- `set unit null` 清空你的变量。
+- `ucontrol flag 0 0 0 0 0` 将单位的 flag 清零；
+- `ucontrol unbind 0 0 0 0 0` 解除逻辑控制；
+- `set unit null` 清空用户变量。
 
-任何一条不满足就跳到 `free:`，什么都不改。注意这里“什么都不改”指的是 flag 和变量；它前面已经执行过 `ubind unit`，所以 `@unit` 会指向这个单位。别人的单位、空闲单位、自定义 flag 的单位，卡都不会帮你解控。
+只要有任何一项不满足，控制流就会直接跳到 `free:`，flag 和用户变量均保持原样。需要留心一个副作用：由于前面已经执行过 `ubind unit`，即便跳到了 `free:`，`@unit` 仍已被改写为指向该单位。别人的单位、原本空闲的单位，以及你手写自定义 flag 的单位，都会在守卫处直接跳过。
 
-`unitfree` 也不检查 `@controlled`：只要 flag 正好是 `myFlag`，它就清。所以“解控”解的是 flag 协议里的归属，不是把玩家从控制位上赶下来。
+此外，`unitfree` 刻意不检查 `@controlled`：只要 `@flag == myFlag`，它就按协议清零。因此这里的“解控”解除的是 flag 协议上的归属关系，无法把正在手操单位的玩家赶下驾驶位。
 
-## unitfor：完整 65 行（卡片 64 行），两段式
+## `unitfor`：完整 65 行（卡片 64 行）
 
-示例是 `unitfor 2 @poly unit`，正文是 `print unit`。这是卡片形式；从文本导入时行尾还带一个内部 `destIndex`，编译器会按 `blockend` 重算，下面的产物里不会出现它。下面 64 行含示例正文；加上程序级入口跳过 `set @counter 0` 共 65 行。
+示例源码为 `unitfor 2 @poly unit`，循环体为 `print unit`。这是卡片形态的写法；从文本导入时行尾还会带一个内部 `destIndex`，编译器按 `blockend` 重算后不会把它留在展开产物里。下方 64 行包含示例正文 `print unit`；加上程序级入口跳过 `set @counter 0` 共 65 行。
 
 ### 卡片 lowering（已改名）
 
@@ -431,11 +433,13 @@ jump scan always x false
 afterLoop:
 ```
 
-这里的 `print unit` 是示例正文。正文换成别的语句，`give:` 下面的 `print unit` 就换成你的指令；`set unit @unit` 和 `op add delivered delivered 1` 是卡片自己的投递/计数。列表里的 `2` 是示例的 `count`；换成 `8`，这些比较和 `op sub` 的立即数就跟着变。
+清单里的 `print unit` 代表用户循环体。你换成其他语句时，`give:` 下的 `print unit` 就会替换成对应的展开指令，而 `set unit @unit` 与 `op add delivered delivered 1` 始终由卡片负责维护。代码里的立即数 `2` 来自示例的 `count`；若把名额改成 `8`，所有涉及 `2` 的比较和 `op sub` 立即数都会同步变为 `8`。
 
-### 初始化与统计（phase 0）
+下面我们按执行阶段拆解这份**两阶段扫描**（Two-Phase Scan）协议。
 
-开头把状态清零：
+### 初始化与统计（`phase 0`）
+
+入口首先重置五个局部状态变量：
 
 ```mlog
 set delivered 0
@@ -445,9 +449,7 @@ set anchor null
 set steps 0
 ```
 
-`scan:` 之后先做和 `unitbind` 类似的边界检查：步数上限、`ubind @poly`、`anchor` 判环、`dead` 跳过、`flag` 读取。
-
-然后：
+进入 `scan:` 后，前段做的是与 `unitbind` 同源的安全扫描：`steps` 步数上限、`ubind @poly`、`anchor` 判环、`@dead` 过滤以及 `@flag` 读取。随后进入阶段分流：
 
 ```mlog
 jump ours equal flag myFlag
@@ -455,13 +457,13 @@ jump scan equal phase 0
 jump scan notEqual flag 0
 ```
 
-如果 flag 是 `myFlag`，去 `ours:`。`phase` 还是 0 时，`ours:` 会跳到 `count:`，只做 `owned++`，然后继续扫描；这不是投递，只是统计。
+当 `flag == myFlag` 时，控制流跳往 `ours:`。此时由于 `phase == 0`，`ours:` 会立刻转到 `count:`，只执行 `owned++` 并回到 `scan:`——这一步纯做人数清点，绝不触发循环体投递。
 
-如果 flag 不是 `myFlag`，而 `phase` 还是 0，就直接 `jump scan`，连空闲单位也不认领。第一阶段只数自己已经拥有多少只，不改变任何单位。
+当 `flag` 与 `myFlag` 不等且仍处于 `phase 0` 时，直接 `jump scan`，连空闲单位也一概跳过。也就是说，**第一阶段只统计当前已拥有的单位总数，对场上任何单位保持只读。**
 
-### 从统计切到投递（wrap）
+### 从统计切到投递（`wrap`）
 
-`wrap:` 是扫描绕回起点或 `ubind` 返回 `null` 时到达的地方：
+当扫描绕回 `anchor` 或 `ubind` 返回 `null` 时，控制流落入 `wrap:`：
 
 ```mlog
 wrap:
@@ -474,19 +476,19 @@ jump scan equal @unit null
 jump keep always x false
 ```
 
-如果 `phase` 已经是 1，说明第二轮也扫完了，直接去 `afterLoop`。否则切到 `phase = 1`，把 `delivered` 和 `steps` 清零，计算：
+如果此时 `phase` 已经为 `1`，说明第二轮投递扫描也已绕完，直接跳往 `afterLoop:` 结束整个 `unitfor` 块。否则将 `phase` 切换为 `1`，重置 `delivered` 与 `steps`，并计算本轮可补招的名额：
 
 ```text
 room = count - owned
 ```
 
-`room` 是“本轮还能认领几个新单位”。如果 `owned` 已经超过 `count`，`room` 会是负数；后面的 `jump scan lessThanEq room 0` 会拦住认领，所以不会越补越多。
+`room` 表示“本轮最多还能认领几只新单位”。若已有数量 `owned` 已经超过上限 `count`，`room` 会变成负数，随后认领路径里的 `jump scan lessThanEq room 0` 会把它稳稳拦住，避免超额认领。
 
-切完 phase 后，如果当前 `@unit` 是 `null`，回到 `scan`；否则用 `jump keep` 继续处理当前这只单位。
+切换完阶段后，若当前 `@unit` 为 `null` 则回 `scan:`；否则直接 `jump keep`，不浪费当前已绑定的这只单位，立即按 `phase 1` 规则处理它。
 
-### 投递与认领（phase 1）
+### 投递与认领（`phase 1`）
 
-`ours:` 在 phase 1 时：
+进入 `phase 1` 后，`ours:` 分支负责投递已拥有的单位：
 
 ```mlog
 ours:
@@ -495,11 +497,11 @@ jump scan greaterThanEq delivered 2
 jump give always x false
 ```
 
-如果已经投递了 `count` 只，就跳过；否则去 `give:`，把这只单位交给循环体。
+只要本轮已投递数 `delivered` 尚未达到 `count`（此处为 `2`），就跳往 `give:` 把单位送入循环体；已达上限则跳过。
 
-注意：`ours` 分支在 `@controlled` 检查之前，所以已经带 `myFlag` 的单位即使被玩家或指挥接管，也会照常投递；`@controlled` 只拦“认领陌生单位”。
+**注意**：`ours:` 分支位于 `@controlled` 检查之前。因此已经带有 `myFlag` 的单位即便正被玩家或指挥系统接管，依然会被照常投递；`@controlled` 守卫只拦截陌生单位的认领。
 
-不是自己的单位，在 phase 1 会走认领路径：
+对于非本处理器拥有的单位，`phase 1` 会走入下方的认领路径：
 
 ```mlog
 jump scan equal phase 0
@@ -524,15 +526,15 @@ op sub room room 1
 jump give always x false
 ```
 
-顺序是：
+执行顺序可以拆成 5 步：
 
-1. 跳过非零 flag 和 `@controlled` 非零的单位；
-2. 再读一次 flag，缩小竞争窗口；
-3. 如果已经投递满 `count` 只，或者 `room <= 0`，不再认领；
-4. 否则走和 `unitbind` 一样的认领握手；
-5. 握手代码后面还写着 `room--` 和 `jump give`。按 `end` 的语义，执行会从程序顶部重来，下一轮 phase 0 会重新统计 `owned`，再用 `count - owned` 重算 `room`；真正保证名额的是这次重算，而不是把这两行当成会顺序执行。
+1. 跳过所有非零 flag 与 `@controlled` 非零的单位；
+2. 再次读取 `@flag`，压窄竞态窗口；
+3. 检查是否已投递满 `count` 只，或 `room <= 0`，任一成立即放弃认领；
+4. 走完与 `unitbind` 相同的认领握手（写 `held`、写 `myFlag`、四个 `end`）；
+5. 握手末尾虽然写着 `op sub room room 1` 与 `jump give`，但按 `end` 的语义，程序会直接从顶部重来，下一轮 `phase 0` 会重新清点 `owned` 并用 `count - owned` 重算 `room`。真正守住名额上限的是重入后的重新统计，而非这两条排在 `end` 后的指令。
 
-`give:` 是投递点：
+`give:` 是实际的循环体投递点：
 
 ```mlog
 give:
@@ -542,13 +544,13 @@ op add delivered delivered 1
 jump scan always x false
 ```
 
-先把 `@unit` 写进循环变量，再执行你的正文，最后 `delivered++`，继续扫描。`delivered` 在本轮最多到 `count`；到顶后，后面的 `ours` 和认领路径都会跳过。
+先把 `@unit` 赋给循环变量，再执行用户正文，最后执行 `delivered++` 并返回 `scan:`。`delivered` 在单轮内严格以 `count` 封顶；一旦达到上限，后续遇到的 `ours` 分支和认领分支都会直接跳过。
 
-### break 与 continue
+### `break` 与 `continue`
 
-`break` 由通用块逻辑处理，跳到 `__ls_stmt_<destIndex + 1>`，也就是 `afterLoop`，直接离开 `unitfor`。
+`break` 由通用块控制流处理，直接跳转到 `__ls_stmt_<destIndex + 1>`（即 `afterLoop:`），立刻离开整个 `unitfor`。
 
-`continue` 跳到 `__ls_ub_step_<i>`。这个标签在 `blockend` 处、`delivered++` 之前生成：
+`continue` 则跳转到 `__ls_ub_step_<i>`。该标签生成在 `blockend` 位置、紧贴 `delivered++` 之前：
 
 ```mlog
 step:
@@ -556,35 +558,35 @@ op add delivered delivered 1
 jump scan always x false
 ```
 
-所以 `continue` 会跳过正文剩下的部分，但**这只单位仍然算已经处理**：`delivered` 还是会加一。没有 `continue` 的 `unitfor` 不会生成这个标签，省一个跳转位置。
+因此执行 `continue` 会跳过循环体剩余语句，但**当前这只单位依然计入本轮已处理名额**（`delivered` 照常加一）。如果循环体里没有出现 `continue`，编译器不会生成这个标签，顺手省下一个宝贵的跳转位置名额。
 
-### 为什么必须两段式
+### 两阶段设计原理
 
-如果边扫描边认领，会有一个问题：你还没数完自己已经拥有多少只，就已经开始补名额了。新认领的单位会改变“已拥有”的数量，补着补着就可能超过 `count`；而且统计和投递混在一起，循环体什么时候执行、执行几次都会变得难以控制。
+假如我们试图把扫描和认领揉进同一趟循环，立刻会撞上两个结构性矛盾：在还没数清自己手里已有多少只单位之前就开始补招，新认领的单位会动态改写“已拥有总数”，极易超招突破 `count`；同时统计与投递缠在一起，循环体的触发时机和执行次数都会变得难以预测。
 
-两段式把这件事拆开：
+两阶段扫描把职责切得干干净净：
 
-- phase 0 只统计 `owned`，不认领、不投递；
-- 扫描绕回后，用 `room = count - owned` 算出还能补几个；
-- phase 1 才投递已拥有的单位、认领空闲单位，并用 `delivered` 封顶。
+- `phase 0` 只统计 `owned`，不认领、不投递；
+- 扫描绕回 `wrap:` 后，用 `room = count - owned` 算出精确缺额；
+- `phase 1` 才投递已有单位、按 `room` 补招空闲单位，并用 `delivered` 封顶。
 
-这也让卡片能经受 `end` 带来的重入：认领新单位会结束这一轮、回到顶部；默认 1 条/tick 时下一次是下一 tick。phase 0 会重新统计，把刚认领的单位算进 `owned`，phase 1 再把它投递出来。它不依赖“上一次执行到哪一行”这种脆弱状态。
+更重要的是，这套结构天然扛得住 `end` 带来的重入：每认领一只新单位都会结束本轮、回到程序顶部（默认 1 条/tick 下于下一 tick 重跑）。重新进入卡片时，`phase 0` 自动把刚刚抢到手的单位计入 `owned`，随后 `phase 1` 正常投递。整个过程完全不依赖“上一轮停在第几行”这类脆弱状态。
 
-## 为什么代码长这样
+## 协议设计动机
 
-把上面的细节压成几条设计理由：
+把前面四张卡的细节收束起来，背后的工程权衡主要有七条：
 
-- **避免两台处理器认领同一只单位。** 先读 flag，再写 flag；写完回到顶部，下一次进入时重读（`unitbind` / `unitnext` 的 `held` 分支）或重数（`unitfor` 的 phase 0）。没有这层重入检查，两台处理器可能同时看到 flag 0，然后都以为自己成功了。
-- **避免抢走已被控制的单位。** 认领陌生单位前检查 `@controlled != 0` 并跳过，所以不会把玩家、指挥或其他逻辑正在用的单位拉进来。已经属于自己的单位不走这道检查，复用/投递不受影响。
-- **单位列表会变。** 扫描过程中单位可能死亡或出生，`ubind` 的游标也会动；`anchor` 用来判断是否绕完一圈，`steps > 8192` 是防止永远绕不回来的硬上限。
-- **跳过死单位。** `@dead` 检查在 flag 之前，死单位不参与认领。
-- **产物必须是原版可解析的。** 只用 `op` / `set` / `ubind` / `sensor` / `ucontrol` / `jump` / `end`，不引入自定义指令；标签和变量名都是原版语法。
-- **状态放在普通变量里。** `myFlag`、`held`、`phase` 等都是普通 mlog 变量，不依赖模组运行时；重载后它们回到初始值，卡会重新扫描。
-- **名字带语句下标，方便推断。** `__ls_ub_*_<i>` 和 `__ls_stmt_<n>` 让没有载体的程序也能按固定 lowering 逐条比对，恢复成卡片；位置对不上就保持原版。
+- **防止多处理器重复认领同一只单位。** 遵循“读 flag → 写 flag → `end` 回顶 → 重入复核”的流程（`unitbind` / `unitnext` 走 `held` 分支，`unitfor` 走 `phase 0` 重数）。少了这层重入复核，两台处理器在同一刻读到 flag `0` 后会同时以为自己认领成功。
+- **避免抢占已被接管的单位。** 认领陌生单位前严格检查 `@controlled != 0` 并跳过，确保不把玩家、指挥或其他逻辑正占用的单位硬拉入队；已归属本处理器的单位跳过此项检查，复用与投递不受干扰。
+- **应对动态变化的单位列表。** 扫描期间单位随时可能阵亡或出生，游标也会移动；`anchor` 负责检测完整绕环，`steps > 8192` 兜底防止死循环。
+- **优先排除死单位。** `@dead` 校验排在 `@flag` 之前，死单位直接出局，不参与后续判断。
+- **确保产物 100% 符合原版语法。** 仅输出 `op`、`set`、`ubind`、`sensor`、`ucontrol`、`jump`、`end`，不引入自定义指令，所有变量与标签名均遵循原版规则。
+- **全部状态托管于普通变量。** `myFlag`、`held`、`phase` 等均存放在普通 mlog 变量中，零模组运行时依赖；处理器重载后变量归零，卡片自动通过重新扫描恢复状态。
+- **符号携带语句下标以支撑反推。** `__ls_ub_*_<i>` 与 `__ls_stmt_<n>` 提供了稳定的结构指纹，使无载体程序也能按固定 lowering 逐条比对还原为卡片；一旦结构偏离则安全退回原版显示。
 
-## 末尾：set @counter 0 与载体
+## 尾部结构：`set @counter 0` 与载体
 
-卡片 lowering 之后，程序末尾还有入口跳过、标记块和载体（carrier）。以 `unitbind @poly unit` + `print unit` 为例，真实产物的尾部是：
+在所有卡片的 lowering 之后，编译产物末尾还会附带**入口跳过**（Entry Skip）、**标记块**（Marker Block）与**载体**（Carrier）。以 `unitbind @poly unit` 加 `print unit` 为例，完整产物的尾部形态如下：
 
 ```text
 set @counter 0
@@ -596,41 +598,41 @@ set @counter 0
 set __ls_sugar "<Base64 of the Sugar source>"
 ```
 
-`set @counter 0` 是程序级的入口跳过（entry skip），不是每张卡各生成一条。它把执行送回指令 0，让后面的 `set __ls_sugar` 不参与运行。
+`set @counter 0` 属于程序级的入口跳过（全程序统一生成，无需每张卡各附一条），作用是把执行流直接送回第 0 行，确保排在后面的 `set __ls_sugar` 永远不参与运行。
 
-标记块（`# @logic-sugar-v2 begin` … `# @logic-sugar-v2 end`）是注释，不执行，也不占指令预算；每行 `# @logic-sugar-line` 对应 Sugar 源码的一行。它是最直白的载体，但原版客户端保存时会丢掉注释，所以编译器还写一条真正的 `set` 语句：Sugar 源码经过 Base64 编码后放在 `set __ls_sugar "..."` 里，这条能挺过原版的 parse/save 往返。上面最后一行里的 Base64 只是占位，真实内容是一整行很长的字符串。
+`# @logic-sugar-v2 begin` 到 `# @logic-sugar-v2 end` 之间的标记块是纯注释，既不执行也不占指令预算，每行 `# @logic-sugar-line` 对应一条 Sugar 源码。由于原版客户端保存处理器时会丢弃注释，编译器同时写入一条真正的 `set` 指令：将 Sugar 源码经 Base64 编码后存入 `set __ls_sugar "..."`，靠它挺过原版的 parse/save 往返。（上方最后一行引号里的文字仅为示意，真实产物是一整行长 Base64 字符串。）
 
-几个实际情况：
+实际使用中还有五种常见情形需要心里有数：
 
-- 源码较大时，一条 `set __ls_sugar` 会拆成 `set __ls_sugar_1`、`set __ls_sugar_2`……连续编号的分片；读取时按编号拼回去。
-- 如果程序用了函数库，还会多出 `set __ls_lib "..."`（或 `set __ls_lib_N` 分片），保存实际用到的库函数子集。
-- 老存档里可能看到 `# @logic-sugar-v1 begin` / `# @logic-sugar-v1 end` 标记块；当前版本仍能读取，只是新存档写的是 v2。
-- 标记注释不占指令；`set __ls_sugar` / `set __ls_lib` 这些载体行是真正的指令，加上入口跳过一起占 1000 条预算；源码越长、分片越多，占得越多。
-- 如果源码大到连分片都放不下，编译器会退回“不保存载体”并警告：程序仍能运行，但 Sugar 源码不再随这个存档恢复。
+- 当源码较长时，单条 `set __ls_sugar` 会自动拆分为 `set __ls_sugar_1`、`set __ls_sugar_2`……连续编号的分片，读取时按编号拼接还原。
+- 若程序调用了函数库，尾部还会附加 `set __ls_lib "..."`（或 `set __ls_lib_N` 分片），专门保存实际用到的库函数子集。
+- 老存档里可能见到 `# @logic-sugar-v1 begin` / `# @logic-sugar-v1 end` 标记块；当前版本仍兼容读取，新保存的存档统一写入 v2。
+- 标记注释零指令开销，但 `set __ls_sugar`、`set __ls_lib` 这类载体行属于真实指令，会连同入口跳过一起占用 1000 条指令预算；源码越长、分片越多，占用越大。
+- 若源码大到连分片都塞不下 1000 条上限，编译器会退回“不保存载体”并给出警告：程序照常运行，只是这份存档不再随身携带可还原的 Sugar 源码。
 
-如果你把载体删掉：
+如果你主动删掉尾部载体，编辑器会按以下规则处理：
 
-- 程序仍然能跑，因为执行部分没有变；
-- 只删 `set __ls_sugar`、留着标记块时，`SugarCompiler.restore` 仍能读出标记块；但编辑器开屏只把 `set __ls_sugar` 当作可信载体，所以会走推断，不保证整份源码原样回来。要把推断路径完整测到，就连标记块一起删。
-- 标记块也被删掉（或被原版保存丢掉）时，LogicSugar 会尝试从 `__ls_ub_*` 名字和固定指令序列推断回卡片；
-- 如果名字、顺序或语句位置对不上（比如你手改过跳转、换过变量名），推断会拒绝，显示成原版指令；
-- 手写的普通 `ubind` / `@flag` 代码不会被误认成这些卡，因为推断只认编译器自己的 lowering。
+- 程序执行完全不受影响，因为实际运行的指令段毫无变动；
+- 如果只删 `set __ls_sugar` 而保留标记块，`SugarCompiler.restore` 依然能读出标记块；但编辑器开屏只信任 `set __ls_sugar` 载体，因此会转走推断路径，无法保证整份源码原样还原。想要彻底测试推断路径，务必把标记块一并删掉；
+- 载体与标记块双双缺失（或被原版保存丢掉）时，LogicSugar 会尝试根据 `__ls_ub_*` 符号名与固定指令序列反推回单位控制卡；
+- 只要符号名、指令顺序或语句位置对不上（例如你手动改过跳转或重命名了变量），推断就会果断拒绝，老实展示原版指令；
+- 玩家手写的普通 `ubind` / `@flag` 逻辑绝不会被误判为控制卡，推断器只认编译器生成的标准 lowering。
 
-`set @counter 0` 也是产物的一部分。删掉它会让指令流和编译器的预期不一致；载体校验会失败，没有载体时推断通常也对不上。除非你在调试，否则不要手改。
+最后提醒一句：`set @counter 0` 同样属于产物契约的一部分。删掉它会导致指令流与编译器预期失配，引发载体校验失败，无载体推断通常也会拒绝还原。除非你在做专门调试，否则**不要**手动改动尾部结构。
 
-## 四个 end 的读法
+## 四个 `end` 的语义读法
 
-这是读这份 lowering 最容易卡住的地方。
+这里是阅读整份 lowering 时最容易卡壳的地方，笔者建议您务必结合原版执行器机制来读，切忌按高级语言的顺序执行直觉硬套。
 
-在原版 v160.1 里，`end` 的 `run` 只做一件事：把 `@counter` 设到指令总数。下一次 `runOnce` 看到计数器越界，就把它重置为 `0`，然后执行第 0 条。默认处理器是 1 条指令/tick，所以“下一次”通常是下一 tick；如果每 tick 指令数调高、还有剩余额度，同一 tick 里就会从顶部接着跑。`end` 不是“睡一觉，然后执行下一行”，也不提供固定等待。
+在原版 v160.1 中，`EndI` 的 `run` 方法只干一件事：把 `@counter` 设为当前程序的总指令数。下一次 `runOnce` 发现计数器越界，便将其重置为 `0` 并从第 0 条指令重新开跑。默认处理器的速率是 1 条指令/tick，“下一次”通常就是下一 tick；如果调高了每 tick 指令数且本 tick 还有剩余额度，则会直接在同一 tick 内从顶部继续执行。总之，**`end` 的语义是“立刻结束本轮并回顶”，与“暂停一拍再执行下一行”毫无关系。**
 
-因此：
+由此可以直接推出三条铁律：
 
-- 第一个 `end` 执行后，紧挨着的下一条指令不会执行；执行已经回到顶部；
-- 后面三个 `end` 没有跳转指向，正常路径永远到不了；
-- 四个 `end` 不等于四个 tick，也不提供固定等待。
+- 第一个 `end` 执行完毕后，紧挨着它的下一条指令不会执行，控制流已经回到程序顶部；
+- 后三个 `end` 没有任何跳转指令指向它们，正常路径永远不会触达；
+- 四个 `end` 既不等于等待四个 tick，也不提供任何固定延时。
 
-那 `unitbind` 的认领确认是怎么完成的？看 A 段：
+那么 `unitbind` 的认领确认究竟在哪里完成？回到前面的 A 段：
 
 ```mlog
 jump scan equal held null
@@ -642,45 +644,45 @@ sensor flag @unit @flag
 jump take equal flag myFlag
 ```
 
-认领时已经把候选写进了 `held`。下一次从程序顶部重新执行，走到这张卡时，A 段会先 `ubind held`，再读 flag；如果 flag 还是 `myFlag`，就直接去 `take`。这就是“延迟确认”在实践中的落点。
+认领前已经把候选写进了 `held`。下一次程序从第 0 行重新执行并再次走进这张卡时，A 段会优先 `ubind held` 并重读 `@flag`；如果此时 flag 依然等于 `myFlag`，就直接跳入 `take:`。这就是延迟确认真正跑通的路径。
 
-`end` 后面那几行 `ubind held` / `sensor flag` / `jump loop` 在正常路径上不会执行到；这不是 bug 报告，而是原版 `end` 语义和这份 lowering 放在一起时的读法。`unitbind` / `unitnext` 用下一次进入卡片时的 `held` 分支完成同样的复核；`unitfor` 用下一次的 phase 0 重数来完成。区别只在交付后怎么处理 `held`：`unitbind` 继续留着，`unitnext` 在 `take` 里清空。
+因此，排在 `end` 后面那几行 `ubind held` / `sensor flag` / `jump loop` 在正常路径上根本不会顺序执行——这是原版 `end` 语义与当前 lowering 形态并存时的客观读法。`unitbind` 和 `unitnext` 都借由下一次进入卡片时的 `held` 分支完成复核，区别只在交付后的 `held` 处置：`unitbind` 持续保留，`unitnext` 在 `take:` 里清空；`unitfor` 则靠下一次进入时的 `phase 0` 重新统计来把刚认领的单位纳入 `owned`，随后在 `phase 1` 投递，完全不依赖“上次停在哪一行”。
 
-`unitfor` 也是一样：认领后的 `end` 让这一轮结束、回到顶部；初始化会重新执行，phase 0 重新统计，把刚认领的单位算进 `owned`，phase 1 再投递。两段式让它不依赖“上次执行到哪一行”。
+如果你在逻辑里需要真正的延时，请直接使用等待或计时类积木，**不要**指望靠数 `end` 的个数来凑时间。
 
-如果你需要真正的等待，用等待/计时类积木，不要数 `end` 的个数。
+## 自行审计清单
 
-## 自己审计
+想亲手验证这份文档与真实编译器产物是否逐行一致，推荐按以下 8 步走一遍完整审计：
 
-想确认这份文档没有替你“美化”产物，可以按下面几步做：
+1. 在编辑器里单独放一张单位控制卡，保存后切到 Original 视图。
+2. 对照本文的完整指令清单，逐行核对 `myFlag`、`ubind`、`sensor`、`ucontrol`、`jump` 的顺序；确认实际产物里的符号名均为 `__ls_ub_*` 形式。
+3. 将产物交给原版处理器或 `LAssembler.read` 校验，确认每一行都可合法解析。仓库中的 `unitControlTest.productIsVanilla` 正是做这项检查：只放行 `op`、`set`、`ubind`、`sensor`、`ucontrol`、`jump`、`end` 与用户正文，并拒绝任何 `InvalidStatement`。
+4. 重点抽查几处安全守卫：`@controlled` 仅拦截认领、`@flag` 双读、`steps > 8192`、`anchor` 判环，以及复核代码位于 `end` 之后、不会顺序执行这一事实；同时核对 `unitbind` / `unitnext` 的 `take:` 重入、`unitfor` 的 `phase 0` 重数，以及 `unitnext` 在 `take:` 中清空 `held`。
+5. 核对 `unitfor` 的两阶段结构：`phase 0` 仅执行 `owned++`，`wrap:` 计算 `room = count - owned`，`phase 1` 才触发 `give:` 与认领，且由 `delivered` 封顶。
+6. 同时删掉 `set __ls_sugar "..."` 与 `# @logic-sugar-v2` 标记块后重开处理器，观察无载体推断能否正确还原卡片；接着故意改动任意一条扫描守卫或变量名，确认推断器会安全拒绝并保持原版视图。
+7. 想直观验证 `end` 行为，可以写一段“`end` 后面紧跟赋值语句”的极简程序放进 `LExecutor` 单步调试，亲眼观察 `@counter` 越界归零、后续行完全未执行的现象——这是理解四个 `end` 最直接的实证。
+8. 参与开发时可运行 `.\gradlew.bat unitControlTest`。该测试会验证 lowering 结构形状（flag 拼接、四个 `end`、`unitbind` / `unitnext` 的 `take:` 重入、`unitnext` 的一次性 `held` 清空、`unitfor` 的 `break`/`continue`、原版可解析性以及载体往返），但不模拟运行时；运行时行为仍按第 7 步实测。
 
-1. 在编辑器里只放一张卡，保存，切到 Original 视图。
-2. 对照本文的完整列表，逐行看 `myFlag`、`ubind`、`sensor`、`ucontrol`、`jump` 的顺序；变量名应该是 `__ls_ub_*`，不是本文的短名。
-3. 用原版处理器或 `LAssembler.read` 验证每一行都能解析。仓库里的 `unitControlTest.productIsVanilla` 做的就是这件事：只允许 `op` / `set` / `ubind` / `sensor` / `ucontrol` / `jump` / `end` 和用户正文，并拒绝 `InvalidStatement`。
-4. 重点核对几个安全点：`@controlled` 只拦认领、`@flag` 双读、`steps > 8192`、`anchor` 判环，以及“复核代码写在 `end` 后面、不会顺序执行”这一事实；确认 `unitbind` / `unitnext` 都有 `take` 重入、`unitfor` 有 phase 0 重数，并且 `unitnext` 的 `take` 会清空 `held`。
-5. 核对 `unitfor` 的两段式：phase 0 只 `owned++`，`wrap` 时算 `room = count - owned`，phase 1 才 `give` 和认领，`delivered` 封顶。
-6. 把 `set __ls_sugar "..."` 和 `# @logic-sugar-v2` 标记块都删掉再重开，观察推断是否恢复成卡；改一个扫描守卫或变量名，确认它保持原版而不是硬恢复。
-7. 想直接看 `end` 的效果，可以拿一段“`end` 后面还有赋值”的小程序在 `LExecutor` 里单步执行，观察计数器越界后被重置为 0、后面的行没有执行；这是读四个 `end` 最直接的验证。
-8. 开发时可以跑 `.\gradlew.bat unitControlTest`。它检查 lowering 形状（flag 拼接、四个 `end`、`unitbind` / `unitnext` 的 `take` 重入、`unitnext` 的一次性 `held` 清空、`unitfor` 的 `break`/`continue`、原版可解析、载体往返），不模拟运行时；运行时行为仍按第 7 步自己看。
+## 小结与思考
 
-## 小结与问题
+四张单位控制卡共享同一套基于 flag 的认领协议，并全部展开为纯原版 mlog：
 
-四张卡共享一套 flag 认领协议，产物是原版 mlog：
+- `myFlag = @thisx * 100000 + @thisy + 1`，保留 `0` 作为未认领标记；
+- `unitbind` 优先复用长期 `held`，失效后再扫描或认领；
+- `unitnext` 借助一次性 `held` 完成复核，交付即清空，扫描时跳过所有非零 flag 以持续领取新空闲单位；
+- `unitfree` 严格只清理归属本处理器的单位；
+- `unitfor` 按“统计 `owned` → 计算 `room` → 投递/认领并用 `delivered` 封顶”的两阶段执行；
+- 载体负责无损保存卡片身份，缺失载体时推断器只认标准 lowering，结构偏离则保持原版。
 
-- `myFlag = @thisx * 100000 + @thisy + 1`，`0` 留给未认领；
-- `unitbind` 先复用 `held`，再扫描/认领；
-- `unitnext` 用一次性 `held` 复核，交付后清空；扫描跳过所有非零 flag，所以下一次继续找空闲单位；
-- `unitfree` 只清自己的 flag；
-- `unitfor` 先统计 `owned`，再算 `room`，最后投递/认领，`delivered` 封顶；
-- 载体保存卡片身份，推断只认固定 lowering，对不上就保持原版。
+留三个思考题帮你巩固底层直觉：
 
-留三个问题：
+1. 为什么 `unitfor` 必须把统计和投递拆成两个阶段？如果改成边扫边认领，`room` 的计算会出现什么偏差？
+2. 扫描阶段为什么要在 `@controlled` 检查前后各读一次 `@flag`？这种写法是压窄竞争窗口，还是彻底消除了并发竞争？
+3. 在原版 `end` 的语义下，`unitbind` 与 `unitnext` 的认领确认究竟发生在哪一段？为什么无法按行号顺序去读 `end` 后面的几行指令？`unitnext` 在交付后立即清空 `held` 的目的是什么？
 
-1. 为什么 `unitfor` 要先统计再投递？如果边扫边认领，`room` 会出什么问题？
-2. 为什么扫描要在 `@controlled` 检查前后各读一次 `@flag`？这只缩小窗口，还是彻底消除竞争？
-3. 在 `end` 的语义下，`unitbind` / `unitnext` 的确认实际发生在哪一段？为什么不能按行号读 `end` 后面的几行？`unitnext` 为什么在交付后清空 `held`？
+读完这一章，你已经掌握了 LogicSugar 单位子系统的全套底层协议。如果你想继续深入了解词法、表达式文法与 v5 ABI，可以转向 [语言规范](../spec.md)，或者返回 [教程目录](README.md) 挑选其他数据结构专题。
 
-相关文档：
+## 相关文档
 
 - [玩家向教程](unit-control.md)：四张卡怎么选、字段和易错点。
 - [重建规则](../reconstruction.md)：`unit-control` 的推断与拒绝规则。

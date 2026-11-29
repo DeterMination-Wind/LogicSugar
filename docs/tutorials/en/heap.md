@@ -2,37 +2,41 @@
 
 > [Tutorial index](README.md) | Previous: [List](list.md) | Next: [Chain](chain.md) | Chinese: [../heap.md](../heap.md)
 
-## When to use
+Whenever your processor needs to grab the smallest item next—running Dijkstra's shortest path, merging sorted streams, driving a priority queue, or tracking the top-K smallest values—scanning a list on every step gets slow fast. A **min-heap** (`heap`) keeps the smallest element right at the root so every push and pop runs in `O(log n)`. In this chapter, we will cover how to declare a `heap`, how its array-backed layout and hidden counter work, what its functions and lowered mlog look like, and the practical caveats to keep in mind.
 
-Repeatedly peel the minimum: Dijkstra, merging sorted streams, priority queues, top-K smallest.
+## Declaration
 
-## Declaration card
+Let's declare a heap with a single card:
 
 ```text
 heap <name> <memory> <base> <size>
 ```
 
-Example: `heap h cell2 4 8` uses cell2 addresses 4..11 and holds at most 8 elements.
+For example, `heap h cell2 4 8` uses `cell2` addresses `4..11` and holds at most 8 elements.
 
-The min-heap is array-backed. State is the hidden variable `__ls_hep_h_count`. The unset value is 0, so it starts empty safely.
+Under the hood, the **min-heap** is an **array-backed binary heap** whose current length lives in the hidden variable `__ls_hep_h_count`. Because an unset mlog variable starts at `0`, a freshly declared `heap` starts empty safely with zero initialization required—a nice break after `map` and `uset`!
 
-## Function table
+## Functions
 
 | Function | Arguments | Returns | Notes |
 | --- | --- | --- | --- |
-| `heap_push(h, v)` | heap, value | 1 / -1 | full returns -1 and does not write |
-| `heap_pop(h)` | heap | minimum or NaN | empty returns NaN; removes the minimum |
-| `heap_size(h)` | heap | element count | O(1) |
+| `heap_push(h, v)` | heap, value | `1` / `-1` | full returns `-1` and leaves memory unchanged |
+| `heap_pop(h)` | heap | minimum or `NaN` | empty returns `NaN`; removes the minimum |
+| `heap_size(h)` | heap | element count | `O(1)` |
 
 > Note: the editor menus and cards use the new names (e.g. `heap_push`); the old short names (e.g. `hpush`) still parse in existing saves, and new cards are always written with the new names.
 
-Sugar: `h.size()` / `h.length()` / `h.count()` equal `heap_size(h)`.
+Sugar aliases let you read the count cleanly:
 
-There is no non-destructive peek. To keep the minimum, push it back after popping (O(log n)).
+- `h.size()`, `h.length()`, and `h.count()` all expand to `heap_size(h)`.
 
-## Lowered examples
+**Watch out**: `heap_pop(h)` is destructive, and there is no built-in peek operation. If you need to inspect the minimum while keeping it in the heap, pop it and immediately call `heap_push(h, val)` to put it back (`O(log n)`).
 
-Size:
+## Lowered code
+
+Let's walk through how each operation lowers into mlog. Notice how the hidden counter `__ls_hep_h_count` drives every call.
+
+Reading the size compiles to a single instruction—no helper call at all:
 
 ```text
 heap h cell2 4 8
@@ -43,7 +47,7 @@ x = heap_size(h)
 op add x __ls_hep_h_count 0
 ```
 
-Push:
+Pushing an element hands the current count and new value to `__ls_builtin_heppush`, which sifts the new value up into place and returns the updated count:
 
 ```text
 x = heap_push(h, 5)
@@ -56,9 +60,9 @@ op notEqual _1 __ls_hep_h_count _0
 op add x _1 0
 ```
 
-The injected function returns the new count; the call site converts did-count-change into 1/0.
+The injected function returns the new count, and the call site converts whether the count changed into `1` (success) or `-1` (full).
 
-Pop:
+Popping an element checks whether the heap is non-empty, decrements `__ls_hep_h_count` before calling `__ls_builtin_heppop` to sift the remaining tree back into heap order, and returns the minimum (or `NaN` on an empty heap):
 
 ```text
 x = heap_pop(h)
@@ -71,21 +75,28 @@ op sub __ls_hep_h_count _0 _1
 funccall __ls_builtin_heppop "cell2, 4, 8, _0" x
 ```
 
-The count is decremented before the call (only when non-empty); the function returns the minimum, or NaN on an empty heap.
-
 ## Complexity
 
 | Operation | Complexity | Notes |
 | --- | --- | --- |
-| heap_push / heap_pop | O(log n) | tree height is log n |
-| heap_size | O(1) | reads the count variable |
+| `heap_push` / `heap_pop` | `O(log n)` | tree height is `log n` |
+| `heap_size` | `O(1)` | reads the count variable |
 
-## Caveats
+## Pitfalls
 
-- Min-heap: heap_pop returns the current minimum. To get the maximum, store negated values.
-- No peek: heap_pop is destructive; heap_size only reports the count.
-- Empty/full: heap_pop returns NaN when empty; heap_push returns -1 and does not write when full.
-- State is not persisted: `__ls_hep_h_count` resets to 0 on reload, so old memory elements are not treated as live. Starting empty is safe; reset the count to clear.
-- Capacity: range [base, base+size); base + size beyond capacity is a compile error.
-- Duplicates are allowed; heap_pop returns one of the equal minima, order not guaranteed.
+- **Need a max-heap?** `heap_pop` always extracts the minimum. To get the maximum, I **recommend** pushing negated values (`-v`) and negating the popped result back.
+- **No non-destructive peek**: `heap_pop` always removes the minimum, and `heap_size` reports only the element count. **Avoid** assuming you can read `cell2[base]` safely after arbitrary edits unless you track emptiness yourself—stick to `heap_pop` (and re-push if you want to keep it).
+- **Empty and full bounds**: `heap_pop` returns `NaN` when empty; `heap_push` returns `-1` and leaves memory unchanged when full.
+- **Processor reload resets the count**: Because `__ls_hep_h_count` lives in a processor variable, it resets to `0` on reload. Old values sitting in memory are ignored cleanly, so starting empty is safe; to clear a heap at runtime, reset the count.
+- **Capacity bounds**: The heap uses `[base, base + size)`; extending `base + size` past the memory block's capacity is a compile error.
+- **Duplicates**: Duplicate values are allowed; `heap_pop` returns one of the equal minima, with tie-breaking order unspecified.
 
+## Summary
+
+`heap` gives you an `O(log n)` array-backed min-heap in `[base, base + size)` with an `O(1)` `heap_size` backed by `__ls_hep_h_count`. It starts empty safely without explicit initialization, resets cleanly on reload, and can act as a max-heap by storing negated values.
+
+**Quick check:**
+1. How can you use `heap` to always pop the *largest* priority value first?
+2. What happens to old values in `cell2` after a processor reload, and why is it safe to call `heap_push` immediately afterward?
+
+Ready for full manual control over nodes, links, and custom graph structures? Head over to [Chain](chain.md).
