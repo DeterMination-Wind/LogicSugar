@@ -28,6 +28,8 @@ public final class LogicSugarSettings{
      *  （strip / emit），也是联机门禁的入口：{@code SugarCompiler.currentAssertEmit()} 在网络
      *  会话中强制 strip。改 key 会让老存档的设置静默回落到默认值，删掉则失去单机调试构建能力。 */
     public static final String settingAssertEmit = "logicsugar.assertEmit";
+    public static final String settingEditorDefaultMode = "logicsugar.editorDefaultMode";
+    public static final String settingLastEditorMode = "logicsugar.lastEditorMode";
 
     /** The page this mod owns. Kept so its descriptions can be re-flowed whenever the page is
      *  opened: the line breaks depend on the window width, which can change while the game runs. */
@@ -72,6 +74,7 @@ public final class LogicSugarSettings{
         addAutocompletePref(table);
         addTutorialPrefs(table);
         addAutoDataParallelPref(table);
+        addTsEditorPrefs(table);
         if(includeJumpLines){
             logicsugar.assist.JumpLineColor.buildSettings(table);
         }
@@ -380,4 +383,52 @@ public final class LogicSugarSettings{
             table.row();
         }
     }
+    /** Default editor mode preference ("block" | "code" | "remember"), registered in both standalone and Neon modes. */
+    public static String editorDefaultMode(){
+        try{
+            return Core.settings == null ? "block" : Core.settings.getString(settingEditorDefaultMode, "block");
+        }catch(Throwable ignored){
+            return "block";
+        }
+    }
+
+    public static void addTsEditorPrefs(SettingsMenuDialog.SettingsTable table){
+        table.pref(new EditorDefaultModeSetting(settingEditorDefaultMode, "block"));
+    }
+
+    public static class EditorDefaultModeSetting extends SettingsMenuDialog.SettingsTable.Setting{
+        private static final String[] modes = {"block", "code", "remember"};
+        private final String def;
+
+        public EditorDefaultModeSetting(String name, String def){
+            super(name);
+            this.def = def;
+            Core.settings.defaults(name, def);
+        }
+
+        @Override
+        public void add(SettingsMenuDialog.SettingsTable table){
+            addDesc(table.table(box -> {
+                box.left();
+                box.add(title).left().growX().wrap().padRight(8f);
+                arc.scene.ui.TextButton[] btnRef = {null};
+                btnRef[0] = box.button(valueLabel(Core.settings.getString(name, def)), Styles.logict, () -> {
+                    String now = Core.settings.getString(name, def);
+                    int idx = 0;
+                    for(int i = 0; i < modes.length; i++){
+                        if(modes[i].equals(now)){ idx = i; break; }
+                    }
+                    String next = modes[(idx + 1) % modes.length];
+                    Core.settings.put(name, next);
+                    if(btnRef[0] != null) btnRef[0].setText(valueLabel(next));
+                }).minWidth(150f).height(44f).right().get();
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
+            table.row();
+        }
+
+        private String valueLabel(String mode){
+            return Core.bundle.get("logicsugar.ts.setting.mode." + mode, mode);
+        }
+    }
+
 }
