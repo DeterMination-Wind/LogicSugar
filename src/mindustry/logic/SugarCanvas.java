@@ -35,6 +35,9 @@ import mindustry.logic.SugarStatements.IfBeginStatement;
 import mindustry.logic.SugarStatements.SwitchBeginStatement;
 import logicsugar.assist.BoxSelect;
 import logicsugar.assist.JumpLineColor;
+import logicsugar.assist.tutorial.QuickRefDrawer;
+import logicsugar.assist.tutorial.TutorialCatalog;
+import logicsugar.assist.tutorial.TutorialHints;
 import logicsugar.assist.EscapePreview;
 import logicsugar.assist.autocomplete.AutocompleteController;
 import logicsugar.assist.expr.ExprCompiler;
@@ -543,6 +546,23 @@ public class SugarCanvas extends LCanvas{
         }
         structure.refresh();
         notifyMutate();
+        if(!suppressHistory){
+            boolean shownFirstAdd = TutorialHints.onStatementAdded(statement);
+            if(!shownFirstAdd){
+                TutorialHints.showGuardToastIfNeeded(currentStatementList());
+            }
+        }
+    }
+
+    private java.util.List<LStatement> currentStatementList(){
+        java.util.List<LStatement> list = new java.util.ArrayList<>();
+        if(statements == null) return list;
+        for(Element child : statements.getChildren()){
+            if(child instanceof StatementElem elem && elem.st != null){
+                list.add(elem.st);
+            }
+        }
+        return list;
     }
 
     private void notifyMutate(){
@@ -596,7 +616,35 @@ public class SugarCanvas extends LCanvas{
                 getCells().peek().height(0f).minHeight(0f).pad(0f);
                 getChildren().peek().visible = false;
             }
+            installQuickRefButton(statement);
             fixActionIconHitBounds();
+        }
+
+        /** Adds a small '?' button on LogicSugar card headers (placed before action buttons, away from X delete). */
+        private void installQuickRefButton(LStatement statement){
+            if(statement instanceof BlockEndStatement) return;
+            TutorialCatalog.GuideEntry guide = TutorialCatalog.resolve(statement);
+            if(guide == null || getChildren().isEmpty()) return;
+            Element first = getChildren().first();
+            if(!(first instanceof arc.scene.ui.layout.Table header)) return;
+            ImageButton help = new ImageButton(Icon.infoSmall, Styles.logici);
+            help.clicked(() -> QuickRefDrawer.showDialog(guide, null));
+            help.resizeImage(24f);
+            arc.scene.ui.layout.Cell<ImageButton> helpCell = header.add(help).size(24f).padLeft(4f).padRight(6f)
+                .self(c -> logicsugar.assist.SugarTooltip.hint(c, "logicsugar.tutorial.title"));
+            arc.struct.Seq<arc.scene.ui.layout.Cell> cells = header.getCells();
+            int insertIdx = -1;
+            for(int i = 0; i < cells.size - 1; i++){
+                if(cells.get(i).get() instanceof ImageButton btn && isActionButton(btn)){
+                    insertIdx = i;
+                    break;
+                }
+            }
+            if(insertIdx >= 0 && insertIdx < cells.size - 1){
+                cells.remove(cells.size - 1);
+                cells.insert(insertIdx, helpCell);
+                header.invalidate();
+            }
         }
 
         /**

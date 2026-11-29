@@ -70,6 +70,7 @@ public final class LogicSugarSettings{
         addBoxSelectPrefs(table);
         addCompactCardsPref(table);
         addAutocompletePref(table);
+        addTutorialPrefs(table);
         addAutoDataParallelPref(table);
         if(includeJumpLines){
             logicsugar.assist.JumpLineColor.buildSettings(table);
@@ -127,6 +128,12 @@ public final class LogicSugarSettings{
     /** Checkbox for VSCode-style Expr member & variable autocomplete popup. */
     static void addAutocompletePref(SettingsMenuDialog.SettingsTable table){
         table.checkPref(logicsugar.assist.autocomplete.AutocompleteController.settingEnabled, true);
+    }
+
+    /** Tutorial hints toggle, quick-reference manual entry, and reset-seen-hints button. */
+    static void addTutorialPrefs(SettingsMenuDialog.SettingsTable table){
+        table.checkPref(logicsugar.assist.tutorial.TutorialHints.settingEnabled, true);
+        table.pref(new TutorialActionsSetting());
     }
 
     /** Checkbox for automatic multi-processor acceleration of data-structure bulk operations. */
@@ -333,6 +340,27 @@ public final class LogicSugarSettings{
                 box.add(title).padRight(12f).padLeft(4f);
                 box.button("@logicsugar.funclib.open", Icon.book, () -> new FunctionLibraryDialog().show()).size(220f, 46f);
             }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
+            table.row();
+        }
+    }
+
+    /** Quick-reference manual & reset-hints row; shared by standalone and Neon aggregate settings. */
+    public static class TutorialActionsSetting extends SettingsMenuDialog.SettingsTable.Setting{
+        public TutorialActionsSetting(){
+            super(null);
+        }
+
+        @Override
+        public void add(SettingsMenuDialog.SettingsTable table){
+            table.table(box -> {
+                box.left();
+                box.button("@logicsugar.tutorial.openIndex", Icon.book,
+                    logicsugar.assist.tutorial.QuickRefDrawer::showIndexDialog).minWidth(180f).height(46f).padRight(8f);
+                box.button("@logicsugar.tutorial.resetHints", Icon.refresh, () -> {
+                    logicsugar.assist.tutorial.TutorialHints.resetAll();
+                    if(Vars.ui != null) Vars.ui.showInfoFade("@logicsugar.tutorial.resetHints");
+                }).minWidth(160f).height(46f);
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f);
             table.row();
         }
     }

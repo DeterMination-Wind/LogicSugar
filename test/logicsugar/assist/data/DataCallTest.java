@@ -590,18 +590,22 @@ public final class DataCallTest{
                 //   logicsugar.lst.<stem>       —— 调色板按钮本身的悬停描述
                 String hintKey = "logicsugar.hint." + entry.getValue() + ".name";
                 String listKey = "logicsugar.lst." + entry.getValue();
-                for(String textKey : new String[]{hintKey, listKey}){
-                    String text = bundle.getProperty(textKey);
-                    check(text != null, name + " is missing " + textKey);
-                    for(DataModule.PaletteCall call : DataModules.operationGroup(entry.getKey())){
-                        String labelKey = "logicsugar." + DataCallStatement.operationLabelKey(call.name);
-                        String label = bundle.getProperty(labelKey);
-                        check(label != null, name + " is missing the operation label " + labelKey);
-                        check(text.contains(label),
-                            textKey + " must name " + call.name + " the way its card does ('" + label + "'): " + text);
-                        check(!text.contains(call.name),
-                            textKey + " must not enumerate the STL identifier '" + call.name + "': " + text);
-                    }
+                // 声明卡「名字」字段的悬停提示仍枚举全部卡内操作名；调色板按钮描述（logicsugar.lst.*）
+                // 已精简为决策标签（完整操作清单下沉至内置速查抽屉 QuickRefDrawer），只约束不泄露内部标识符且指向正确组卡名。
+                String hintText = bundle.getProperty(hintKey);
+                check(hintText != null, name + " is missing " + hintKey);
+                String listText = bundle.getProperty(listKey);
+                check(listText != null, name + " is missing " + listKey);
+                for(DataModule.PaletteCall call : DataModules.operationGroup(entry.getKey())){
+                    String labelKey = "logicsugar." + DataCallStatement.operationLabelKey(call.name);
+                    String label = bundle.getProperty(labelKey);
+                    check(label != null, name + " is missing the operation label " + labelKey);
+                    check(hintText.contains(label),
+                        hintKey + " must name " + call.name + " the way its card does ('" + label + "'): " + hintText);
+                    check(!hintText.contains(call.name),
+                        hintKey + " must not enumerate the STL identifier '" + call.name + "': " + hintText);
+                    check(!listText.contains(call.name),
+                        listKey + " must not enumerate the STL identifier '" + call.name + "': " + listText);
                 }
 
                 // 按钮描述还要把用户指到真正放着这些运算的那张卡上。卡上的组名就是
