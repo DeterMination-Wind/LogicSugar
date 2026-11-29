@@ -24,11 +24,18 @@ import mindustry.logic.SugarStatements.UnitForBeginStatement;
 import mindustry.logic.SugarStatements.WhileBeginStatement;
 import logicsugar.assist.data.DataModules;
 import logicsugar.assist.expr.ArrayRegistry;
+import logicsugar.assist.expr.ConstRegistry;
+import logicsugar.assist.expr.ContainerIntrinsics;
 import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.SpanAccess;
 import logicsugar.assist.expr.SugarConstants;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.zip.DataFormatException;
+import java.util.zip.Deflater;
+import java.util.zip.Inflater;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
@@ -61,6 +68,17 @@ public final class SugarCompiler{
     }
 
     private static Api api = Api.v2;
+    private static Map<String, String> builtinOverrides = Collections.emptyMap();
+
+    private static Map<String, String> enterBuiltinOverrides(Map<String, String> overrides){
+        Map<String, String> previous = builtinOverrides;
+        builtinOverrides = overrides == null ? Collections.emptyMap() : overrides;
+        return previous;
+    }
+
+    private static void leaveBuiltinOverrides(Map<String, String> previous){
+        builtinOverrides = previous == null ? Collections.emptyMap() : previous;
+    }
 
     /** True while re-lowering a pre-v5 save to reproduce its stored instruction stream. */
     public static boolean legacyApi(){
@@ -230,6 +248,10 @@ public final class SugarCompiler{
      *  An encoded payload larger than this is split into shards of at most this many chars
      *  instead of being dropped, which keeps every shard line under the LParser cap too. */
     private static final int carrierMaxChars = 60000;
+    /** Prefix for raw-Deflate-compressed Base64 carrier payloads. */
+    private static final String COMPRESSED_CARRIER_PREFIX = "z:";
+    /** Zip-bomb guard: maximum inflated UTF-8 byte length accepted by {@link #decode}. */
+    private static final int MAX_INFLATED_CARRIER_BYTES = 2 * 1024 * 1024;
 
     /** Function expansion mode. normal = shared @counter subroutine; inline = per-call copy. */
     public enum FuncMode{
@@ -437,6 +459,60 @@ public final class SugarCompiler{
                 leaveApi(previous);
             }
         }
+        // Fallback 1: toggle v160 explicit-NaN container sentinel mode so schematics saved under
+        // either the legacy read -1 lowering or the v160 __ls_builtin_ctread lowering still verify.
+        boolean previousSentinel = ContainerIntrinsics.enterExplicitNaNSentinel(!ContainerIntrinsics.explicitNaNSentinel());
+        try{
+            for(Api attempt : Api.values()){
+                Api previous = enterApi(attempt);
+                try{
+                    if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                }finally{
+                    leaveApi(previous);
+                }
+            }
+        }finally{
+            ContainerIntrinsics.leaveExplicitNaNSentinel(previousSentinel);
+        }
+        // Fallback 2: retry with retired builtin bodies from SugarFunctions.legacyBuiltinSugarVariants()
+        // when the stored stream or restored source references a versioned builtin.
+        Map<String, java.util.List<String>> legacyVariants = SugarFunctions.legacyBuiltinSugarVariants();
+        if(!legacyVariants.isEmpty()){
+            for(Map.Entry<String, java.util.List<String>> entry : legacyVariants.entrySet()){
+                String builtinName = entry.getKey();
+                if(!mentionsBuiltin(code, restored, builtinName)) continue;
+                for(String legacyBody : entry.getValue()){
+                    Map<String, String> prevOverrides = enterBuiltinOverrides(Collections.singletonMap(builtinName, legacyBody));
+                    try{
+                        for(boolean sentinel : new boolean[]{ContainerIntrinsics.explicitNaNSentinel(), !ContainerIntrinsics.explicitNaNSentinel()}){
+                            boolean prevS = ContainerIntrinsics.enterExplicitNaNSentinel(sentinel);
+                            try{
+                                for(Api attempt : Api.values()){
+                                    Api previous = enterApi(attempt);
+                                    try{
+                                        if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                                    }finally{
+                                        leaveApi(previous);
+                                    }
+                                }
+                            }finally{
+                                ContainerIntrinsics.leaveExplicitNaNSentinel(prevS);
+                            }
+                        }
+                    }finally{
+                        leaveBuiltinOverrides(prevOverrides);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean mentionsBuiltin(String code, String restored, String builtinName){
+        if(code != null && (code.contains("__ls_func_" + builtinName + "_") || code.contains(builtinName))) return true;
+        if(restored != null && restored.contains(builtinName)) return true;
+        if("__ls_builtin_arrsort".equals(builtinName) && restored != null
+            && (restored.contains("sortasc") || restored.contains("sortdesc") || restored.contains("array_sort"))) return true;
         return false;
     }
 
@@ -632,7 +708,8 @@ public final class SugarCompiler{
         java.util.List<String> builtinSugar = new java.util.ArrayList<>(DataModules.builtinSugar());
         builtinSugar.add(logicsugar.assist.expr.SpanAccess.readBuiltin());
         builtinSugar.add(logicsugar.assist.expr.SpanAccess.writeBuiltin());
-        SugarFunctions.LibraryIndex compileLibrary = SugarFunctions.withBuiltins(library, builtinSugar);
+        builtinSugar.add(ContainerIntrinsics.safeReadBuiltinSugar());
+        SugarFunctions.LibraryIndex compileLibrary = SugarFunctions.withBuiltins(library, builtinSugar, builtinOverrides);
         // analyze 之前安装轻量声明表：collectCalls 需要按声明类型把方法/下标糖解析成 intrinsic
         //（包含注入函数可达性登记），而 DataModules.collectAll 要等 analyze 之后才执行。
         java.util.List<LStatement> statementList = new java.util.ArrayList<>(statements.size);
@@ -640,6 +717,8 @@ public final class SugarCompiler{
         Map<String, String> previousDeclaredKinds = ExprIntrinsics.enterDeclaredKinds(DataModules.declaredKinds(statementList));
         ArrayRegistry previousArrays = null;
         boolean arraysEntered = false;
+        ConstRegistry previousConsts = null;
+        boolean constsEntered = false;
         boolean modulesCollected = false;
         try{
             SugarFunctions.FunctionSet functions = SugarFunctions.analyze(statements, compileLibrary);
@@ -657,6 +736,9 @@ public final class SugarCompiler{
             ArrayRegistry arrays = ArrayRegistry.compileRegistry(statements, functionNames);
             previousArrays = ArrayRegistry.enter(arrays);
             arraysEntered = true;
+            ConstRegistry consts = ConstRegistry.compileRegistry(statements, functionNames);
+            previousConsts = ConstRegistry.enter(consts);
+            constsEntered = true;
 
             // F2: 数据模块编译期上下文（analyze 之后、lower 之前）；restore() 在 finally 统一清理。
             // 标记在 collectAll 之前置位：collectAll 会先安装上下文再逐模块 collect，任一模块
@@ -766,6 +848,7 @@ public final class SugarCompiler{
             return result.toString();
         }finally{
             if(modulesCollected) DataModules.restore();
+            if(constsEntered) ConstRegistry.restore(previousConsts);
             if(arraysEntered) ArrayRegistry.restore(previousArrays);
             ExprCompiler.restorePrivilegedSensors(previousPrivilegedSensors);
             ExprIntrinsics.restoreUserFunctions(previousUserFunctions);
@@ -972,13 +1055,80 @@ public final class SugarCompiler{
         return code != null && hasSugarCarrier(code);
     }
 
-    /** UTF-8 base64 via arc's coder (minSdk 21 forbids java.util.Base64). */
-    private static String encode(String text){
-        return new String(Base64Coder.encode(text.getBytes(StandardCharsets.UTF_8)));
+    /**
+     * Encodes carrier text as UTF-8 Base64 via arc's coder (minSdk 21 forbids java.util.Base64),
+     * optionally using raw Deflate with a {@code "z:"} prefix when compression shrinks the payload
+     * substantially (avoiding sharding on large programs while keeping tiny or incompressible
+     * payloads byte-for-byte in legacy raw Base64).
+     */
+    public static String encode(String text){
+        byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+        String rawEncoded = new String(Base64Coder.encode(utf8));
+        byte[] compressed = deflateRaw(utf8);
+        if(compressed != null){
+            String compressedEncoded = COMPRESSED_CARRIER_PREFIX + new String(Base64Coder.encode(compressed));
+            if(compressedEncoded.length() < rawEncoded.length()
+                && (long)compressedEncoded.length() * 100L < (long)rawEncoded.length() * 72L){
+                return compressedEncoded;
+            }
+        }
+        return rawEncoded;
     }
 
-    private static String decode(String text){
+    /** Decodes either a raw-Deflate {@code "z:"}-prefixed carrier or a legacy raw UTF-8 Base64 carrier. */
+    public static String decode(String text){
+        if(text != null && text.startsWith(COMPRESSED_CARRIER_PREFIX)){
+            byte[] compressed = Base64Coder.decode(text.substring(COMPRESSED_CARRIER_PREFIX.length()));
+            return new String(inflateRaw(compressed, MAX_INFLATED_CARRIER_BYTES), StandardCharsets.UTF_8);
+        }
         return new String(Base64Coder.decode(text), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] deflateRaw(byte[] input){
+        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
+        try{
+            deflater.setInput(input);
+            deflater.finish();
+            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, input.length / 2));
+            byte[] buf = new byte[4096];
+            while(!deflater.finished()){
+                int n = deflater.deflate(buf);
+                if(n > 0) out.write(buf, 0, n);
+                else if(deflater.needsInput()) break;
+            }
+            return out.toByteArray();
+        }finally{
+            deflater.end();
+        }
+    }
+
+    private static byte[] inflateRaw(byte[] input, int maxBytes){
+        Inflater inflater = new Inflater(true);
+        try{
+            inflater.setInput(input);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, Math.max(64, input.length * 2)));
+            byte[] buf = new byte[4096];
+            int total = 0;
+            while(!inflater.finished()){
+                int n = inflater.inflate(buf);
+                if(n == 0){
+                    if(inflater.needsInput() || inflater.needsDictionary()){
+                        throw new IllegalArgumentException("Truncated or invalid compressed carrier payload");
+                    }
+                    break;
+                }
+                total += n;
+                if(total > maxBytes){
+                    throw new IllegalArgumentException("Compressed carrier exceeds maximum inflated size (" + maxBytes + " bytes)");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }catch(DataFormatException e){
+            throw new IllegalArgumentException("Invalid compressed carrier payload: " + e.getMessage(), e);
+        }finally{
+            inflater.end();
+        }
     }
 
     public static boolean[] invalidStatements(Seq<LStatement> statements){
@@ -1087,6 +1237,7 @@ public final class SugarCompiler{
         // span 的两个函数不参与发射，但会并进本次编译的函数库，编辑器判“未定义”必须同口径。
         Set<String> builtinNames = new HashSet<>(DataModules.builtinFunctionNames());
         builtinNames.addAll(SpanAccess.builtinFunctionNames());
+        builtinNames.add(ContainerIntrinsics.BUILTIN_SAFE_READ);
         for(int i = 0; i < statements.size; i++){
             if(statements.get(i) instanceof FuncCallStatement call){
                 if(!local.contains(call.name)
@@ -1112,6 +1263,24 @@ public final class SugarCompiler{
         Set<String> arrayReservedNames = new HashSet<>(local);
         if(library != null) arrayReservedNames.addAll(library.functions.keySet());
         ArrayRegistry.markInvalidStatements(statements, invalid, arrayReservedNames);
+        ConstRegistry.markInvalidStatements(statements, invalid, arrayReservedNames);
+        ConstRegistry prevInvalidConsts = ConstRegistry.enter(ConstRegistry.lenientRegistry(statements));
+        try{
+            for(int i = 0; i < statements.size; i++){
+                if(statements.get(i) instanceof SugarStatements.PrintFmtStatement fmt){
+                    try{
+                        for(String[] part : SugarStatements.PrintFmtStatement.parseTemplateParts(fmt.template)){
+                            if("expr".equals(part[0]) && !validConditionExpression(part[1], statements)){
+                                invalid[i] = true;
+                                break;
+                            }
+                        }
+                    }catch(Exception ignored){ invalid[i] = true; }
+                }
+            }
+        }finally{
+            ConstRegistry.restore(prevInvalidConsts);
+        }
         // F2: 数据模块自有声明卡的字段级标红（record/stack/... 的注册表校验）
         java.util.List<LStatement> statementList = new java.util.ArrayList<>(statements.size);
         for(LStatement statement : statements) statementList.add(statement);

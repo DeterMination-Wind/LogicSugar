@@ -18,6 +18,7 @@ import mindustry.logic.LExecutor.NoopI;
 import mindustry.logic.LStatements.JumpStatement;
 import mindustry.ui.Styles;
 import logicsugar.assist.SugarTooltip;
+import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExpressionEditor;
 
 import java.util.ArrayList;
@@ -81,6 +82,8 @@ public final class SugarStatements{
         LAssembler.customParsers.put("matrix", SugarStatements::parseMatrix);
         LAssembler.customParsers.put("arrayinit", SugarStatements::parseArrayInit);
         LAssembler.customParsers.put("span", SugarStatements::parseSpan);
+        LAssembler.customParsers.put("const", SugarStatements::parseConst);
+        LAssembler.customParsers.put("printfmt", SugarStatements::parsePrintFmt);
 
         // Read-only compatibility for markers produced by the first development version.
         LAssembler.customParsers.put("forend", tokens -> new SugarStatements.BlockEndStatement());
@@ -998,6 +1001,198 @@ public final class SugarStatements{
         }
     }
 
+    /** Compile-time constant declaration card: {@code const <name> <value>}.
+     *  Pure metadata (stripped during lowering); referenced identifiers in expressions
+     *  are substituted directly via {@link logicsugar.assist.expr.ConstRegistry}. */
+    public static class ConstStatement extends SugarStatement{
+        public String name = "MAX";
+        public String value = "100";
+
+        @Override
+        public void build(Table table){
+            table.add(text("const.card", "Const")).self(c -> hint(c, "const.name"));
+            field(table, name, v -> name = v).width(90f);
+            table.add(" = ");
+            field(table, value, v -> value = v).width(100f);
+        }
+
+        @Override public String name(){ return cardText("const.card", "Const"); }
+        @Override public String typeName(){ return "Const"; }
+        @Override public String searchTerms(){ return "const constant define macro"; }
+        @Override public LCategory category(){ return LCategory.operation; }
+
+        @Override
+        public void write(StringBuilder out){
+            String n = name == null ? "" : name.trim();
+            String v = value == null ? "" : value.trim();
+            out.append("const ").append(optional(n)).append(' ').append(optional(v));
+        }
+    }
+
+    /** Formatted print card: {@code printfmt "<template>"} with {@code {expr}} interpolations.
+     *  Expands into vanilla {@code print} and expression instructions via {@link #expandToMlog(String)}. */
+    public static class PrintFmtStatement extends SugarStatement{
+        public String template = "value = {x}";
+
+        @Override
+        public void build(Table table){
+            table.add(text("printfmt.card", "PrintFmt")).self(c -> hint(c, "printfmt.template"));
+            TextField input = field(table, template, v -> template = v).growX().minWidth(160f).get();
+            input.setFilter((f, c) -> c != '\n' && c != '\r');
+            input.setMaxLength(0);
+        }
+
+        @Override public String name(){ return cardText("printfmt.card", "PrintFmt"); }
+        @Override public String typeName(){ return "PrintFmt"; }
+        @Override public String searchTerms(){ return "printfmt format print interpolate string"; }
+        @Override public LCategory category(){ return LCategory.io; }
+
+        @Override
+        public void write(StringBuilder out){
+            String raw = template == null ? "" : template;
+            out.append("printfmt \"").append(escapeQuoted(raw)).append('"');
+        }
+
+        /**
+         * Expands a {@code printfmt} template into vanilla mlog lines ({@code print "..."},
+         * compiled expression instructions, and {@code print <val>}).
+         * {@code {{} and {@code }}} escape literal {@code {} and {@code }} characters.
+         */
+        /** Splits a printfmt template into ordered (kind, text) parts where kind is "lit" or "expr". */
+        public static List<String[]> parseTemplateParts(String template){
+            List<String[]> parts = new ArrayList<>();
+            if(template == null || template.isEmpty()) return parts;
+            StringBuilder literal = new StringBuilder();
+            int i = 0, len = template.length();
+            while(i < len){
+                char c = template.charAt(i);
+                if(c == '{'){
+                    if(i + 1 < len && template.charAt(i + 1) == '{'){ literal.append('{'); i += 2; continue; }
+                    if(literal.length() > 0){ parts.add(new String[]{"lit", literal.toString()}); literal.setLength(0); }
+                    int end = findClosingBrace(template, i + 1);
+                    if(end < 0) throw new IllegalArgumentException("Unclosed '{' in printfmt template: " + template);
+                    String exprText = template.substring(i + 1, end).trim();
+                    if(exprText.isEmpty()) throw new IllegalArgumentException("Empty '{}' interpolation in printfmt template: " + template);
+                    parts.add(new String[]{"expr", exprText});
+                    i = end + 1;
+                }else if(c == '}'){
+                    if(i + 1 < len && template.charAt(i + 1) == '}'){ literal.append('}'); i += 2; continue; }
+                    throw new IllegalArgumentException("Unmatched '}' in printfmt template: " + template);
+                }else{
+                    literal.append(c); i++;
+                }
+            }
+            if(literal.length() > 0) parts.add(new String[]{"lit", literal.toString()});
+            return parts;
+        }
+
+        /** Extracts all {expr} interpolation strings from a printfmt template (empty on syntax error). */
+        public static List<String> extractInterpolations(String template){
+            List<String> out = new ArrayList<>();
+            try{
+                for(String[] part : parseTemplateParts(template)){
+                    if("expr".equals(part[0])) out.add(part[1]);
+                }
+            }catch(Exception ignored){}
+            return out;
+        }
+
+        public static List<String> expandToMlog(String template){
+            List<String> out = new ArrayList<>();
+            if(template == null || template.isEmpty()) return out;
+
+            StringBuilder literal = new StringBuilder();
+            int i = 0;
+            int len = template.length();
+            while(i < len){
+                char c = template.charAt(i);
+                if(c == '{'){
+                    if(i + 1 < len && template.charAt(i + 1) == '{'){
+                        literal.append('{');
+                        i += 2;
+                        continue;
+                    }
+                    flushPrintLiteral(out, literal);
+                    int end = findClosingBrace(template, i + 1);
+                    if(end < 0){
+                        throw new IllegalArgumentException("Unclosed '{' in printfmt template: " + template);
+                    }
+                    String exprText = template.substring(i + 1, end).trim();
+                    if(exprText.isEmpty()){
+                        throw new IllegalArgumentException("Empty '{}' interpolation in printfmt template: " + template);
+                    }
+                    emitInterpolatedExpr(out, exprText);
+                    i = end + 1;
+                }else if(c == '}'){
+                    if(i + 1 < len && template.charAt(i + 1) == '}'){
+                        literal.append('}');
+                        i += 2;
+                        continue;
+                    }
+                    throw new IllegalArgumentException("Unmatched '}' in printfmt template: " + template);
+                }else{
+                    literal.append(c);
+                    i++;
+                }
+            }
+            flushPrintLiteral(out, literal);
+            return out;
+        }
+
+        private static void flushPrintLiteral(List<String> out, StringBuilder literal){
+            if(literal.length() == 0) return;
+            StringBuilder escaped = new StringBuilder(literal.length() + 4);
+            for(int i = 0; i < literal.length(); i++){
+                char c = literal.charAt(i);
+                if(c == '"'){
+                    escaped.append("\\\"");
+                }else if(c == '\n'){
+                    escaped.append("\\n");
+                }else if(c == '\r'){
+                    // skip CR
+                }else{
+                    escaped.append(c);
+                }
+            }
+            out.add("print \"" + escaped + "\"");
+            literal.setLength(0);
+        }
+
+        private static int findClosingBrace(String s, int from){
+            boolean inString = false;
+            for(int i = from; i < s.length(); i++){
+                char c = s.charAt(i);
+                if(inString){
+                    if(c == '\\'){
+                        i++;
+                    }else if(c == '"'){
+                        inString = false;
+                    }
+                }else if(c == '"'){
+                    inString = true;
+                }else if(c == '}'){
+                    return i;
+                }else if(c == '{'){
+                    throw new IllegalArgumentException("Nested '{' is not allowed inside printfmt interpolation: " + s);
+                }
+            }
+            return -1;
+        }
+
+        private static void emitInterpolatedExpr(List<String> out, String exprText){
+            String dest = "__ls_pfmt_v";
+            List<ExprCompiler.Line> lines = ExprCompiler.compile(dest, exprText);
+            if(lines.size() == 1 && lines.get(0) instanceof ExprCompiler.CopyLine copy){
+                out.add("print " + copy.src);
+                return;
+            }
+            for(ExprCompiler.Line line : lines){
+                out.add(line.toText());
+            }
+            out.add("print " + dest);
+        }
+    }
+
     /**
      * Claims one unit of {@code type} and stores it in {@code variable}.
      * The processor's flag is {@code @thisx * 100000 + @thisy + 1}. A unit already
@@ -1435,6 +1630,19 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
             // 因此正常存档的往返始终精确。
             result.values[i] = 2 + i < tokens.length ? optionalValue(tokens[2 + i]) : "";
         }
+        return result;
+    }
+
+    public static LStatement parseConst(String[] tokens){
+        ConstStatement result = new ConstStatement();
+        result.name = tokens.length > 1 ? optionalValue(tokens[1]) : "";
+        result.value = tokens.length > 2 ? optionalValue(tokens[2]) : "";
+        return result;
+    }
+
+    public static LStatement parsePrintFmt(String[] tokens){
+        PrintFmtStatement result = new PrintFmtStatement();
+        result.template = tokens.length > 1 ? unescapeQuoted(stripQuotes(tokens[1])) : "";
         return result;
     }
 
