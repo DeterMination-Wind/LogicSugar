@@ -51,6 +51,7 @@ import java.util.Map;
 public class SugarLogicDialog extends LogicDialog{
     private static final String compiledCopyName = "logicsugar-copy-compiled";
     private static final String originalViewName = "logicsugar-view-original";
+    private static final String unreadableCopyName = "logicsugar-copy-unreadable";
     private static final Field consumerField = field(LogicDialog.class, "consumer");
     /** LogicDialog.privileged is package-private and lives in the MindustryX mod class loader at
      *  runtime, so it must be read reflectively (cross-loader package access throws
@@ -88,6 +89,8 @@ public class SugarLogicDialog extends LogicDialog{
     private String openedCode = "";
     /** The sugar (or compiled fallback) the canvas was loaded with. */
     private String editable = "";
+    /** True when the processor held unparseable code and the editor fell back to an empty canvas. */
+    private boolean openedUnreadable;
     /** Embedded plus local library snapshot for this editing session. */
     private SugarCompiler.EffectiveLibrary effectiveLibrary = SugarCompiler.effectiveLibrary("", null, "");
     /** Content hash of the library file when the dialog opened; used to refresh the stale
@@ -685,6 +688,15 @@ public class SugarLogicDialog extends LogicDialog{
             installMenuButton(cachedCopyMenu, VarClipboard.copyBufferButtonName, "@logicsugar.copybuffer",
                 Icon.copy, () -> copyInspection(VarClipboard::bufferToText));
         }
+        if(openedUnreadable && openedCode != null && !openedCode.isEmpty()
+            && cachedCopyMenu.find(unreadableCopyName) == null){
+            installMenuButton(cachedCopyMenu, unreadableCopyName, "@logicsugar.copy.unreadable",
+                Icon.copy, () -> {
+                    Core.app.setClipboardText(openedCode);
+                    if(cachedCopyDialog != null) cachedCopyDialog.hide();
+                    Vars.ui.showInfoFade("@logicsugar.copied");
+                });
+        }
     }
 
     /** Reads the live processor at click time (the session may have been re-shown in between),
@@ -1012,6 +1024,7 @@ public class SugarLogicDialog extends LogicDialog{
         this.editingPrivileged = privileged;
         discardButton.visible = executor == null;
         this.openedCode = code;
+        this.openedUnreadable = false;
         this.originalCode = null;
         this.recoveredSugar = null;
         this.showingOriginal = false;
@@ -1059,7 +1072,19 @@ public class SugarLogicDialog extends LogicDialog{
             showCompileError(new IllegalArgumentException("Cannot open the logic editor: " + decision.failure), false);
             return;
         }
-        if(decision.fallback){
+        if(decision.unreadable){
+            final String reason = decision.failure;
+            if(fromDraft) drafts.remove(key);
+            editable = decision.source;
+            openedUnreadable = true;
+            originalCode = null;
+            recoveredSugar = null;
+            showingOriginal = false;
+            clearOriginalViewCache();
+            announceMode = null;
+            Log.warn("[LogicSugar] processor code could not be parsed, opening an empty editor: @", reason);
+            Core.app.post(() -> Vars.ui.showInfoFade(Core.bundle.format("logicsugar.open.unreadable", reason)));
+        }else if(decision.fallback){
             final String reason = decision.failure;
             if(fromDraft) drafts.remove(key);
             editable = decision.source;
@@ -1096,7 +1121,7 @@ public class SugarLogicDialog extends LogicDialog{
         }
         // Stale-close protection: an untouched canvas must not clobber a save that happened
         // while the dialog was open; an edited canvas always submits (last writer wins).
-        if(executor != null && !SugarCompiler.shouldSubmit(sugar, editable, openedCode, currentCode(executor))){
+        if(executor != null && !SugarCompiler.shouldSubmit(sugar, editable, openedCode, currentCode(executor), openedUnreadable)){
             return;
         }
         if(executor != null){
