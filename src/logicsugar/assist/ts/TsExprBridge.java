@@ -1,0 +1,252 @@
+package logicsugar.assist.ts;
+
+import java.util.List;
+
+/**
+ * Bidirectional expression bridge between TypeScript AST expressions and LogicSugar
+ * {@code ExprCompiler} syntax (e.g. {@code ** <-> ^}, {@code ^ <-> xor}, {@code Math.sin <-> sin}).
+ */
+public final class TsExprBridge{
+    private TsExprBridge(){}
+
+    /** Formats a TS AST expression into LogicSugar ExprCompiler expression syntax. */
+    public static String toSugarExpr(TsAst.Expr expr){
+        if(expr == null || expr instanceof TsAst.MissingExpr) return "0";
+        if(expr instanceof TsAst.NumberLit n) return n.raw.replace("_", "");
+        if(expr instanceof TsAst.BoolLit b) return b.value ? "true" : "false";
+        if(expr instanceof TsAst.NullLit) return "null";
+        if(expr instanceof TsAst.ColorLit c) return c.raw;
+        if(expr instanceof TsAst.StringLit s) return quoteMlog(s.value);
+        if(expr instanceof TsAst.IdentExpr id) return id.name;
+        if(expr instanceof TsAst.AtIdentExpr at) return normalizeAt(at.name);
+        if(expr instanceof TsAst.TypeCastExpr cast) return toSugarExpr(cast.expr);
+
+        if(expr instanceof TsAst.UnaryExpr u){
+            String inner = toSugarExpr(u.operand);
+            if(u.opKind == TsTokenBuffer.BANG) return "!(" + inner + ")";
+            if(u.opKind == TsTokenBuffer.TILDE) return "~(" + inner + ")";
+            if(u.opKind == TsTokenBuffer.MINUS) return "-(" + inner + ")";
+            if(u.opKind == TsTokenBuffer.PLUS) return inner;
+            return inner;
+        }
+
+        if(expr instanceof TsAst.BinaryExpr b){
+            String l = wrapIfNeeded(b.left);
+            String r = wrapIfNeeded(b.right);
+            if(b.opKind == TsTokenBuffer.STRICT_NEQ){
+                return "!(" + l + " === " + r + ")";
+            }
+            String op = mapBinaryOpToSugar(b.opKind, b.opText);
+            return l + " " + op + " " + r;
+        }
+
+        if(expr instanceof TsAst.TernaryExpr t){
+            return "(" + toSugarExpr(t.condition) + " ? " + toSugarExpr(t.thenExpr) + " : " + toSugarExpr(t.elseExpr) + ")";
+        }
+
+        if(expr instanceof TsAst.IndexExpr idx){
+            return toSugarExpr(idx.object) + "[" + toSugarExpr(idx.index) + "]";
+        }
+
+        if(expr instanceof TsAst.MemberExpr mem){
+            String obj = toSugarExpr(mem.object);
+            if(mem.member == null || mem.member.isEmpty()) return obj;
+            // Sensor shorthand: building.health or building.@health -> sensor(building, @health)
+            if(mem.hasAt || TsCatalog.isSensorProperty(mem.member)){
+                return obj + ".@" + mem.member;
+            }
+            return obj + "." + mem.member;
+        }
+
+        if(expr instanceof TsAst.CallExpr call){
+            // Math.fn(a, b) -> fn(a, b) for ExprCompiler intrinsics
+            if(call.callee instanceof TsAst.MemberExpr m
+                && m.object instanceof TsAst.IdentExpr id
+                && "Math".equals(id.name)){
+                String fn = mapMathFuncToSugar(m.member);
+                if("pow".equals(fn) && call.args.size() == 2){
+                    return "(" + toSugarExpr(call.args.get(0)) + " ^ " + toSugarExpr(call.args.get(1)) + ")";
+                }
+                return fn + "(" + joinArgs(call.args) + ")";
+            }
+            // sensor(target, @prop) -> target.@prop inside Expr only when prop is a known LAccess property
+            if(call.callee instanceof TsAst.IdentExpr id && "sensor".equals(id.name) && call.args.size() == 2){
+                String target = toSugarExpr(call.args.get(0));
+                String prop = toSugarExpr(call.args.get(1));
+                if(TsCatalog.isSensorProperty(prop)){
+                    if(!prop.startsWith("@")) prop = "@" + prop;
+                    return target + "." + prop;
+                }
+            }
+            return toSugarExpr(call.callee) + "(" + joinArgs(call.args) + ")";
+        }
+
+        return "0";
+    }
+
+    /** Formats a TS AST expression as a single mlog operand token (literal, @var, or ident). */
+    public static String toMlogOperand(TsAst.Expr expr){
+        if(expr == null || expr instanceof TsAst.MissingExpr) return "0";
+        if(expr instanceof TsAst.NumberLit n) return n.raw.replace("_", "");
+        if(expr instanceof TsAst.BoolLit b) return b.value ? "true" : "false";
+        if(expr instanceof TsAst.NullLit) return "null";
+        if(expr instanceof TsAst.ColorLit c) return c.raw;
+        if(expr instanceof TsAst.StringLit s) return quoteMlog(s.value);
+        if(expr instanceof TsAst.IdentExpr id) return id.name;
+        if(expr instanceof TsAst.AtIdentExpr at) return normalizeAt(at.name);
+        if(expr instanceof TsAst.TypeCastExpr cast) return toMlogOperand(cast.expr);
+        if(expr instanceof TsAst.UnaryExpr u && u.opKind == TsTokenBuffer.MINUS && u.operand instanceof TsAst.NumberLit n){
+            return "-" + n.raw.replace("_", "");
+        }
+        return null; // Complex expression: caller should hoist into a temporary variable or Expr card
+    }
+
+    public static boolean isSimpleOperand(TsAst.Expr expr){
+        return toMlogOperand(expr) != null;
+    }
+
+    /** Converts a LogicSugar Expr expression string into clean TypeScript expression text. */
+    public static String fromSugarExpr(String sugarExpr){
+        if(sugarExpr == null) return "0";
+        String s = sugarExpr.trim();
+        if(s.isEmpty()) return "0";
+        // Convert LogicSugar '//' (integer division) -> Math.floor(a / b) or leave readable,
+        // '^' (power in ExprCompiler) -> '**', 'xor' -> '^', '.@prop' -> '.prop'
+        StringBuilder out = new StringBuilder(s.length() + 8);
+        int i = 0;
+        int len = s.length();
+        while(i < len){
+            char c = s.charAt(i);
+            if(c == '"'){
+                out.append(c);
+                i++;
+                while(i < len){
+                    char ch = s.charAt(i);
+                    out.append(ch);
+                    if(ch == '\\' && i + 1 < len){
+                        out.append(s.charAt(++i));
+                    }else if(ch == '"'){
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+            if(c == '^'){
+                out.append("**");
+                i++;
+                continue;
+            }
+            if(c == '.' && i + 1 < len && s.charAt(i + 1) == '@'){
+                out.append('.');
+                i += 2;
+                continue;
+            }
+            if(c == 'x' && i + 3 <= len && s.startsWith("xor", i)
+                && (i == 0 || !isWordChar(s.charAt(i - 1)))
+                && (i + 3 == len || !isWordChar(s.charAt(i + 3)))){
+                out.append('^');
+                i += 3;
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    /** Escapes a string literal for mlog / Sugar double-quoted strings. */
+    public static String quoteMlog(String value){
+        if(value == null) return "\"\"";
+        StringBuilder sb = new StringBuilder(value.length() + 2);
+        sb.append('"');
+        for(int i = 0; i < value.length(); i++){
+            char c = value.charAt(i);
+            switch(c){
+                case '\\': sb.append("\\\\"); break;
+                case '"': sb.append("\\\""); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': break;
+                case '\t': sb.append("\\t"); break;
+                default: sb.append(c); break;
+            }
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    /** Normalizes @"custom-name" -> @custom-name for mlog. */
+    public static String normalizeAt(String atToken){
+        if(atToken == null) return "@null";
+        if(atToken.startsWith("@\"") && atToken.endsWith("\"") && atToken.length() >= 3){
+            return "@" + atToken.substring(2, atToken.length() - 1);
+        }
+        return atToken;
+    }
+
+    private static String wrapIfNeeded(TsAst.Expr expr){
+        if(expr instanceof TsAst.BinaryExpr || expr instanceof TsAst.TernaryExpr){
+            return "(" + toSugarExpr(expr) + ")";
+        }
+        return toSugarExpr(expr);
+    }
+
+    private static String joinArgs(List<TsAst.Expr> args){
+        StringBuilder sb = new StringBuilder();
+        for(int i = 0; i < args.size(); i++){
+            if(i > 0) sb.append(", ");
+            sb.append(toSugarExpr(args.get(i)));
+        }
+        return sb.toString();
+    }
+
+    private static String mapBinaryOpToSugar(int opKind, String opText){
+        switch(opKind){
+            case TsTokenBuffer.POW: return "^";
+            case TsTokenBuffer.CARET: return "xor";
+            case TsTokenBuffer.STRICT_EQ: return "===";
+            case TsTokenBuffer.STRICT_NEQ: return "!==";
+            default: return opText;
+        }
+    }
+
+    private static String mapMathFuncToSugar(String name){
+        if("random".equals(name)) return "rand";
+        return name;
+    }
+
+    /** Maps a TS comparison operator token to Mindustry ConditionOp name (or null). */
+    public static String toConditionOp(int opKind){
+        switch(opKind){
+            case TsTokenBuffer.EQ: return "equal";
+            case TsTokenBuffer.NEQ: return "notEqual";
+            case TsTokenBuffer.LT: return "lessThan";
+            case TsTokenBuffer.LTE: return "lessThanEq";
+            case TsTokenBuffer.GT: return "greaterThan";
+            case TsTokenBuffer.GTE: return "greaterThanEq";
+            case TsTokenBuffer.STRICT_EQ: return "strictEqual";
+            default: return null;
+        }
+    }
+
+    /** Maps a Mindustry ConditionOp name to a TS comparison operator string. */
+    public static String fromConditionOp(String condOp){
+        if(condOp == null) return "==";
+        switch(condOp){
+            case "equal": return "==";
+            case "notEqual": return "!=";
+            case "lessThan": return "<";
+            case "lessThanEq": return "<=";
+            case "greaterThan": return ">";
+            case "greaterThanEq": return ">=";
+            case "strictEqual": return "===";
+            case "always": return "==";
+            default: return "==";
+        }
+    }
+    private static boolean isWordChar(char c){
+        return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '@';
+    }
+
+}
