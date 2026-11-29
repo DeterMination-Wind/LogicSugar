@@ -1929,6 +1929,21 @@ public final class SugarFunctions{
                 // 不产出任何 mlog 行，注册表元数据由 DataModules.collectAll 在 lower 前建立
             }else if(statement instanceof SugarStatements.SpanStatement){
                 // span 声明卡同样不产指令。读写在下面的 read/write 分支和表达式发射点展开。
+            }else if(statement instanceof SugarStatements.WorkersStatement
+                || statement instanceof SugarStatements.SharedStatement){
+                // 多处理器声明卡：纯编译期元数据，不产指令。
+            }else if(statement instanceof SugarStatements.ParallelForBeginStatement pfor){
+                SugarMultiThread.CompileContext mtCtx = SugarMultiThread.activeContext();
+                if(mtCtx == null) throw error("pforbegin", i, "requires an active multi-thread compile context");
+                i = SugarMultiThread.emitParallelFor(pfor, i, prefix, mtCtx, functions, mode, out, ids, strategy, assertEmit);
+            }else if(statement instanceof SugarStatements.AsyncCallStatement ac){
+                SugarMultiThread.CompileContext mtCtx = SugarMultiThread.activeContext();
+                if(mtCtx == null) throw error("asynccall", i, "requires an active multi-thread compile context");
+                SugarMultiThread.emitAsyncCall(ac, i, mtCtx, out);
+            }else if(statement instanceof SugarStatements.AwaitStatement aw){
+                SugarMultiThread.CompileContext mtCtx = SugarMultiThread.activeContext();
+                if(mtCtx == null) throw error("await", i, "requires an active multi-thread compile context");
+                SugarMultiThread.emitAwait(aw, i, prefix, mtCtx, out);
             }else if(statement instanceof ReadStatement read && SpanAccess.isSpan(read.target)){
                 SpanAccess.appendRead(out, read.output, read.target, read.address);
             }else if(statement instanceof WriteStatement write && SpanAccess.isSpan(write.target)){
