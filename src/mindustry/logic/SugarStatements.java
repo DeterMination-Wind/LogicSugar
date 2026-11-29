@@ -1144,7 +1144,9 @@ public final class SugarStatements{
             StringBuilder escaped = new StringBuilder(literal.length() + 4);
             for(int i = 0; i < literal.length(); i++){
                 char c = literal.charAt(i);
-                if(c == '"'){
+                if(c == '\\'){
+                    escaped.append("\\\\");
+                }else if(c == '"'){
                     escaped.append("\\\"");
                 }else if(c == '\n'){
                     escaped.append("\\n");
