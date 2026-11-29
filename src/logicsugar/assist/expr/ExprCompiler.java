@@ -2370,7 +2370,7 @@ public class ExprCompiler{
             Index ix = (Index)node;
             String base = nodeToString(ix.base);
             // 下标基底是复合表达式时加括号（当前编译只产 Var 基底，此处兜底）
-            if(ix.base instanceof Binary || ix.base instanceof Unary){
+            if(ix.base instanceof Binary || ix.base instanceof Unary || ix.base instanceof Ternary){
                 base = "(" + base + ")";
             }
             return base + "[" + nodeToString(ix.index) + "]";
@@ -2394,7 +2394,7 @@ public class ExprCompiler{
             Member m = (Member)node;
             String base = nodeToString(m.base);
             // 成员访问优先级高于二元/一元：(-a).Health、(a+b).Health 必须加括号
-            if(m.base instanceof Binary || m.base instanceof Unary){
+            if(m.base instanceof Binary || m.base instanceof Unary || m.base instanceof Ternary){
                 base = "(" + base + ")";
             }
             return base + "." + m.prop;
@@ -2404,14 +2404,14 @@ public class ExprCompiler{
             Unary u = (Unary)node;
             String inner = nodeToString(u.operand);
             if(u.op.equals("neg")){
-                if(u.operand instanceof Binary) return "-(" + inner + ")";
+                if(u.operand instanceof Binary || u.operand instanceof Ternary) return "-(" + inner + ")";
                 if(u.operand instanceof Num) return "-" + inner;
                 if(u.operand instanceof Unary && ((Unary)u.operand).op.equals("neg"))
                     return "-(" + inner + ")";
                 return "-" + inner;
             }
             if(u.op.equals("lnot")){
-                if(u.operand instanceof Binary) return "!(" + inner + ")";
+                if(u.operand instanceof Binary || u.operand instanceof Ternary) return "!(" + inner + ")";
                 return "!" + inner;
             }
             // 函数调用：cos(a), sin(a) 等

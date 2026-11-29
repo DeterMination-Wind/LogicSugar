@@ -1540,6 +1540,34 @@ public final class SugarFunctions{
             collectTempToken(call.arguments, function, map);
         }else if(statement instanceof ReturnStatement ret){
             collectTempToken(ret.expr, function, map);
+        }else if(statement instanceof SugarStatements.PrintFmtStatement fmt){
+            for(String expr : SugarStatements.PrintFmtStatement.extractInterpolations(fmt.template)){
+                collectTempsInExpr(expr, function, map);
+            }
+        }
+    }
+
+    private static void collectTempsInExpr(String expr, Function function, Map<String, String> map){
+        if(expr == null || expr.isEmpty()) return;
+        int i = 0, len = expr.length();
+        while(i < len){
+            char c = expr.charAt(i);
+            if(c == '"'){
+                i++;
+                while(i < len){
+                    char sc = expr.charAt(i++);
+                    if(sc == '\\' && i < len) i++;
+                    else if(sc == '"') break;
+                }
+                continue;
+            }
+            if(c == '_' || Character.isLetter(c)){
+                int start = i++;
+                while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                collectTempToken(expr.substring(start, i), function, map);
+                continue;
+            }
+            i++;
         }
     }
 
@@ -1632,6 +1660,25 @@ public final class SugarFunctions{
             if(statement instanceof ReturnStatement ret){
                 ReturnStatement copy = new ReturnStatement();
                 copy.expr = rewriteExpression(ret.expr, map);
+                rewritten.add(copy);
+                continue;
+            }
+            if(statement instanceof SugarStatements.PrintFmtStatement fmt){
+                SugarStatements.PrintFmtStatement copy = new SugarStatements.PrintFmtStatement();
+                StringBuilder tpl = new StringBuilder(fmt.template.length() + 16);
+                for(String[] part : SugarStatements.PrintFmtStatement.parseTemplateParts(fmt.template)){
+                    if("lit".equals(part[0])){
+                        for(int k = 0; k < part[1].length(); k++){
+                            char ch = part[1].charAt(k);
+                            if(ch == '{') tpl.append("{{");
+                            else if(ch == '}') tpl.append("}}");
+                            else tpl.append(ch);
+                        }
+                    }else{
+                        tpl.append('{').append(rewriteExpression(part[1], map)).append('}');
+                    }
+                }
+                copy.template = tpl.toString();
                 rewritten.add(copy);
                 continue;
             }
@@ -2147,7 +2194,8 @@ public final class SugarFunctions{
                 StringBuilder escaped = new StringBuilder(part[1].length() + 4);
                 for(int k = 0; k < part[1].length(); k++){
                     char ch = part[1].charAt(k);
-                    if(ch == '"') escaped.append("\\\"");
+                    if(ch == '\\') escaped.append("\\\\");
+                    else if(ch == '"') escaped.append("\\\"");
                     else if(ch == '\n') escaped.append("\\n");
                     else if(ch != '\r') escaped.append(ch);
                 }
