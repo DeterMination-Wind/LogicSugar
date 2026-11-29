@@ -30,6 +30,7 @@ public final class IdeAssistSelfTest{
         refactorUpdatesExprCardMarker();
         refactorRejectsInvalidNames();
         refactorPreservesMemberAccess();
+        refactorPreservesVanillaSubOpcodes();
 
         outlineExtractsFuncDataAndSections();
         outlineEmptyProgram();
@@ -253,6 +254,38 @@ public final class IdeAssistSelfTest{
             && "clamp".equals(entries.get(6).label())
             && "(v, lo, hi)".equals(entries.get(6).detail())
             && entries.get(6).statementIndex() == 4, "entry 6: " + entries.get(6));
+    }
+
+
+    private static void refactorPreservesVanillaSubOpcodes(){
+        String src = String.join("\n",
+            "set color 1",
+            "draw color 255 0 0 255 0 0",
+            "set move 2",
+            "ucontrol move move 20 0 0 0",
+            "set item 3",
+            "lookup item out item",
+            "set distance 4",
+            "radar enemy any any distance turret1 1 distance",
+            "select x equal distance 4 1 0"
+        );
+        SymbolRefactor.RenameResult r1 = SymbolRefactor.renameSymbol(src, "color", "tint");
+        check(r1.error() == null && r1.replacements() == 1, "color rename count: " + r1);
+        check(r1.updatedSource().contains("set tint 1"), "color var renamed");
+        check(r1.updatedSource().contains("draw color 255 0 0 255 0 0"), "draw sub-opcode preserved: " + r1.updatedSource());
+
+        SymbolRefactor.RenameResult r2 = SymbolRefactor.renameSymbol(src, "move", "step");
+        check(r2.error() == null && r2.replacements() == 2, "move rename count: " + r2);
+        check(r2.updatedSource().contains("ucontrol move step 20 0 0 0"), "ucontrol sub-opcode preserved: " + r2.updatedSource());
+
+        SymbolRefactor.RenameResult r3 = SymbolRefactor.renameSymbol(src, "item", "idx");
+        check(r3.error() == null && r3.replacements() == 2, "item rename count: " + r3);
+        check(r3.updatedSource().contains("lookup item out idx"), "lookup sub-opcode preserved: " + r3.updatedSource());
+
+        SymbolRefactor.RenameResult r4 = SymbolRefactor.renameSymbol(src, "distance", "dist");
+        check(r4.error() == null && r4.replacements() == 3, "distance rename count: " + r4);
+        check(r4.updatedSource().contains("radar enemy any any distance turret1 1 dist"), "radar sort preserved: " + r4.updatedSource());
+        check(r4.updatedSource().contains("select x equal dist 4 1 0"), "select condition preserved: " + r4.updatedSource());
     }
 
     private static void outlineEmptyProgram(){

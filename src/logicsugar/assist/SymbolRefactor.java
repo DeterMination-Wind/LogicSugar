@@ -35,6 +35,22 @@ public final class SymbolRefactor{
         "expr", "exprc", "exprsc", "exprscc"
     )));
 
+    /** Statements whose token at index 1 is a fixed vanilla/Sugar sub-opcode or enum keyword. */
+    private static final Set<String> SUB_OPCODE_IDX1 = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "op", "draw", "control", "ucontrol", "lookup", "status", "effect", "setrule",
+        "fetch", "getblock", "setblock", "cutscene", "setprop", "makemarker", "setmarker",
+        "playsound", "message", "datacall", "ifbegin", "whilebegin", "elseif"
+    )));
+
+    private static boolean isProtectedKeywordSlot(String kind, int idx, String tok){
+        if(idx == 1 && SUB_OPCODE_IDX1.contains(kind)) return true;
+        if(("jump".equals(kind) || "select".equals(kind)) && idx == 2) return true;
+        if(("radar".equals(kind) || "uradar".equals(kind)) && idx >= 1 && idx <= 4) return true;
+        if("ulocate".equals(kind) && (idx == 1 || idx == 2)) return true;
+        if("forbegin".equals(kind) && CONDITION_OPS.contains(tok)) return true;
+        return false;
+    }
+
     /** Validates whether {@code name} is a safe user-definable symbol name. */
     public static boolean isValidSymbol(String name){
         if(name == null || name.isEmpty()) return false;
@@ -145,11 +161,7 @@ public final class SymbolRefactor{
         }
 
         // Fixed keyword slots that must never be renamed as variables.
-        if("op".equals(kind) && idx == 1) return tok;
-        if("jump".equals(kind) && idx == 2) return tok;
-        if("datacall".equals(kind) && idx == 1) return tok;
-        if(("ifbegin".equals(kind) || "whilebegin".equals(kind) || "elseif".equals(kind)) && idx == 1) return tok;
-        if("forbegin".equals(kind) && CONDITION_OPS.contains(tok)) return tok;
+        if(isProtectedKeywordSlot(kind, idx, tok)) return tok;
 
         if(tok.equals(oldName)){
             count[0]++;

@@ -7,6 +7,8 @@ import mindustry.logic.GlobalVars;
 import mindustry.logic.LAssembler;
 import mindustry.logic.LExecutor;
 import mindustry.logic.LStatement;
+import mindustry.logic.SugarCompiler;
+import mindustry.logic.SugarFunctions;
 import mindustry.logic.SugarStatements;
 import mindustry.logic.SugarStatements.ConstStatement;
 import mindustry.logic.SugarStatements.PrintFmtStatement;
@@ -36,6 +38,7 @@ public class ExprEnhancementSelfTest{
         testConstantFoldingAndSimplification();
         testConstStatementAndRegistry();
         testPrintFmtStatementAndExpansion();
+        testPrintFmtLibraryAndEscaping();
 
         System.out.println("LogicSugar expression enhancement self-test passed.");
     }
@@ -353,6 +356,25 @@ public class ExprEnhancementSelfTest{
                 && expectedDest.equals(card.dest) && expectedExpr.equals(card.expr),
             "compound assignment mismatch for '" + line + "': expected (" + expectedDest + ", " + expectedExpr
                 + "), got (" + (stmts.get(0) instanceof ExprStatement c ? c.dest + ", " + c.expr : stmts.get(0)) + ")");
+    }
+
+
+    private static void testPrintFmtLibraryAndEscaping(){
+        // Library function using printfmt with parameter & local variable must mangle both.
+        String lib = "funcdef logVal \"x\" void 2\nset y 1\nprintfmt \"val={x + y}\"\nblockend\n";
+        SugarFunctions.LibraryIndex libIdx = SugarFunctions.parseLibrary(lib);
+        String caller = "funccall logVal \"41\" ~\n";
+        String compiled = SugarCompiler.compile(caller, SugarCompiler.FuncMode.normal, libIdx, lib);
+        LExecutor exec = runMlog(compiled, 120);
+        check("val=42".equals(exec.textBuffer.toString()),
+            "library printfmt expected 'val=42', got '" + exec.textBuffer + "'\n" + compiled);
+
+        // Backslash immediately before interpolation must be escaped so the closing quote stays intact.
+        String bs = "set dir 7\nprintfmt \"C:\\{dir}\"\n";
+        String compiledBs = SugarCompiler.compile(bs, SugarCompiler.FuncMode.normal);
+        LExecutor execBs = runMlog(compiledBs, 60);
+        check("C:\\7".equals(execBs.textBuffer.toString()),
+            "printfmt backslash expected 'C:\\7', got '" + execBs.textBuffer + "'\n" + compiledBs);
     }
 
     private static LExecutor runMlog(String code, int maxSteps){
