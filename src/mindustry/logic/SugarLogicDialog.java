@@ -51,7 +51,18 @@ import logicsugar.assist.SymbolRefactor;
 import logicsugar.assist.VarClipboard;
 import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprHook;
+import logicsugar.LogicSugarSettings;
+import logicsugar.assist.L10n;
 import logicsugar.assist.expr.ExprStatement;
+import logicsugar.assist.ts.SugarToTs;
+import logicsugar.assist.ts.TsBridge;
+import logicsugar.assist.ts.TsDiagnosticsEngine;
+import logicsugar.assist.ts.ui.TsCodeEditorView;
+import logicsugar.assist.ts.ui.TsMlogPreviewDialog;
+import logicsugar.assist.ts.ui.TsTopBar;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -77,6 +88,29 @@ public class SugarLogicDialog extends LogicDialog{
      *  tracks upstream instead of drifting silently when the game adjusts it. */
     private static final int maxCompressedBytes = compressedLimit();
     private final Map<Object, String> drafts = new IdentityHashMap<>();
+
+    public enum EditorMode{
+        BLOCK,
+        CODE
+    }
+
+    private static final class TsDraft{
+        final String tsCode;
+        final String baseOpenedCode;
+        TsDraft(String tsCode, String baseOpenedCode){
+            this.tsCode = tsCode;
+            this.baseOpenedCode = baseOpenedCode;
+        }
+    }
+
+    private EditorMode editorMode = EditorMode.BLOCK;
+    private final Map<Object, TsDraft> tsDrafts = new IdentityHashMap<>();
+    private TsTopBar tsTopBar;
+    private TsCodeEditorView tsCodeView;
+    /** When closing directly from CODE mode, holds the compiled Sugar source to submit without canvas round-trip. */
+    private static final Object LIBRARY_DRAFT_KEY = new Object();
+    private String pendingCodeSubmitSugar;
+    private boolean codeClosePromptOpen;
     /** Cached copy-button scan results (see {@link #installCompiledCopy}); cleared on hide. */
     private TextButton cachedCopyButton;
     private Table cachedCopyMenu;
@@ -167,7 +201,34 @@ public class SugarLogicDialog extends LogicDialog{
         if(canvas instanceof SugarCanvas sugarCanvas){
             sugarCanvas.afterMutate = this::recordCanvasHistory;
         }
-        add(canvas).grow().name("canvas");
+        tsCodeView = new TsCodeEditorView();
+        tsCodeView.visible = false;
+        tsTopBar = new TsTopBar(new TsTopBar.Callbacks(){
+            @Override public void onSelectBlockMode(){ switchToBlockMode(); }
+            @Override public void onSelectCodeMode(){ switchToCodeMode(); }
+            @Override public void onToggleDiagnostics(){ tsCodeView.toggleDiagnosticsPanel(); }
+            @Override public void onFormatCode(){ tsCodeView.formatCurrentCode(); }
+            @Override public void onPreviewMlog(){ openMlogPreview(); }
+        });
+        tsCodeView.bindContexts(this::buildTsAnalysisContext, this::buildTsCompileContext,
+            new TsCodeEditorView.StatusListener(){
+                @Override
+                public void onStatusUpdated(int count, int limit, boolean over, int errs, int warns){
+                    tsTopBar.updateBudget(count, limit, over);
+                    tsTopBar.updateDiagnostics(errs, warns);
+                }
+                @Override
+                public void onCaretUpdated(int line, int col){
+                    tsTopBar.updateCaret(line, col);
+                }
+                @Override
+                public void onDirtyChanged(boolean dirty){
+                }
+            });
+        canvas.name = "canvas";
+        add(tsTopBar).growX().name("logicsugar-ts-topbar");
+        row();
+        stack(canvas, tsCodeView).grow().name("logicsugar-editor-stack");
         row();
         add(buttons).growX().name("buttons");
         // direct entry to the global function library, next to the other editor actions
@@ -208,18 +269,20 @@ public class SugarLogicDialog extends LogicDialog{
                 installInspectionCopy();
                 installIdeTools();
             }
-            selectionClipboard.tick(canvas, this);
-            budgetTimer += Time.delta;
-            if(budgetTimer >= 24f){
-                budgetTimer = 0f;
-                refreshInstructionBudget();
+            if(editorMode == EditorMode.BLOCK){
+                selectionClipboard.tick(canvas, this);
+                budgetTimer += Time.delta;
+                if(budgetTimer >= 24f){
+                    budgetTimer = 0f;
+                    refreshInstructionBudget();
+                }
+                historyTimer += Time.delta;
+                if(historyTimer >= 8f){
+                    historyTimer = 0f;
+                    pollCanvasHistory();
+                }
+                pollEditorShortcuts();
             }
-            historyTimer += Time.delta;
-            if(historyTimer >= 8f){
-                historyTimer = 0f;
-                pollCanvasHistory();
-            }
-            pollEditorShortcuts();
         });
     }
 
@@ -1384,8 +1447,15 @@ public class SugarLogicDialog extends LogicDialog{
 
         // LogicDialog normally suppresses equal results. Sugar must always win the
         // close race against remote processor edits, so replace that consumer.
-        setConsumer(sugar -> submit(sugar, executor, modified, key, true));
+        pendingCodeSubmitSugar = null;
+        setConsumer(sugar -> {
+            String effective = pendingCodeSubmitSugar != null ? pendingCodeSubmitSugar : sugar;
+            pendingCodeSubmitSugar = null;
+            submit(effective, executor, modified, key, true);
+        });
         resetEditHistory();
+        tsDrafts.keySet().removeIf(k -> k instanceof Building build && !build.isValid());
+        initializeEditorModeOnShow(key, code);
     }
 
     private void submit(String sugar, LExecutor executor, Cons<String> modified, Object key, boolean closing){
@@ -1423,6 +1493,7 @@ public class SugarLogicDialog extends LogicDialog{
                 compiled = enforceStorageLimit(compiled, executor);
             }
             drafts.remove(key);
+            tsDrafts.remove(tsDraftKey());
             final String finalCompiled = compiled;
             if(executor != null && executor.build != null && bundle.hasWorkers()){
                 java.util.List<String> deployWarnings = SugarMultiThread.deployWorkers(executor.build, bundle, () -> modified.get(finalCompiled));
@@ -1456,6 +1527,36 @@ public class SugarLogicDialog extends LogicDialog{
 
     @Override
     public void hide(){
+        if(tsCodeView != null) tsCodeView.cleanupPopup();
+        if(closingWithoutSave){
+            clearCompiledCopyCache();
+            clearOriginalViewCache();
+            pendingExportDialog = null;
+            super.hide();
+            return;
+        }
+        if(editorMode == EditorMode.CODE){
+            if(tsCodeView != null && tsCodeView.isDirty()){
+                TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
+                boolean allowLibraryPass = executor == null && passThroughSugarOnError && res.sugarCode != null;
+                if(res.canSave() || allowLibraryPass){
+                    pendingCodeSubmitSugar = res.sugarCode;
+                    Object key = draftKey(executor);
+                    if(key != null) tsDrafts.remove(key);
+                }else{
+                    tsCodeView.jumpToFirstError(res.allDiagnostics);
+                    Core.app.post(() -> showCodeCloseErrorPrompt(res));
+                    return;
+                }
+            }else{
+                pendingCodeSubmitSugar = null;
+            }
+            clearCompiledCopyCache();
+            clearOriginalViewCache();
+            pendingExportDialog = null;
+            super.hide();
+            return;
+        }
         // 关闭保存路径（hidden -> canvas.save()）没有 try/catch：ExprStatement.write() 对
         // 从未成功编译的表达式抛 IllegalArgumentException 会冒泡成引擎级报错。这里在
         // hide 之前预检，命中则提示并阻止关闭——画布原样保留（标红可见），不破坏任何状态。
@@ -1721,4 +1822,182 @@ public class SugarLogicDialog extends LogicDialog{
         return new IllegalArgumentException(Core.bundle.format("logicsugar.error.storage",
             storage, maxCompressedBytes));
     }
+    // ===== TypeScript Code Mode Integration =====
+
+    public EditorMode getEditorMode(){
+        return editorMode;
+    }
+
+    private Object tsDraftKey(){
+        Object k = draftKey(executor);
+        return k != null ? k : LIBRARY_DRAFT_KEY;
+    }
+
+    private void initializeEditorModeOnShow(Object key, String code){
+        codeClosePromptOpen = false;
+        setEditorModeVisual(EditorMode.BLOCK);
+        TsDraft draft = tsDrafts.get(tsDraftKey());
+        if(draft != null && draft.baseOpenedCode != null && draft.baseOpenedCode.equals(code)){
+            setEditorModeVisual(EditorMode.CODE);
+            tsCodeView.loadCode(draft.tsCode, true);
+            tsCodeView.focusEditor();
+            return;
+        }
+        String pref = LogicSugarSettings.editorDefaultMode();
+        boolean openInCode = "code".equals(pref)
+            || ("remember".equals(pref) && Core.settings != null
+                && "code".equals(Core.settings.getString(LogicSugarSettings.settingLastEditorMode, "block")));
+        if(openInCode){
+            switchToCodeMode();
+        }
+    }
+
+    private void setEditorModeVisual(EditorMode mode){
+        this.editorMode = mode;
+        boolean isCode = mode == EditorMode.CODE;
+        if(canvas != null) canvas.visible = !isCode;
+        if(tsCodeView != null) tsCodeView.visible = isCode;
+        if(tsTopBar != null) tsTopBar.setCodeMode(isCode);
+        if(!isCode){
+            // Restore add button if layoutBottomButtons() dropped it while hidden in CODE mode
+            installSugarButtons();
+        }else{
+            Element addBtn = buttons.find("add");
+            if(addBtn != null) addBtn.visible = false;
+        }
+        if(Core.settings != null){
+            Core.settings.put(LogicSugarSettings.settingLastEditorMode, isCode ? "code" : "block");
+        }
+    }
+
+    public void switchToCodeMode(){
+        if(editorMode == EditorMode.CODE) return;
+        try{
+            if(showingOriginal && recoveredSugar != null){
+                showingOriginal = false;
+                canvas.load(recoveredSugar);
+            }
+            String sugar = canvas.save();
+            SugarToTs.EmitResult emitted = TsBridge.sugarToTs(sugar, editingPrivileged);
+            setEditorModeVisual(EditorMode.CODE);
+            tsCodeView.loadCode(emitted.tsCode, false);
+            tsCodeView.focusEditor();
+        }catch(Exception ex){
+            showCompileError(ex instanceof IllegalArgumentException ? (IllegalArgumentException)ex
+                : new IllegalArgumentException(ex.getMessage() == null ? ex.toString() : ex.getMessage()), false);
+        }
+    }
+
+    public void switchToBlockMode(){
+        if(editorMode == EditorMode.BLOCK) return;
+        tsCodeView.hidePopup();
+        if(!tsCodeView.isDirty()){
+            setEditorModeVisual(EditorMode.BLOCK);
+            return;
+        }
+        TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
+        if(res.errorCount == 0 && res.sugarCode != null){
+            try{
+                canvas.load(res.sugarCode);
+            }catch(Exception ex){
+                showCompileError(new IllegalArgumentException(ex.getMessage() == null ? ex.toString() : ex.getMessage()), false);
+                return;
+            }
+            tsCodeView.setDirty(false);
+            tsDrafts.remove(tsDraftKey());
+            originalCode = null;
+            recoveredSugar = null;
+            showingOriginal = false;
+            resetEditHistory();
+            setEditorModeVisual(EditorMode.BLOCK);
+            refreshInstructionBudget();
+        }else{
+            tsCodeView.jumpToFirstError(res.allDiagnostics);
+            showCodeSwitchErrorPrompt(res);
+        }
+    }
+
+    private void showCodeSwitchErrorPrompt(TsDiagnosticsEngine.DeepResult res){
+        BaseDialog dlg = new BaseDialog(L10n.text("logicsugar.ts.switch.error.title", "TypeScript Errors"));
+        dlg.cont.add(L10n.text("logicsugar.ts.switch.error.body",
+            "There are {0} error(s) in your TypeScript code. Fix them before switching to Blocks, or discard your code edits.",
+            res.errorCount)).width(Vars.mobile ? 340f : 460f).wrap().pad(8f);
+        dlg.buttons.defaults().size(200f, 54f).pad(4f);
+        dlg.buttons.button(L10n.text("logicsugar.ts.switch.fix", "Fix Errors"), Icon.edit, dlg::hide);
+        dlg.buttons.button(L10n.text("logicsugar.ts.switch.discard", "Discard & Switch"), Icon.cancel, () -> {
+            dlg.hide();
+            tsCodeView.setDirty(false);
+            tsDrafts.remove(tsDraftKey());
+            setEditorModeVisual(EditorMode.BLOCK);
+        });
+        dlg.show();
+    }
+
+    private void showCodeCloseErrorPrompt(TsDiagnosticsEngine.DeepResult res){
+        if(codeClosePromptOpen) return;
+        codeClosePromptOpen = true;
+        BaseDialog dlg = new BaseDialog(L10n.text("logicsugar.ts.close.error.title", "Cannot Save TypeScript"));
+        dlg.hidden(() -> codeClosePromptOpen = false);
+        String reason = res.overBudget
+            ? L10n.text("logicsugar.ts.close.over_budget",
+                "Compiled program exceeds vanilla instruction limit ({0} / {1}).", res.instructionCount, res.instructionLimit)
+            : L10n.text("logicsugar.ts.close.error.body",
+                "There are {0} error(s) preventing compilation. Keep editing or save as a local TS draft and close?", res.errorCount);
+        dlg.cont.add(reason).width(Vars.mobile ? 340f : 460f).wrap().pad(8f);
+        dlg.buttons.defaults().size(210f, 54f).pad(4f);
+        dlg.buttons.button(L10n.text("logicsugar.ts.close.keep_editing", "Keep Editing"), Icon.edit, dlg::hide);
+        dlg.buttons.button(L10n.text("logicsugar.ts.close.save_draft", "Save Draft & Close"), Icon.save, () -> {
+            dlg.hide();
+            tsDrafts.put(tsDraftKey(), new TsDraft(tsCodeView.getCode(), openedCode));
+            closingWithoutSave = true;
+            hide();
+        });
+        dlg.show();
+    }
+
+    private void openMlogPreview(){
+        tsCodeView.hidePopup();
+        TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
+        if(res.compiledMlog != null){
+            new TsMlogPreviewDialog(res.compiledMlog, res.instructionCount, res.instructionLimit).show();
+        }else if(res.sugarCode != null && executor == null){
+            new TsMlogPreviewDialog(res.sugarCode, res.instructionCount, res.instructionLimit).show();
+        }else{
+            tsCodeView.jumpToFirstError(res.allDiagnostics);
+            if(Vars.ui != null){
+                Vars.ui.showInfoFade(L10n.text("logicsugar.ts.preview.fix_first", "Fix syntax errors to preview compiled mlog."));
+            }
+        }
+    }
+
+    private TsDiagnosticsEngine.AnalysisContext buildTsAnalysisContext(){
+        Set<String> links = new HashSet<>();
+        if(executor != null && executor.vars != null){
+            for(LVar v : executor.vars){
+                if(v != null && v.name != null && !v.name.startsWith("@") && !v.name.startsWith("__ls_")
+                    && v.objval instanceof Building){
+                    links.add(v.name);
+                }
+            }
+        }
+        Set<String> libNames = new HashSet<>();
+        Map<String, Integer> libArity = new HashMap<>();
+        if(effectiveLibrary != null && effectiveLibrary.index != null && effectiveLibrary.index.functions != null){
+            for(Map.Entry<String, SugarFunctions.Function> e : effectiveLibrary.index.functions.entrySet()){
+                libNames.add(e.getKey());
+                libArity.put(e.getKey(), e.getValue().params == null ? 0 : e.getValue().params.size());
+            }
+        }
+        return new TsDiagnosticsEngine.AnalysisContext(editingPrivileged, executor == null, links, libNames, libArity);
+    }
+
+    private TsDiagnosticsEngine.CompileContext buildTsCompileContext(){
+        SugarFunctions.LibraryIndex idx = effectiveLibrary != null ? effectiveLibrary.index : null;
+        String text = effectiveLibrary != null ? effectiveLibrary.text : null;
+        return new TsDiagnosticsEngine.CompileContext(
+            editingPrivileged, executor == null,
+            SugarCompiler.currentMode(), SugarCompiler.currentStrategy(),
+            SugarCompiler.currentAssertEmit(), idx, text);
+    }
+
 }
