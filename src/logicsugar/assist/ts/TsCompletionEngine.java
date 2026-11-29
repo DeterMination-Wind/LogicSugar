@@ -1,0 +1,311 @@
+package logicsugar.assist.ts;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Context-aware autocomplete engine for LogicSugar TypeScript.
+ *
+ * <p>Consumes {@link TsCatalog}, {@link TsCaretContext}, and {@link TsScopeIndex}
+ * with 5-tier fuzzy matching and zero duplicate metadata tables.
+ */
+public final class TsCompletionEngine{
+    public static final int MAX_RESULTS = 24;
+
+    private TsCompletionEngine(){}
+
+    /** Fast pre-check for whether typing a character should auto-trigger the popup. */
+    public static boolean shouldAutoTrigger(String source, int caretOffset, char typedChar){
+        return shouldAutoTrigger(source, caretOffset, typedChar, null);
+    }
+
+    public static boolean shouldAutoTrigger(String source, int caretOffset, char typedChar, TsTokenBuffer tokens){
+        if(typedChar == '.' || typedChar == '@') return true;
+        if(typedChar == ':'){
+            TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
+            return ctx.mode == TsCaretContext.Mode.TYPE_ANNOTATION;
+        }
+        if(Character.isLetter(typedChar) || typedChar == '_'){
+            TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
+            return ctx.mode != TsCaretContext.Mode.STRING_OR_COMMENT
+                && ctx.mode != TsCaretContext.Mode.NONE
+                && ctx.prefix.length() >= 1;
+        }
+        return false;
+    }
+
+    public static List<TsCompletionItem> complete(String source, int caretOffset,
+                                                  TsDiagnosticsEngine.FastResult fast,
+                                                  TsDiagnosticsEngine.AnalysisContext ctx,
+                                                  boolean forced){
+        TsTokenBuffer tokens = fast != null ? fast.tokens : null;
+        TsCaretContext caret = TsCaretContext.analyze(source, caretOffset, tokens);
+        if(caret.mode == TsCaretContext.Mode.STRING_OR_COMMENT || caret.mode == TsCaretContext.Mode.NONE){
+            return Collections.emptyList();
+        }
+        if(!forced && caret.prefix.isEmpty()
+            && caret.mode != TsCaretContext.Mode.MEMBER
+            && caret.mode != TsCaretContext.Mode.AT_SYMBOL
+            && caret.mode != TsCaretContext.Mode.TYPE_ANNOTATION){
+            return Collections.emptyList();
+        }
+
+        boolean privileged = ctx != null && ctx.privileged;
+        List<TsCompletionItem> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        switch(caret.mode){
+            case MEMBER:
+                collectMemberCompletions(caret, privileged, out, seen);
+                break;
+            case AT_SYMBOL:
+                collectAtCompletions(caret, out, seen);
+                break;
+            case TYPE_ANNOTATION:
+                collectTypeCompletions(caret, out, seen);
+                break;
+            case STMT_START:
+                collectScopeCompletions(caret, fast, ctx, out, seen);
+                collectKeywordAndSnippetCompletions(caret, out, seen);
+                collectNamespaceAndCommandCompletions(caret, privileged, out, seen);
+                break;
+            case EXPR:
+                collectScopeCompletions(caret, fast, ctx, out, seen);
+                collectNamespaceAndCommandCompletions(caret, privileged, out, seen);
+                collectExprKeywords(caret, out, seen);
+                break;
+            default:
+                break;
+        }
+
+        out.sort(Comparator.comparingInt((TsCompletionItem a) -> -a.score).thenComparing(a -> a.label));
+        if(out.size() > MAX_RESULTS){
+            return new ArrayList<>(out.subList(0, MAX_RESULTS));
+        }
+        return out;
+    }
+
+    private static void collectMemberCompletions(TsCaretContext caret, boolean privileged,
+                                                 List<TsCompletionItem> out, Set<String> seen){
+        String recv = caret.receiver;
+        Map<String, TsCatalog.SubcommandSpec> subs = caret.memberHasAt ? null : TsCatalog.subcommandsOf(recv);
+        if(subs != null){
+            for(TsCatalog.SubcommandSpec spec : subs.values()){
+                if(spec.privileged && !privileged) continue;
+                int s = fuzzyScore(caret.prefix, spec.name);
+                if(s < 0) continue;
+                if(!seen.add(spec.name)) continue;
+                String insert = spec.name + "()";
+                int cursorOff = spec.inParams.length > 0 ? -1 : 0;
+                String typeTag = spec.outParams.length == 0 ? "void" : (spec.outParams.length == 1 ? spec.outParams[0] : "tuple");
+                out.add(new TsCompletionItem(spec.name, insert, typeTag, spec.name + spec.signature(),
+                    spec.detail, TsCompletionItem.Kind.SUBCOMMAND, caret.replaceStart, cursorOff, s + 100));
+            }
+            return;
+        }
+
+        // Otherwise offer Mindustry LAccess sensor properties (e.g. unit.health, vault1.copper, @unit.x)
+        for(String prop : TsCatalog.sensorProperties()){
+            int s = fuzzyScore(caret.prefix, prop);
+            if(s < 0) continue;
+            if(!seen.add(prop)) continue;
+            out.add(new TsCompletionItem(prop, prop, "sensor", recv + "." + prop,
+                "LAccess @" + prop, TsCompletionItem.Kind.SENSOR, caret.replaceStart, 0, s + 50));
+        }
+    }
+
+    private static void collectAtCompletions(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
+        String q = caret.prefix;
+        // Built-in @ vars
+        for(String v : TsCatalog.BUILTIN_AT_VARS){
+            int s = fuzzyScore(q, v);
+            if(s < 0) continue;
+            if(!seen.add(v)) continue;
+            out.add(new TsCompletionItem(v, v, "builtin", v, "Built-in Mindustry variable",
+                TsCompletionItem.Kind.AT_VAR, caret.replaceStart, 0, s + 80));
+        }
+        // Compile-time constants (@__AIR__, @__T1__, etc.)
+        for(String c : TsCatalog.compileConstants()){
+            int s = fuzzyScore(q, c);
+            if(s < 0) continue;
+            if(!seen.add(c)) continue;
+            out.add(new TsCompletionItem(c, c, "const", c, "LogicSugar compile-time constant",
+                TsCompletionItem.Kind.CONSTANT, caret.replaceStart, 0, s + 60));
+        }
+        // LAccess sensor properties as @prop
+        for(String prop : TsCatalog.sensorProperties()){
+            String at = "@" + prop;
+            int s = fuzzyScore(q, at);
+            if(s < 0) continue;
+            if(!seen.add(at)) continue;
+            out.add(new TsCompletionItem(at, at, "sensor", at, "LAccess sensor property",
+                TsCompletionItem.Kind.SENSOR, caret.replaceStart, 0, s + 40));
+        }
+    }
+
+    private static void collectTypeCompletions(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
+        for(String t : TsCatalog.CANONICAL_TYPES){
+            int s = fuzzyScore(caret.prefix, t);
+            if(s < 0) continue;
+            if(!seen.add(t)) continue;
+            out.add(new TsCompletionItem(t, t, "type", t, "TypeScript type annotation",
+                TsCompletionItem.Kind.TYPE, caret.replaceStart, 0, s + 100));
+        }
+    }
+
+    private static void collectScopeCompletions(TsCaretContext caret, TsDiagnosticsEngine.FastResult fast,
+                                                TsDiagnosticsEngine.AnalysisContext ctx,
+                                                List<TsCompletionItem> out, Set<String> seen){
+        if(fast != null && fast.scopeIndex != null){
+            for(TsScopeIndex.Symbol sym : fast.scopeIndex.allVariables()){
+                int s = fuzzyScore(caret.prefix, sym.name);
+                if(s < 0) continue;
+                if(!seen.add(sym.name)) continue;
+                TsCompletionItem.Kind kind = sym.kind == TsScopeIndex.SymbolKind.PARAM
+                    ? TsCompletionItem.Kind.PARAM
+                    : (sym.kind == TsScopeIndex.SymbolKind.CONST ? TsCompletionItem.Kind.CONST_VAR : TsCompletionItem.Kind.VAR);
+                out.add(new TsCompletionItem(sym.name, sym.name, sym.typeName, sym.name + ": " + sym.typeName,
+                    "Line " + sym.line, kind, caret.replaceStart, 0, s + 120));
+            }
+            for(TsScopeIndex.Symbol fn : fast.scopeIndex.allFunctions()){
+                int s = fuzzyScore(caret.prefix, fn.name);
+                if(s < 0) continue;
+                if(!seen.add(fn.name)) continue;
+                String insert = fn.name + "()";
+                int cursorOff = fn.arity > 0 ? -1 : 0;
+                out.add(new TsCompletionItem(fn.name, insert, fn.typeName, fn.name + fn.signature,
+                    "User function (line " + fn.line + ")", TsCompletionItem.Kind.FUNC, caret.replaceStart, cursorOff, s + 115));
+            }
+        }
+
+        if(ctx != null && ctx.linkedBuildings != null){
+            for(String link : ctx.linkedBuildings){
+                int s = fuzzyScore(caret.prefix, link);
+                if(s < 0) continue;
+                if(!seen.add(link)) continue;
+                out.add(new TsCompletionItem(link, link, "building", link, "Linked processor building",
+                    TsCompletionItem.Kind.VAR, caret.replaceStart, 0, s + 110));
+            }
+        }
+        if(ctx != null && ctx.libraryFunctions != null){
+            for(String libFn : ctx.libraryFunctions){
+                int s = fuzzyScore(caret.prefix, libFn);
+                if(s < 0) continue;
+                if(!seen.add(libFn)) continue;
+                int arity = ctx.libraryArity != null ? ctx.libraryArity.getOrDefault(libFn, 0) : 0;
+                out.add(new TsCompletionItem(libFn, libFn + "()", "lib", libFn + "(...)",
+                    "Function Library", TsCompletionItem.Kind.FUNC, caret.replaceStart, arity > 0 ? -1 : 0, s + 95));
+            }
+        }
+    }
+
+    private static void collectNamespaceAndCommandCompletions(TsCaretContext caret, boolean privileged,
+                                                              List<TsCompletionItem> out, Set<String> seen){
+        // Namespaces (draw, control, ucontrol, ulocate, lookup, Math, world namespaces)
+        addNamespace(caret, "ucontrol", "Unit control commands", out, seen);
+        addNamespace(caret, "draw", "Display draw commands", out, seen);
+        addNamespace(caret, "control", "Building control commands", out, seen);
+        addNamespace(caret, "ulocate", "Unit locate commands", out, seen);
+        addNamespace(caret, "lookup", "Content lookup by ID", out, seen);
+        addNamespace(caret, "Math", "Math & trig functions", out, seen);
+        if(privileged){
+            addNamespace(caret, "getblock", "World tile getter", out, seen);
+            addNamespace(caret, "setblock", "World tile setter", out, seen);
+            addNamespace(caret, "setrule", "World rule setter", out, seen);
+            addNamespace(caret, "message", "World message overlay", out, seen);
+            addNamespace(caret, "cutscene", "World camera cutscene", out, seen);
+            addNamespace(caret, "fetch", "World entity fetch", out, seen);
+            addNamespace(caret, "setmarker", "World marker control", out, seen);
+        }
+
+        // Flat commands
+        for(TsCatalog.FunctionSpec fn : TsCatalog.FUNCTIONS.values()){
+            if(fn.privileged && !privileged) continue;
+            if(fn.name.startsWith("__")) continue; // hide __raw / __debug unless explicitly typed
+            int s = fuzzyScore(caret.prefix, fn.name);
+            if(s < 0) continue;
+            if(!seen.add(fn.name)) continue;
+            String insert = fn.name + "()";
+            int cursorOff = fn.inParams.length > 0 ? -1 : 0;
+            String typeTag = fn.outParams.length == 0 ? "void" : (fn.outParams.length == 1 ? fn.outParams[0] : "tuple");
+            out.add(new TsCompletionItem(fn.name, insert, typeTag, fn.name + fn.signature(),
+                fn.detail, TsCompletionItem.Kind.COMMAND, caret.replaceStart, cursorOff, s + 75));
+        }
+    }
+
+    private static void addNamespace(TsCaretContext caret, String name, String detail,
+                                     List<TsCompletionItem> out, Set<String> seen){
+        int s = fuzzyScore(caret.prefix, name);
+        if(s < 0 || !seen.add(name)) return;
+        out.add(new TsCompletionItem(name, name + ".", "ns", name + ".<subcommand>", detail,
+            TsCompletionItem.Kind.NAMESPACE, caret.replaceStart, 0, s + 90));
+    }
+
+    private static void collectKeywordAndSnippetCompletions(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
+        addSnippet(caret, "if", "if ($0) {\n  \n}", 0, "if (...) { ... }", "Conditional block", out, seen);
+        addSnippet(caret, "while", "while ($0) {\n  \n}", 0, "while (...) { ... }", "While loop", out, seen);
+        addSnippet(caret, "for", "for (let i = 0; i < 10; i++) {\n  $0\n}", 0, "for (let i = 0; i < n; i++)", "Counted for loop", out, seen);
+        addSnippet(caret, "unitfor", "for (const u of unitfor(4, @poly)) {\n  $0\n}", 0, "for (const u of unitfor(n, @type))", "Iterate claimed units", out, seen);
+        addSnippet(caret, "switch", "switch ($0) {\n  case 0:\n    break;\n  default:\n    break;\n}", 0, "switch (x) { case ... }", "Switch branch", out, seen);
+        addSnippet(caret, "function", "function $0(a: number): number {\n  return a;\n}", 0, "function name(...): type", "Define reusable function", out, seen);
+
+        for(String kw : new String[]{"let", "const", "else", "return", "break", "continue"}){
+            int s = fuzzyScore(caret.prefix, kw);
+            if(s < 0 || !seen.add(kw)) continue;
+            String insert = ("break".equals(kw) || "continue".equals(kw)) ? kw + ";" : kw + " ";
+            out.add(new TsCompletionItem(kw, insert, "kw", kw, "TypeScript keyword",
+                TsCompletionItem.Kind.KEYWORD, caret.replaceStart, 0, s + 70));
+        }
+    }
+
+    private static void collectExprKeywords(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
+        for(String kw : new String[]{"true", "false", "null"}){
+            int s = fuzzyScore(caret.prefix, kw);
+            if(s < 0 || !seen.add(kw)) continue;
+            out.add(new TsCompletionItem(kw, kw, "lit", kw, "Literal",
+                TsCompletionItem.Kind.KEYWORD, caret.replaceStart, 0, s + 60));
+        }
+    }
+
+    private static void addSnippet(TsCaretContext caret, String label, String insert, int cursorOff,
+                                   String sig, String detail, List<TsCompletionItem> out, Set<String> seen){
+        int s = fuzzyScore(caret.prefix, label);
+        if(s < 0 || !seen.add(label)) return;
+        out.add(new TsCompletionItem(label, insert, "snip", sig, detail,
+            TsCompletionItem.Kind.SNIPPET, caret.replaceStart, cursorOff, s + 85));
+    }
+
+    /**
+     * 5-tier fuzzy match score:
+     * exact (1000) > case-insensitive exact (900) > prefix (700) > camelCase/word-boundary (450) > substring (250) > subsequence (100).
+     * Returns -1 if not matched.
+     */
+    public static int fuzzyScore(String query, String candidate){
+        if(candidate == null || candidate.isEmpty()) return -1;
+        if(query == null || query.isEmpty()) return 10;
+        if(candidate.equals(query)) return 1000;
+        String ql = query.toLowerCase(Locale.ROOT);
+        String cl = candidate.toLowerCase(Locale.ROOT);
+        if(cl.equals(ql)) return 900;
+        if(candidate.startsWith(query)) return 750 - Math.min(200, candidate.length() - query.length());
+        if(cl.startsWith(ql)) return 700 - Math.min(200, candidate.length() - query.length());
+        int sub = cl.indexOf(ql);
+        if(sub >= 0){
+            boolean boundary = sub > 0 && (candidate.charAt(sub - 1) == '_' || candidate.charAt(sub - 1) == '-'
+                || Character.isUpperCase(candidate.charAt(sub)));
+            return (boundary ? 450 : 250) - Math.min(100, sub * 5);
+        }
+        // Ordered subsequence match
+        int qi = 0;
+        for(int ci = 0; ci < cl.length() && qi < ql.length(); ci++){
+            if(cl.charAt(ci) == ql.charAt(qi)) qi++;
+        }
+        return qi == ql.length() ? 100 - Math.min(80, candidate.length() - query.length()) : -1;
+    }
+}
