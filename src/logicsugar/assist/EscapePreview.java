@@ -63,6 +63,10 @@ public final class EscapePreview{
     private String lastText;
     private Result lastResult;
 
+    public void cleanup(){
+        hide(true);
+    }
+
     public void update(SugarCanvas canvas){
         Element focus = Core.scene == null ? null : Core.scene.getKeyboardFocus();
         if(!(focus instanceof TextField field) || !canShow(canvas, field)){

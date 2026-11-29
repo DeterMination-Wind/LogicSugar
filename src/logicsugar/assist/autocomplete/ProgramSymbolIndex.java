@@ -238,21 +238,21 @@ public final class ProgramSymbolIndex{
         }
         if(st instanceof ArrayStatement arr){
             if(isValidSymbol(arr.array)){
-                declaredKinds.putIfAbsent(arr.array.trim(), "array");
+                if(!declaredKinds.containsKey(arr.array.trim())) declaredKinds.put(arr.array.trim(), "array");
                 addVar(arr.array);
             }
             return;
         }
         if(st instanceof MatrixStatement mat){
             if(isValidSymbol(mat.matrix)){
-                declaredKinds.putIfAbsent(mat.matrix.trim(), "matrix");
+                if(!declaredKinds.containsKey(mat.matrix.trim())) declaredKinds.put(mat.matrix.trim(), "matrix");
                 addVar(mat.matrix);
             }
             return;
         }
         if(st instanceof SpanStatement span){
             if(isValidSymbol(span.name)){
-                declaredKinds.putIfAbsent(span.name.trim(), "span");
+                if(!declaredKinds.containsKey(span.name.trim())) declaredKinds.put(span.name.trim(), "span");
                 addVar(span.name);
             }
             return;

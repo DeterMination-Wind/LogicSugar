@@ -47,6 +47,7 @@ public class CodeGutter extends Element{
 
             Font font = Fonts.def;
             float lh = codeArea.getLineHeight();
+            if(lh <= 0f) return;
             int totalLines = codeArea.getLineCount();
             float scrollY = scrollPane != null ? scrollPane.getVisualScrollY() : 0f;
             int firstVis = Math.max(0, (int)(scrollY / lh) - 1);

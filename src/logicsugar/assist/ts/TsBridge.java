@@ -9,7 +9,11 @@ public final class TsBridge{
 
     /** Converts LogicSugar source (from SugarCanvas.save() or openingSource) into formatted TS. */
     public static SugarToTs.EmitResult sugarToTs(String sugarCode, boolean privileged){
-        return SugarToTs.emit(sugarCode, privileged);
+        return SugarToTs.emit(sugarCode, privileged, CodeLanguage.TS);
+    }
+
+    public static SugarToTs.EmitResult sugarToCode(String sugarCode, boolean privileged, CodeLanguage lang){
+        return SugarToTs.emit(sugarCode, privileged, lang);
     }
 
     /** Phase A + lowering to Sugar source without running SugarCompiler. */
@@ -34,6 +38,20 @@ public final class TsBridge{
      * falls back to clean brace-based re-indentation if there are syntax errors so code is never lost.
      */
     public static String format(String tsCode, boolean privileged){
+        return format(tsCode, privileged, CodeLanguage.TS);
+    }
+
+    public static String format(String tsCode, boolean privileged, CodeLanguage lang){
+        if(lang == CodeLanguage.PYTHON){
+            if(tsCode == null || tsCode.isEmpty()) return "";
+            String[] ls = tsCode.split("\\r?\\n", -1);
+            StringBuilder py = new StringBuilder(tsCode.length());
+            for(int i = 0; i < ls.length; i++){
+                if(i > 0) py.append('\n');
+                py.append(ls[i].replaceAll("\\s+$", ""));
+            }
+            return py.toString();
+        }
         if(tsCode == null || tsCode.isEmpty()) return "";
         String[] lines = tsCode.split("\\r?\\n", -1);
         StringBuilder out = new StringBuilder(tsCode.length() + 16);
