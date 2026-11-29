@@ -146,14 +146,20 @@ public final class SugarDecompiler{
         Throwable preferredFailure;
         try{
             parseSource(preferred, privileged, librarySession);
-            return new OpenDecision(preferred, false, null);
+            return new OpenDecision(preferred, false, false, null);
         }catch(Throwable exception){
             preferredFailure = exception;
         }
-        if(preferred == code || !parsesSource(code, privileged, librarySession)){
-            return new OpenDecision(null, false, message(preferredFailure));
+        if(preferred != code && parsesSource(code, privileged, librarySession)){
+            return new OpenDecision(code, true, false, message(preferredFailure));
         }
-        return new OpenDecision(code, true, message(preferredFailure));
+        if(!librarySession){
+            // Processor code itself cannot be parsed (e.g. preserved faulty code from MDT or a
+            // broken schematic): open an empty editor so the user can still inspect, copy out, or
+            // replace it, and rely on SugarCompiler.shouldSubmit to avoid wiping it on an untouched close.
+            return new OpenDecision("", true, true, message(preferredFailure));
+        }
+        return new OpenDecision(null, false, false, message(preferredFailure));
     }
 
     /** The parse the logic canvas performs for a session (library text uses the library limit). */
@@ -180,16 +186,19 @@ public final class SugarDecompiler{
 
     /** {@link #openableSource}'s result. */
     public static final class OpenDecision{
-        /** What to load, or null when neither candidate parses. */
+        /** What to load, or null when a library session has no parseable candidate. */
         public final String source;
-        /** True when the preferred source could not be used and {@link #source} is the stored code. */
+        /** True when the preferred source could not be used and a fallback was chosen. */
         public final boolean fallback;
+        /** True when neither candidate parsed and a processor session fell back to an empty editor. */
+        public final boolean unreadable;
         /** The preferred source's parse error; null when it parsed. */
         public final String failure;
 
-        OpenDecision(String source, boolean fallback, String failure){
+        OpenDecision(String source, boolean fallback, boolean unreadable, String failure){
             this.source = source;
             this.fallback = fallback;
+            this.unreadable = unreadable;
             this.failure = failure;
         }
     }
