@@ -480,6 +480,16 @@ public final class SugarCompiler{
      * submit (last writer wins, same as vanilla).
      */
     public static boolean shouldSubmit(String canvasText, String editable, String openedCode, String currentCode){
+        return shouldSubmit(canvasText, editable, openedCode, currentCode, false);
+    }
+
+    /**
+     * Stale-close and unreadable-code protection: never submit an untouched empty fallback canvas
+     * when the processor opened with unparseable code (preserving faulty code until the user
+     * explicitly replaces it), and never clobber a remote save from an untouched canvas.
+     */
+    public static boolean shouldSubmit(String canvasText, String editable, String openedCode, String currentCode, boolean openedUnreadable){
+        if(openedUnreadable && canvasText.equals(editable)) return false;
         return !(canvasText.equals(editable) && !currentCode.equals(openedCode));
     }
 
