@@ -2,6 +2,7 @@ package logicsugar.assist.data;
 
 import arc.func.Prov;
 import arc.struct.Seq;
+import logicsugar.assist.LiteralParse;
 import logicsugar.assist.expr.ArrayRegistry;
 import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprIntrinsics;
@@ -672,6 +673,219 @@ public final class DataModules{
         }
         builtinParamsCache = result;
         return result;
+    }
+
+    // ===== 跨模块内存布局与冲突诊断（无头 advisory API）=====
+
+    /**
+     * 程序中一个数据声明卡所占用的内存区间 {@code [base, base + size)}（或无内存占用的声明如 {@code record}，
+     * 此时 {@code memory} 为空、{@code base = -1}、{@code size = 0}）。
+     */
+    public static final class MemoryRegion{
+        public final int statementIndex;
+        public final String kind;
+        public final String name;
+        public final String memory;
+        public final long base;
+        public final long size;
+
+        public MemoryRegion(int statementIndex, String kind, String name, String memory, long base, long size){
+            this.statementIndex = statementIndex;
+            this.kind = kind == null ? "" : kind;
+            this.name = name == null ? "" : name;
+            this.memory = memory == null ? "" : memory;
+            this.base = base;
+            this.size = size;
+        }
+
+        /** 区间右端（开区间 {@code base + size}）。 */
+        public long end(){
+            return base + size;
+        }
+
+        /** 是否实际占用内存块区间。 */
+        public boolean hasMemoryRange(){
+            return !memory.isEmpty() && base >= 0 && size > 0;
+        }
+
+        /** 与另一区域是否在同一内存块上区间重叠。 */
+        public boolean overlaps(MemoryRegion other){
+            if(other == null || !hasMemoryRange() || !other.hasMemoryRange()) return false;
+            return memory.equals(other.memory) && base < other.end() && other.base < end();
+        }
+    }
+
+    /** 跨模块布局分析发现的一条冲突（内存区间重叠或跨模块重名）。 */
+    public static final class MemoryConflict{
+        public enum Kind{
+            OVERLAP, DUPLICATE_NAME
+        }
+
+        public final Kind kind;
+        public final MemoryRegion first;
+        public final MemoryRegion second;
+        public final String message;
+
+        public MemoryConflict(Kind kind, MemoryRegion first, MemoryRegion second, String message){
+            this.kind = kind;
+            this.first = first;
+            this.second = second;
+            this.message = message;
+        }
+    }
+
+    /**
+     * 收集语句列表中所有数据声明卡的内存区域（支持 {@code array}/{@code matrix}/{@code stack}/
+     * {@code queue}/{@code deque}/{@code bitset}/{@code map}/{@code uset}/{@code list}/{@code heap}/
+     * {@code chain}，以及无内存占用的 {@code record} 以便重名诊断）。不抛异常，非法字面量跳过。
+     */
+    public static List<MemoryRegion> collectMemoryRegions(Seq<LStatement> statements){
+        if(statements == null || statements.size == 0) return Collections.emptyList();
+        List<LStatement> list = new ArrayList<>(statements.size);
+        for(LStatement st : statements) list.add(st);
+        return collectMemoryRegions(list);
+    }
+
+    /** {@link #collectMemoryRegions(Seq)} 的 {@link List} 重载。 */
+    public static List<MemoryRegion> collectMemoryRegions(List<LStatement> statements){
+        if(statements == null || statements.isEmpty()) return Collections.emptyList();
+        List<MemoryRegion> regions = new ArrayList<>();
+        for(int i = 0; i < statements.size(); i++){
+            MemoryRegion region = extractMemoryRegion(i, statements.get(i));
+            if(region != null) regions.add(region);
+        }
+        return regions;
+    }
+
+    /**
+     * 跨模块内存布局与重名诊断（纯 advisory，不修改现有逐模块严格校验）：
+     * 报告任意数据声明卡之间的同内存块 {@code [base, base + size)} 重叠以及跨模块重名。
+     */
+    public static List<MemoryConflict> analyzeMemoryLayout(Seq<LStatement> statements){
+        if(statements == null || statements.size == 0) return Collections.emptyList();
+        List<LStatement> list = new ArrayList<>(statements.size);
+        for(LStatement st : statements) list.add(st);
+        return analyzeMemoryLayout(list);
+    }
+
+    /** {@link #analyzeMemoryLayout(Seq)} 的 {@link List} 重载。 */
+    public static List<MemoryConflict> analyzeMemoryLayout(List<LStatement> statements){
+        List<MemoryRegion> regions = collectMemoryRegions(statements);
+        if(regions.size() < 2) return Collections.emptyList();
+        List<MemoryConflict> conflicts = new ArrayList<>();
+        Map<String, MemoryRegion> seenNames = new LinkedHashMap<>();
+        for(int i = 0; i < regions.size(); i++){
+            MemoryRegion currentRegion = regions.get(i);
+            if(!currentRegion.name.isEmpty()){
+                MemoryRegion prev = seenNames.putIfAbsent(currentRegion.name, currentRegion);
+                if(prev != null){
+                    conflicts.add(new MemoryConflict(
+                        MemoryConflict.Kind.DUPLICATE_NAME,
+                        prev,
+                        currentRegion,
+                        "duplicate data name '" + currentRegion.name + "' (" + prev.kind + " at #" + prev.statementIndex
+                            + " vs " + currentRegion.kind + " at #" + currentRegion.statementIndex + ")"
+                    ));
+                }
+            }
+            if(!currentRegion.hasMemoryRange()) continue;
+            for(int j = 0; j < i; j++){
+                MemoryRegion earlier = regions.get(j);
+                if(earlier.overlaps(currentRegion)){
+                    conflicts.add(new MemoryConflict(
+                        MemoryConflict.Kind.OVERLAP,
+                        earlier,
+                        currentRegion,
+                        "memory overlap on '" + currentRegion.memory + "': "
+                            + earlier.kind + " '" + earlier.name + "' [" + earlier.base + ", " + earlier.end() + ") overlaps "
+                            + currentRegion.kind + " '" + currentRegion.name + "' [" + currentRegion.base + ", " + currentRegion.end() + ")"
+                    ));
+                }
+            }
+        }
+        return conflicts;
+    }
+
+    /**
+     * 计算指定内存块上当前所有声明卡之后的下一个空闲起始偏移（auto-offset）：
+     * 返回该内存块上最大 {@code base + size}，若无任何声明则返回 {@code 0}。
+     */
+    public static long nextFreeOffset(Seq<LStatement> statements, String memory){
+        if(statements == null || memory == null || memory.trim().isEmpty()) return 0;
+        String target = memory.trim();
+        long maxEnd = 0;
+        for(MemoryRegion region : collectMemoryRegions(statements)){
+            if(region.hasMemoryRange() && target.equals(region.memory) && region.end() > maxEnd){
+                maxEnd = region.end();
+            }
+        }
+        return maxEnd;
+    }
+
+    private static MemoryRegion extractMemoryRegion(int index, LStatement st){
+        if(st == null) return null;
+        if(st instanceof SugarStatements.ArrayStatement card){
+            return rangeRegion(index, "array", card.array, card.memory, card.base, card.size, 1L);
+        }
+        if(st instanceof SugarStatements.MatrixStatement card){
+            Long base = LiteralParse.parseIntLiteral(card.base);
+            Long rows = LiteralParse.parseIntLiteral(card.rows);
+            Long cols = LiteralParse.parseIntLiteral(card.cols);
+            String name = trimOrEmpty(card.matrix);
+            String mem = trimOrEmpty(card.memory);
+            if(base == null || base < 0 || rows == null || rows < 1 || cols == null || cols < 1 || mem.isEmpty()){
+                return name.isEmpty() ? null : new MemoryRegion(index, "matrix", name, "", -1, 0);
+            }
+            return new MemoryRegion(index, "matrix", name, mem, base, rows * cols);
+        }
+        if(st instanceof ContainerModule.StackDeclStatement card){
+            return rangeRegion(index, ContainerModule.KIND_STACK, card.name, card.memory, card.base, card.size, 1L);
+        }
+        if(st instanceof ContainerModule.QueueDeclStatement card){
+            return rangeRegion(index, ContainerModule.KIND_QUEUE, card.name, card.memory, card.base, card.size, 1L);
+        }
+        if(st instanceof ContainerModule.DequeDeclStatement card){
+            return rangeRegion(index, ContainerModule.KIND_DEQUE, card.name, card.memory, card.base, card.size, 1L);
+        }
+        if(st instanceof BitsetModule.BitsetStatement card){
+            return rangeRegion(index, BitsetModule.ID, card.name, card.memory, card.base, card.words, 1L);
+        }
+        if(st instanceof MapModule.MapStatement card){
+            return rangeRegion(index, MapModule.ID, card.map, card.memory, card.base, card.capacity, 2L);
+        }
+        if(st instanceof SetModule.USetStatement card){
+            return rangeRegion(index, SetModule.ID, card.uset, card.memory, card.base, card.capacity, 1L);
+        }
+        if(st instanceof ListHeapModule.ListDeclStatement card){
+            return rangeRegion(index, ListHeapModule.KIND_LIST, card.name, card.memory, card.base, card.size, 1L);
+        }
+        if(st instanceof ListHeapModule.HeapDeclStatement card){
+            return rangeRegion(index, ListHeapModule.KIND_HEAP, card.name, card.memory, card.base, card.size, 1L);
+        }
+        if(st instanceof ChainModule.ChainDeclStatement card){
+            return rangeRegion(index, ChainModule.KIND_CHAIN, card.name, card.memory, card.base, card.size, 2L);
+        }
+        if(st instanceof RecordModule.RecordStatement card){
+            String name = trimOrEmpty(card.name);
+            return name.isEmpty() ? null : new MemoryRegion(index, RecordModule.ID, name, "", -1, 0);
+        }
+        return null;
+    }
+
+    private static MemoryRegion rangeRegion(int index, String kind, String rawName, String rawMemory,
+                                            String rawBase, String rawSize, long stride){
+        String name = trimOrEmpty(rawName);
+        String memory = trimOrEmpty(rawMemory);
+        Long base = LiteralParse.parseIntLiteral(rawBase);
+        Long size = LiteralParse.parseIntLiteral(rawSize);
+        if(base == null || base < 0 || size == null || size < 1 || memory.isEmpty()){
+            return name.isEmpty() ? null : new MemoryRegion(index, kind, name, "", -1, 0);
+        }
+        return new MemoryRegion(index, kind, name, memory, base, size * stride);
+    }
+
+    private static String trimOrEmpty(String value){
+        return value == null ? "" : value.trim();
     }
 
     /** 清空全部模块与 intrinsic provider（仅供测试）。 */

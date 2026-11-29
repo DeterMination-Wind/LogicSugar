@@ -199,6 +199,11 @@ public final class ListHeapIntrinsics implements ExprIntrinsics.Provider{
         return ListHeapModule.KIND_LIST.equals(kind) ? "vector_at" : null;
     }
 
+    @Override
+    public String indexWriteIntrinsic(String target){
+        return ListHeapModule.KIND_LIST.equals(target) ? "vector_set" : null;
+    }
+
     /** 注入函数的 sugar 源文本（每项一个完整 funcdef 块）。 */
     public static List<String> builtinSugar(){
         List<String> result = new ArrayList<>(7);

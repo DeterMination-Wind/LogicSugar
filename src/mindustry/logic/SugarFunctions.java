@@ -611,8 +611,83 @@ public final class SugarFunctions{
      * {@link #extractLibrarySource} still runs on the pure user text, so builtins never reach
      * the {@code __ls_lib} carrier.
      */
+    /**
+     * Retired builtin function bodies keyed by builtin name (e.g. legacy {@code __ls_builtin_arrsort}
+     * insertion-sort and retired {@code __ls_builtin_ctread} {@code read -1} variants). Normal
+     * compilation always uses the latest bodies; {@link SugarCompiler#verifyRestore} consults this
+     * registry only when current-builtin verification fails against an older stored stream.
+     */
+    private static final Map<String, List<String>> LEGACY_BUILTIN_VARIANTS = buildLegacyBuiltinVariants();
+
+    private static Map<String, List<String>> buildLegacyBuiltinVariants(){
+        Map<String, List<String>> variants = new LinkedHashMap<>();
+        // Retired read -1 variant for __ls_builtin_ctread (pre-v160 #12459 sentinel)
+        List<String> ctreadLegacy = new ArrayList<>();
+        ctreadLegacy.add(
+            "funcdef __ls_builtin_ctread mem,addr,empty 6\n"
+            + "jump 4 notEqual empty 0\n"
+            + "read __ls_ct_r mem addr\n"
+            + "jump 5 always x false\n"
+            + "read __ls_ct_r mem -1\n"
+            + "return \"__ls_ct_r\"\n"
+            + "blockend\n"
+        );
+        variants.put("__ls_builtin_ctread", ctreadLegacy);
+
+        // Retired insertion-sort variant for __ls_builtin_arrsort (pre-Shell-sort era)
+        List<String> sortLegacy = new ArrayList<>();
+        sortLegacy.add(
+            "funcdef __ls_builtin_arrsort mem,base,size,dir 22\n"
+            + "set __ls_ab_i 1\n"
+            + "jump 20 greaterThanEq __ls_ab_i size\n"
+            + "op add __ls_ab_a base __ls_ab_i\n"
+            + "read __ls_ab_key mem __ls_ab_a\n"
+            + "op sub __ls_ab_j __ls_ab_i 1\n"
+            + "jump 16 lessThan __ls_ab_j 0\n"
+            + "op add __ls_ab_b base __ls_ab_j\n"
+            + "read __ls_ab_cur mem __ls_ab_b\n"
+            + "op sub __ls_ab_d __ls_ab_cur __ls_ab_key\n"
+            + "op mul __ls_ab_d __ls_ab_d dir\n"
+            + "jump 16 lessThanEq __ls_ab_d 0\n"
+            + "op add __ls_ab_c __ls_ab_b 1\n"
+            + "write __ls_ab_cur mem __ls_ab_c\n"
+            + "op sub __ls_ab_j __ls_ab_j 1\n"
+            + "jump 6 always x false\n"
+            + "op add __ls_ab_j __ls_ab_j 1\n"
+            + "op add __ls_ab_c base __ls_ab_j\n"
+            + "write __ls_ab_key mem __ls_ab_c\n"
+            + "op add __ls_ab_i __ls_ab_i 1\n"
+            + "jump 2 always x false\n"
+            + "return \"size\"\n"
+            + "blockend\n"
+        );
+        variants.put("__ls_builtin_arrsort", sortLegacy);
+        return variants;
+    }
+
+    /** Returns the retired builtin variants map (builtin name -> list of legacy funcdef sugar bodies). */
+    public static Map<String, List<String>> legacyBuiltinSugarVariants(){
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        for(Map.Entry<String, List<String>> entry : LEGACY_BUILTIN_VARIANTS.entrySet()){
+            copy.put(entry.getKey(), Collections.unmodifiableList(new ArrayList<>(entry.getValue())));
+        }
+        return Collections.unmodifiableMap(copy);
+    }
+
+    /** Registers a retired builtin body variant (idempotent) for {@link SugarCompiler#verifyRestore} fallback. */
+    public static void registerLegacyBuiltinVariant(String builtinName, String sugarBody){
+        if(builtinName == null || builtinName.isEmpty() || sugarBody == null || sugarBody.trim().isEmpty()) return;
+        List<String> list = LEGACY_BUILTIN_VARIANTS.computeIfAbsent(builtinName, k -> new ArrayList<>());
+        String trimmed = sugarBody.trim() + "\n";
+        if(!list.contains(trimmed)) list.add(trimmed);
+    }
+
     public static LibraryIndex withBuiltins(LibraryIndex user, List<String> builtinSugar){
-        if(builtinSugar == null || builtinSugar.isEmpty()) return user;
+        return withBuiltins(user, builtinSugar, null);
+    }
+
+    public static LibraryIndex withBuiltins(LibraryIndex user, List<String> builtinSugar, Map<String, String> overrides){
+        if((builtinSugar == null || builtinSugar.isEmpty()) && (overrides == null || overrides.isEmpty())) return user;
         LibraryIndex merged = new LibraryIndex();
         if(user != null){
             merged.functions.putAll(user.functions);
@@ -638,6 +713,14 @@ public final class SugarFunctions{
                 throw new IllegalArgumentException("internal error: an injected builtin library text has no function definition");
             }
             merged.functions.putAll(index.functions);
+        }
+        if(overrides != null && !overrides.isEmpty()){
+            for(Map.Entry<String, String> entry : overrides.entrySet()){
+                String part = entry.getValue();
+                if(part == null || part.trim().isEmpty()) continue;
+                LibraryIndex index = buildLibrary(readLibrary(part.trim(), true), true);
+                merged.functions.putAll(index.functions);
+            }
         }
         return merged;
     }
@@ -1102,6 +1185,10 @@ public final class SugarFunctions{
             registerExprCalls(whileBegin.conditionExpr, owner, set, index);
         }else if(statement instanceof ForBeginStatement forBegin && forBegin.expressionMode){
             registerExprCalls(forBegin.conditionExpr, owner, set, index);
+        }else if(statement instanceof SugarStatements.PrintFmtStatement fmt){
+            for(String expr : SugarStatements.PrintFmtStatement.extractInterpolations(fmt.template)){
+                registerExprCalls(expr, owner, set, index);
+            }
         }
     }
 
@@ -1453,6 +1540,34 @@ public final class SugarFunctions{
             collectTempToken(call.arguments, function, map);
         }else if(statement instanceof ReturnStatement ret){
             collectTempToken(ret.expr, function, map);
+        }else if(statement instanceof SugarStatements.PrintFmtStatement fmt){
+            for(String expr : SugarStatements.PrintFmtStatement.extractInterpolations(fmt.template)){
+                collectTempsInExpr(expr, function, map);
+            }
+        }
+    }
+
+    private static void collectTempsInExpr(String expr, Function function, Map<String, String> map){
+        if(expr == null || expr.isEmpty()) return;
+        int i = 0, len = expr.length();
+        while(i < len){
+            char c = expr.charAt(i);
+            if(c == '"'){
+                i++;
+                while(i < len){
+                    char sc = expr.charAt(i++);
+                    if(sc == '\\' && i < len) i++;
+                    else if(sc == '"') break;
+                }
+                continue;
+            }
+            if(c == '_' || Character.isLetter(c)){
+                int start = i++;
+                while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                collectTempToken(expr.substring(start, i), function, map);
+                continue;
+            }
+            i++;
         }
     }
 
@@ -1545,6 +1660,25 @@ public final class SugarFunctions{
             if(statement instanceof ReturnStatement ret){
                 ReturnStatement copy = new ReturnStatement();
                 copy.expr = rewriteExpression(ret.expr, map);
+                rewritten.add(copy);
+                continue;
+            }
+            if(statement instanceof SugarStatements.PrintFmtStatement fmt){
+                SugarStatements.PrintFmtStatement copy = new SugarStatements.PrintFmtStatement();
+                StringBuilder tpl = new StringBuilder(fmt.template.length() + 16);
+                for(String[] part : SugarStatements.PrintFmtStatement.parseTemplateParts(fmt.template)){
+                    if("lit".equals(part[0])){
+                        for(int k = 0; k < part[1].length(); k++){
+                            char ch = part[1].charAt(k);
+                            if(ch == '{') tpl.append("{{");
+                            else if(ch == '}') tpl.append("}}");
+                            else tpl.append(ch);
+                        }
+                    }else{
+                        tpl.append('{').append(rewriteExpression(part[1], map)).append('}');
+                    }
+                }
+                copy.template = tpl.toString();
                 rewritten.add(copy);
                 continue;
             }
@@ -1944,6 +2078,14 @@ public final class SugarFunctions{
                 SugarMultiThread.CompileContext mtCtx = SugarMultiThread.activeContext();
                 if(mtCtx == null) throw error("await", i, "requires an active multi-thread compile context");
                 SugarMultiThread.emitAwait(aw, i, prefix, mtCtx, out);
+            }else if(statement instanceof SugarStatements.ConstStatement){
+                // 编译期常量声明卡不产指令；值已由 ConstRegistry 在表达式编译期替换。
+            }else if(statement instanceof SugarStatements.PrintFmtStatement fmt){
+                try{
+                    emitPrintFmt(fmt, prefix, functions, mode, out, ids, strategy, assertEmit);
+                }catch(Exception e){
+                    throw error("printfmt", i, e.getMessage());
+                }
             }else if(statement instanceof ReadStatement read && SpanAccess.isSpan(read.target)){
                 SpanAccess.appendRead(out, read.output, read.target, read.address);
             }else if(statement instanceof WriteStatement write && SpanAccess.isSpan(write.target)){
@@ -2053,6 +2195,66 @@ public final class SugarFunctions{
                     .append(renameDataTemp(op.dest, prefix)).append(' ')
                     .append(renameDataTemp(op.a, prefix)).append(' ')
                     .append(renameDataTemp(op.b, prefix)).append('\n');
+            }
+        }
+    }
+
+    private static void emitPrintFmt(SugarStatements.PrintFmtStatement fmt, String prefix, FunctionSet functions,
+                                     FuncMode mode, StringBuilder out, CallIds ids,
+                                     SugarCompiler.SwitchStrategy strategy, SugarCompiler.AssertEmit assertEmit){
+        List<String[]> parts = SugarStatements.PrintFmtStatement.parseTemplateParts(fmt.template);
+        String pfmtDest = "__ls_" + (prefix == null ? "" : prefix.replace('-', '_')) + "pfmt_v";
+        for(String[] part : parts){
+            if("lit".equals(part[0])){
+                StringBuilder escaped = new StringBuilder(part[1].length() + 4);
+                for(int k = 0; k < part[1].length(); k++){
+                    char ch = part[1].charAt(k);
+                    if(ch == '\\') escaped.append("\\\\");
+                    else if(ch == '"') escaped.append("\\\"");
+                    else if(ch == '\n') escaped.append("\\n");
+                    else if(ch != '\r') escaped.append(ch);
+                }
+                out.append("print \"").append(escaped).append("\"\n");
+            }else{
+                List<ExprCompiler.Line> lines = ExprCompiler.compile(pfmtDest, part[1], null,
+                    assertEmit == SugarCompiler.AssertEmit.emit);
+                if(lines.size() == 1 && lines.get(0) instanceof ExprCompiler.CopyLine copy){
+                    out.append("print ").append(renameDataTemp(copy.src, prefix)).append('\n');
+                }else{
+                    for(ExprCompiler.Line line : lines){
+                        if(line instanceof ExprCompiler.CallLine nested){
+                            ExprCompiler.CallLine renamed = new ExprCompiler.CallLine(nested.name,
+                                renameDataArgs(nested.args, prefix), renameDataTemp(nested.dest, prefix));
+                            expandCallLine(renamed, functions, mode, out, ids, strategy, assertEmit);
+                        }else if(line instanceof ExprCompiler.AssertBoundsLine bounds){
+                            out.append(bounds.withValue(renameDataTemp(bounds.value, prefix)).toText()).append('\n');
+                        }else if(line instanceof ExprCompiler.CopyLine copy){
+                            out.append("set ").append(renameDataTemp(copy.dest, prefix)).append(' ')
+                                .append(renameDataTemp(copy.src, prefix)).append('\n');
+                        }else if(line instanceof ExprCompiler.SelectLine sel){
+                            out.append(sel.rename(token -> renameDataTemp(token, prefix)).toText()).append('\n');
+                        }else if(line instanceof ExprCompiler.RawLine raw){
+                            out.append(raw.toText()).append('\n');
+                        }else if(line instanceof ExprCompiler.SensorLine sensor){
+                            out.append("sensor ").append(renameDataTemp(sensor.dest, prefix)).append(' ')
+                                .append(renameDataTemp(sensor.a, prefix)).append(' ')
+                                .append(renameDataTemp(sensor.b, prefix)).append('\n');
+                        }else if(line instanceof ExprCompiler.ReadLine read){
+                            SpanAccess.appendRead(out, renameDataTemp(read.dest, prefix),
+                                renameDataTemp(read.a, prefix), renameDataTemp(read.b, prefix));
+                        }else if(line instanceof ExprCompiler.WriteLine write){
+                            SpanAccess.appendWrite(out, renameDataTemp(write.value, prefix),
+                                renameDataTemp(write.memory, prefix), renameDataTemp(write.address, prefix));
+                        }else{
+                            ExprCompiler.OpLine op = (ExprCompiler.OpLine)line;
+                            out.append("op ").append(op.op).append(' ')
+                                .append(renameDataTemp(op.dest, prefix)).append(' ')
+                                .append(renameDataTemp(op.a, prefix)).append(' ')
+                                .append(renameDataTemp(op.b, prefix)).append('\n');
+                        }
+                    }
+                    out.append("print ").append(pfmtDest).append('\n');
+                }
             }
         }
     }

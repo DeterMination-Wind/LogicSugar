@@ -559,6 +559,8 @@ public class LogicSugarMod extends Mod{
         LogicIO.allStatements.add(SugarStatements.OffloadDefStatement::new);
         LogicIO.allStatements.add(SugarStatements.AsyncCallStatement::new);
         LogicIO.allStatements.add(SugarStatements.AwaitStatement::new);
+        LogicIO.allStatements.add(SugarStatements.ConstStatement::new);
+        LogicIO.allStatements.add(SugarStatements.PrintFmtStatement::new);
         // The old eight-slot arrayinit card remains parser-compatible for existing carriers,
         // but new programs use the array module's fill(buf, value) operation card instead.
 
@@ -585,19 +587,13 @@ public class LogicSugarMod extends Mod{
         DataModules.registerParsers();
     }
 
-    /** Host (Neon) settings aggregation: function mode, editor conflict, library entry, overlays and
-     *  jump line coloring. Must stay in sync with {@link LogicSugarSettings#setup} - a row missing
-     *  here is a row a bundled user cannot reach at all, which is the bug class the editorConflict
-     *  row below exists to prevent.
-     *
-     *  <p>Deliberate exception: {@code logicsugar.switchStrategy} is registered only in the standalone
-     *  page, so a bundled user is pinned to the {@code auto} default. Unlike editorConflict that
-     *  default is non-destructive - it only selects the cheaper lowering - so the row is left out to
-     *  keep the aggregate settings page shorter. Do not add it here casually, and if either form ever
-     *  changes, update the Neon-side note and the sync assertions in the same change (this repo's rule
-     *  requires a deliberate dual-form gap to be recorded on both sides, not just here). */
+    /** Host (Neon) settings aggregation: full parity with {@link LogicSugarSettings#setup}
+     *  (function mode, switch strategy, debug assert emit, editor conflict, library entry,
+     *  overlays, autocomplete, jump line coloring, and feedback). Must stay in sync with
+     *  {@link LogicSugarSettings#setup} so bundled Neon users can reach every setting. */
     public void bekBuildSettings(SettingsMenuDialog.SettingsTable table){
         table.pref(new LogicSugarSettings.FuncModeSetting(LogicSugarSettings.settingFuncMode, "normal"));
+        table.pref(new LogicSugarSettings.SwitchStrategySetting(LogicSugarSettings.settingSwitchStrategy, "auto"));
         table.pref(new LogicSugarSettings.AssertEmitSetting(LogicSugarSettings.settingAssertEmit, "strip"));
         // Reachable in the aggregate form too: this is the only settings page a Neon user sees, and
         // without it the editor conflict stays stuck on whatever value it happens to hold.
