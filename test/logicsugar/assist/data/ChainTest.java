@@ -165,7 +165,8 @@ public class ChainTest{
             checkLine(textOf(ExprCompiler.compile("x", "cget(c, i)")), textOf(ExprCompiler.compile("x", "c[i]")));
             checkLine(textOf(ExprCompiler.compile("x", "cget(c, i)")), textOf(ExprCompiler.compile("x", "c.get(i)")));
             checkLine(textOf(ExprCompiler.compile("x", "chead(c)")), textOf(ExprCompiler.compile("x", "c.head()")));
-            checkThrowsExpr(() -> ExprCompiler.compile("c[i]", "1"), "indexed assignment to a chain");
+            String csetSugar = textOf(ExprCompiler.compile("c[i]", "1"));
+            check(csetSugar.contains("funccall __ls_builtin_chnset"), "c[i] = 1 should lower to chain_set: " + csetSugar);
             checkThrowsExpr(() -> ExprCompiler.compile("x", "c.bogus()"), "unknown chain method");
         });
     }

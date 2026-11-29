@@ -8,7 +8,7 @@ LogicSugar 是独立模组，同时也是 Neon 聚合模组的子模组之一（
 
 - `logicsugar.LogicSugarMod#bekBundled`：宿主（Neon）注入时置 `true`。
 - **独立运行**：`init()` 在 `ClientLoadEvent` 后调用 `LogicSugarSettings.setup(true)`，注册自己的 `@logicsugar.settings` 设置分类（函数模式、Switch 分派策略、调试构建、编辑器冲突、函数库入口、单位 flag 显示/按 flag 着色、框选、紧凑卡片、跳转线着色、反馈入口）。
-- **Neon 聚合态**：宿主调用 `bekBuildSettings(SettingsTable)` 把设置行挂进 Neon 总设置页；模组自建分类被整体跳过（`if(!bekBundled)`），避免重复条目。注意 `bekBuildSettings` 当前聚合的是函数模式、调试构建、编辑器冲突、函数库入口、单位 flag 显示/按 flag 着色、框选、紧凑卡片、跳转线着色与底部的反馈入口；`SwitchStrategySetting` 只在独立态的 `build()` 中注册。
+- **Neon 聚合态**：宿主调用 `bekBuildSettings(SettingsTable)` 把设置行挂进 Neon 总设置页；模组自建分类被整体跳过（`if(!bekBundled)`），避免重复条目。注意 `bekBuildSettings` 当前聚合的设置行与独立态 `build()` 保持一致（含函数模式、Switch 分派策略 `SwitchStrategySetting`、调试构建、编辑器冲突、函数库入口、单位 flag 显示/按 flag 着色、框选、紧凑卡片、跳转线着色与底部的反馈入口）。
 
 除设置入口外，两种形态的行为完全一致；不存在单独的聚合分支代码。
 
