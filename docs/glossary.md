@@ -138,7 +138,7 @@ lowering 之后对"无条件跳转到无条件跳转"的链做合并，减少冗
 哈希表 `map_erase` 的删除策略：只把 key 槽写成 NaN 标记、value 槽保留原值。探测是整表环形扫描，墓碑不会截断探测链，因此无需回填/重插。空槽判定用 `op strictEqual`（NaN 存回内存后是 null 对象，`equal` 会把数字 0 与 null 判等）。
 
 ### 记录（record）
-`record <name> <f1>…<f8>` 声明卡定义的纯编译期结构：字段降级为普通变量 `<name>_<field>`（用户可见），成员读 `p.f1` 为 `op add <tmp> p_f1 0`、成员写 `p.f1 = expr` 为 `op add p_f1 <value> 0`。只有已声明为 record 的变量名才走成员展开，其余成员访问保持原版 sensor 语义。
+`record <name> <f1>…<f8>` 声明卡定义的纯编译期结构：字段降级为普通变量 `<name>_<field>`（用户可见）；v5 起成员读 `p.f1` 降级为 `set <tmp> p_f1`、成员写 `p.f1 = expr` 降级为 `set p_f1 <value>`（完整保留对象/字符串/`null`）。只有已声明为 record 的变量名才走成员展开，其余成员访问保持原版 sensor 语义。
 
 ### 哈希表（map）
 `map <name> <memory> <base> <capacity>` 声明的开放寻址哈希表：键区 `[base, base+capacity)`、值区 `[base+capacity, base+2*capacity)`，`hash = abs(key) % capacity` 线性探测。首次使用前必须 `map_clear(m)`（未初始化槽读回 0 会被当作已占用 key=0）；不支持字符串键。
@@ -159,7 +159,7 @@ lowering 之后对"无条件跳转到无条件跳转"的链做合并，减少冗
 
 ### 方法糖 / 下标糖（method / index sugar）
 
-Expr 模式下把只读 getter intrinsic 写得更像语言原生访问：`list[i]` → `vector_at(list, i)`、`stack.top()` → `stack_top(stack)`、`bitset.test(i)` → `bitset_test(bitset, i)`、`chain.head()` → `chain_head(chain)` 等。解析为 `ExprCompiler.Method` / `Index` 节点后，由 `ExprIntrinsics.Provider.kindOf` / `methodIntrinsic` / `indexIntrinsic` 按接收者的已声明结构类型解析；只映射无注入函数的 getter，因此可达性分析 `collectCalls` 直接跳过方法节点。已声明数组优先于同名结构的 `[i]`。下标糖只读，赋值必须用 `vector_set` / `bitset_set` / `chain_set`。
+Expr 模式下把只读 getter intrinsic 写得更像语言原生访问：`list[i]` → `vector_at(list, i)`、`stack.top()` → `stack_top(stack)`、`bitset.test(i)` → `bitset_test(bitset, i)`、`chain.head()` → `chain_head(chain)` 等。解析为 `ExprCompiler.Method` / `Index` 节点后，由 `ExprIntrinsics.Provider.kindOf` / `methodIntrinsic` / `indexIntrinsic` 按接收者的已声明结构类型解析；覆盖纯展开 getter 与走注入函数的 getter（如 `map_get`、`set_contains`、`vector_find`、`bitset_count`、`chain_next`、`chain_len`），可达性分析阶段由 `DataModules.declaredKinds` + `ExprIntrinsics.enterDeclaredKinds` 统一登记对应的内置函数。已声明数组优先于同名结构的 `[i]`。下标糖只读，赋值必须用 `vector_set` / `bitset_set` / `chain_set`。
 
 ### 函数库（function library）
 全局函数文件 `<game data>/mods/config/LogicSugar/functions.txt`，只含 `funcdef … blockend` 对，所有处理器共享。损坏时按函数逐个抢救为部分索引；在处理器编辑器内直接编辑，关闭自动校验保存。库文件不受处理器 1000 条上限约束，当前上限为 `SugarFunctions.libraryInstructionLimit`（10000 条语句）；库文本统一走 `SugarFunctions.readLibrary` 解析（临时抬高 `LExecutor.maxInstructions` 后还原），超限由 `libraryOverLimit` 在保存/打开编辑时明确拒绝；处理器仍然只保存 ≤1000 条，只嵌入被调用到的函数子集。

@@ -1,7 +1,9 @@
 package logicsugar.assist.expr;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -27,6 +29,7 @@ public final class SugarConstants{
     private SugarConstants(){}
 
     private static final Map<String, Double> VALUES;
+    private static final List<String> CANONICAL_NAMES;
 
     /** Getter calls that must only appear where the expression compiler expands them. */
     private static final String[] RESERVED_CALLS = {
@@ -36,40 +39,48 @@ public final class SugarConstants{
     };
     static{
         Map<String, Double> values = new LinkedHashMap<>();
+        List<String> names = new ArrayList<>();
 
         // Unit family enum (see UnitIntrinsics for the logic-id table).
-        put(values, "@__UNKNOWN__", 0);
-        put(values, "@__GROUND__", 1);
-        put(values, "@__AIR__", 2);
-        put(values, "@__NAVAL__", 3);
-        put(values, "@__TANK__", 4);
-        put(values, "@__MECH__", 5);
-        put(values, "@__SHIP__", 6);
-        put(values, "@__SUPPORT__", 7);
-        put(values, "@__CORE__", 8);
+        put(values, names, "@__UNKNOWN__", 0);
+        put(values, names, "@__GROUND__", 1);
+        put(values, names, "@__AIR__", 2);
+        put(values, names, "@__NAVAL__", 3);
+        put(values, names, "@__TANK__", 4);
+        put(values, names, "@__MECH__", 5);
+        put(values, names, "@__SHIP__", 6);
+        put(values, names, "@__SUPPORT__", 7);
+        put(values, names, "@__CORE__", 8);
 
         // Unit tier enum. 0 is reserved for "unknown" (`@__UNKNOWN__`).
-        put(values, "@__T1__", 1);
-        put(values, "@__T2__", 2);
-        put(values, "@__T3__", 3);
-        put(values, "@__T4__", 4);
-        put(values, "@__T5__", 5);
+        put(values, names, "@__T1__", 1);
+        put(values, names, "@__T2__", 2);
+        put(values, names, "@__T3__", 3);
+        put(values, names, "@__T4__", 4);
+        put(values, names, "@__T5__", 5);
 
         // Planet/faction enum returned by unit_planet().
-        put(values, "@__SERPULO__", 1);
-        put(values, "@__EREKIR__", 2);
+        put(values, names, "@__SERPULO__", 1);
+        put(values, names, "@__EREKIR__", 2);
 
         // Engine facts that vanilla does not expose as constants.
-        put(values, "@__EPS__", 1e-6);
-        put(values, "@__TILESIZE__", 8);
-        put(values, "@__TICKS_PER_SECOND__", 60);
-        put(values, "@__SECONDS_PER_TICK__", 1.0 / 60.0);
+        put(values, names, "@__EPS__", 1e-6);
+        put(values, names, "@__TILESIZE__", 8);
+        put(values, names, "@__TICKS_PER_SECOND__", 60);
+        put(values, names, "@__SECONDS_PER_TICK__", 1.0 / 60.0);
 
         VALUES = Collections.unmodifiableMap(values);
+        CANONICAL_NAMES = Collections.unmodifiableList(names);
     }
 
-    private static void put(Map<String, Double> values, String name, double value){
+    private static void put(Map<String, Double> values, List<String> names, String name, double value){
         values.put(name.toLowerCase(Locale.ROOT), value);
+        names.add(name);
+    }
+
+    /** Canonical compile-time constant names in declaration order (for autocomplete). */
+    public static List<String> names(){
+        return CANONICAL_NAMES;
     }
 
     /** Constant value for {@code token}, or null when it is not registered. Case-insensitive. */

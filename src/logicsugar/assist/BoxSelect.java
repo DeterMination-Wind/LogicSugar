@@ -1767,6 +1767,7 @@ public class BoxSelect{
             maxX = Math.max(maxX, v.x + elem.getWidth());
             maxY = Math.max(maxY, v.y + elem.getHeight());
         }
+        if(minX > maxX) return;
 
         float pad = Scl.scl(4f);
         float x = minX - pad;
@@ -2158,13 +2159,14 @@ public class BoxSelect{
     // ===== 辅助方法 =====
 
     private static List<StatementElem> getSortedSelected(LCanvas canvas){
-        List<StatementElem> sorted = new ArrayList<>(selected);
+        List<StatementElem> sorted = new ArrayList<>(selected.size());
         Seq<Element> children = canvas.statements.getChildren();
-        sorted.sort((a, b) -> {
-            int ia = children.indexOf(a, true);
-            int ib = children.indexOf(b, true);
-            return Integer.compare(ia, ib);
-        });
+        for(int i = 0; i < children.size; i++){
+            Element child = children.get(i);
+            if(child instanceof StatementElem elem && selected.contains(elem)){
+                sorted.add(elem);
+            }
+        }
         return sorted;
     }
 
