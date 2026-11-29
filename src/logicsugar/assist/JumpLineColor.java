@@ -140,7 +140,7 @@ public class JumpLineColor{
 
                 LCanvas.JumpButton button = curve.button;
                 if(button == null) return;
-                LCanvas.StatementElem elem = button.elem;
+                LCanvas.StatementElem elem = mindustry.logic.ClientCompat.jumpButtonElem(button);
                 if(elem == null) return;
                 LStatement st = elem.st;
                 if(st == null) return;

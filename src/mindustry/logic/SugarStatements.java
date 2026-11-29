@@ -319,7 +319,7 @@ public final class SugarStatements{
         public boolean collapsed;
 
         protected void linkControl(Table table){
-            table.add(new TypedJumpButton(this, () -> dest, target -> {
+            table.add(createBeginJumpButton(this, () -> dest, target -> {
                 dest = SugarCanvas.canLink(this, target) ? target : null;
                 SugarCanvas.refreshCurrent();
             }, elem)).size(30f).padRight(4f);
@@ -367,23 +367,23 @@ public final class SugarStatements{
         }
     }
 
-    private static class TypedJumpButton extends JumpButton{
-        private final BeginStatement begin;
-
-        TypedJumpButton(BeginStatement begin, arc.func.Prov<StatementElem> getter, arc.func.Cons<StatementElem> setter, StatementElem elem){
-            super(getter, setter, elem);
-            this.begin = begin;
-            curve = new StructureJumpCurve(this, getter);
-            update(() -> {
-                Color color = SugarCanvas.isValidLink(begin, getter.get()) ? Color.white : Pal.remove;
-                setColor(color);
-                getStyle().imageUpColor = color;
-            });
-        }
+    private static JumpButton createBeginJumpButton(BeginStatement begin, arc.func.Prov<StatementElem> getter,
+                                                    arc.func.Cons<StatementElem> setter, StatementElem elem){
+        JumpButton button = ClientCompat.createJumpButton(getter, setter, elem);
+        button.curve = ClientCompat.hasDynamicJumpHeight()
+            ? new DynamicStructureJumpCurve(button, getter)
+            : new StructureJumpCurve(button, getter);
+        button.update(() -> {
+            Color color = SugarCanvas.isValidLink(begin, getter.get()) ? Color.white : Pal.remove;
+            button.setColor(color);
+            button.getStyle().imageUpColor = color;
+        });
+        return button;
     }
 
+    /** Base jump curve for structured Begin blocks; avoids linking vanilla-only dynamic height APIs on Foo's Client. */
     private static class StructureJumpCurve extends JumpCurve{
-        private final arc.func.Prov<StatementElem> target;
+        protected final arc.func.Prov<StatementElem> target;
 
         StructureJumpCurve(JumpButton button, arc.func.Prov<StatementElem> target){
             super(button);
@@ -393,6 +393,13 @@ public final class SugarStatements{
         @Override
         public void draw(){
             if(target.get() == null) super.draw();
+        }
+    }
+
+    /** Vanilla Mindustry extension that also suppresses dynamic jump-height reservation when linked. */
+    private static final class DynamicStructureJumpCurve extends StructureJumpCurve{
+        DynamicStructureJumpCurve(JumpButton button, arc.func.Prov<StatementElem> target){
+            super(button, target);
         }
 
         @Override
