@@ -25,7 +25,7 @@ LogicSugar 是独立模组，同时也是 Neon 聚合模组的子模组之一（
 
 入口类 `logicsugar.LogicSugarMod`（`mod.json` 的 `main`），初始化流程：
 
-1. **注册语句**：`registerStatements()` 把 18 种 `SugarStatements` 卡片（`ForBegin` / `WhileBegin` / `SwitchBegin` / `IfBegin` / `Case` / `Default` / `ElseIf` / `Else` / `Break` / `Continue` / `BlockEnd` / `FuncDef` / `FuncCall` / `Return` / `Array` / `Matrix` / `ArrayInit` / `Span`）加入 `LogicIO.allStatements`；随后注册数据子系统模块（`DataModules.register(new ArrayBulkModule/RecordModule/ContainerModule/BitsetModule/MapModule/SetModule/ListHeapModule/ChainModule())`，同时注册表达式 intrinsic provider），再调用 `SugarStatements.installParsers()` 与 `DataModules.registerParsers()` 向 `LAssembler.customParsers` 注册全部 token 解析器（含 `forend` / `whileend` / `switchend` 三个旧开发版本标记的只读兼容，以及 `record` / `stack` / `queue` / `deque` / `bitset` / `map` / `uset` / `list` / `heap` / `chain` 十张数据声明卡）。整个 `registerStatements()` 由静态 `registered` 守卫，重复 `init()` 不会重复添加卡片或解析器。这是与反编译器、自测共享的唯一注册点。
+1. **注册语句**：`registerStatements()` 把 21 种 `SugarStatements` 卡片（`ForBegin` / `WhileBegin` / `SwitchBegin` / `IfBegin` / `Case` / `Default` / `ElseIf` / `Else` / `Break` / `Continue` / `BlockEnd` / `FuncDef` / `FuncCall` / `Return` / `Array` / `Matrix` / `Span` / `UnitBind` / `UnitNext` / `UnitForBegin` / `UnitFree`；`ArrayInit` 已退出加号菜单、仅保留解析兼容）加入 `LogicIO.allStatements`；随后注册数据子系统模块（`DataModules.register(new ArrayBulkModule/RecordModule/ContainerModule/BitsetModule/MapModule/SetModule/ListHeapModule/ChainModule())`，同时注册表达式 intrinsic provider），再调用 `SugarStatements.installParsers()` 与 `DataModules.registerParsers()` 向 `LAssembler.customParsers` 注册全部 token 解析器（含 `forend` / `whileend` / `switchend` 三个旧开发版本标记的只读兼容，以及 `record` / `stack` / `queue` / `deque` / `bitset` / `map` / `uset` / `list` / `heap` / `chain` 十张数据声明卡）。整个 `registerStatements()` 由静态 `registered` 守卫，重复 `init()` 不会重复添加卡片或解析器。这是与反编译器、自测共享的唯一注册点。
 2. **接管编辑器**：`ClientLoadEvent` 后把 `Vars.ui.logic` 换成 `SugarLogicDialog`（构造函数内使用 `SugarCanvas`）。替换前把旧对话框上除 canvas/buttons 外的子元素（如 MindustryX 的逻辑辅助浮层）按 z 顺序迁移到新对话框。
 3. **挂辅助功能**：`BoxSelect.init()`（框选）、`ExprHook.init()`（表达式语句）、`VarDisplayFilter.init()`（隐藏 `__ls_*` 内部变量）、`UnitFlags.init()`（单位 flag 叠加），并注册关闭对话框时清空跳转线着色缓存。调试行解析器不在这里注册，见下面「MDT 调试行直通」。
 
@@ -102,7 +102,7 @@ LogicSugar 是独立模组，同时也是 Neon 聚合模组的子模组之一（
 | 列表 | `list <name> <memory> <base> <size>` | `vector_push_back` `vector_at` `vector_set` `vector_insert` `vector_erase` `vector_find` `vector_size` | `read` / `write` + `__ls_lst_<name>_count` |
 | 堆（小顶） | `heap <name> <memory> <base> <size>` | `heap_push` `heap_pop` `heap_size` | `read` / `write` + `__ls_hep_<name>_count` |
 | 链表 | `chain <name> <memory> <base> <size>` | `chain_init` `chain_clear` `chain_alloc` `chain_free` `chain_get` `chain_set` `chain_next` `chain_link` `chain_set_head` `chain_head` `chain_len` | 节点 i 的值槽 `base+2*i`、next 槽 `base+2*i+1`（`next = -1` 为链尾）；`read` / `write` + `__ls_chn_<name>_head/_free` |
-| span | 卡片上写成 `mem = cell1 + cell3 + cell2`；存档是 `span <name> "<expr>"` | 把这个名字当作一块内存来 `read`/`write`，或让上面的内存结构声明在这个名字上 | 见上一节「多格 span」。`record` 不包含 |
+| span | 卡片上写成 `mem = cell1 + cell3 + cell2`；存档是 `span <name> "<expr>"` | 把这个名字当作一块内存来 `read`/`write`，或用于 `array`/`matrix` 下标访问 | 见上一节「多格 span」。`record` 不包含；所有非 `spanread`/`spanwrite` 的 `__ls_builtin_*` 调用均会拒绝 span |
 
 - **getter 语法糖（只读）**：已声明结构在 Expr 模式下可用下标/方法写法替代 getter intrinsic——`list` 的 `l[i]` / `l.get(i)`，`list`/`heap` 的 `.size()`/`.length()`/`.count()`，`stack` 的 `.top()`/`.peek()`，`queue` 的 `.front()`/`.peek()`，`deque` 的 `.front()`/`.back()`，`bitset` 的 `b[i]`/`.test(i)`/`.get(i)`，`chain` 的 `c[i]`/`.get(i)`/`.head()`。实现走 `ExprIntrinsics.Provider` 的 `kindOf` / `methodIntrinsic` / `indexIntrinsic` 扩展点，由 `compileNode(Method)` / `compileNode(Index)` 分派；语义与对应 intrinsic 完全一致，已声明数组优先于同名结构的 `[i]`。映射覆盖只读 getter，既包括无注入函数的 `vector_at` / `stack_top` / `bitset_test` / `chain_get` / `chain_head` / `*size`，也包括走注入函数的 `map_get` / `set_contains` / `vector_find` / `bitset_count` / `chain_next` / `chain_len`。`SugarCompiler.compile` 在 `analyze` 之前用 `DataModules.declaredKinds(statements)` 安装轻量声明表；`collectCallNodes` 据此把方法/下标解析成 intrinsic 并发出 root-intrinsic `CallSite`，`registerExprCalls` 再用 `calleesOfRoot` 登记 `__ls_builtin_*` 可达性（否则 normal 模式会漏 hoist）。下标糖只读：`l[i] = v` 显式报编译错误并提示使用 `vector_set` / `bitset_set` / `chain_set`，避免静默降级为 `write <v> l <i>`。
 
@@ -387,10 +387,11 @@ bump 到新上游版本时按序执行：
 src/logicsugar/           模组侧：入口与编辑器所有权判定（LogicSugarMod）、设置、函数库、FunctionLibraryDialog
 src/logicsugar/assist/    编辑器辅助：BoxSelect、StatementClipboard、JumpLineColor、VarDisplayFilter、MlogLint、
                           VarClipboard、TextWrap/SugarTooltip、UnitFlags、EditHistory、InstructionBudget
-src/logicsugar/assist/expr/  表达式子系统：ExprCompiler、ExprStatement、ExprHook、ArrayRegistry、
-                          ShortCircuitCompiler、ExprIntrinsics 与各数据结构的 *Intrinsics
-src/logicsugar/assist/data/  数据子系统：DataModule/DataModules/DataDeclaration 框架（含 paletteColumn 栏位查询）+
-                          ArrayBulkModule、RecordModule、ContainerModule、BitsetModule、MapModule、SetModule、ListHeapModule
+src/logicsugar/assist/expr/  表达式子系统：ExprCompiler、ExprStatement、ExpressionEditor、ExprTextImport、ExprHook、
+                          ArrayRegistry、SpanAccess、SugarConstants、UnitIntrinsics、ShortCircuitCompiler、ExprIntrinsics 与各 *Intrinsics
+src/logicsugar/assist/data/  数据子系统：DataModule/DataModules/DataDeclaration/DataCallStatement 框架（含 paletteColumn 栏位查询）+
+                          ArrayBulkModule、RecordModule、ContainerModule、BitsetModule、MapModule、SetModule、ListHeapModule、ChainModule
+src/logicsugar/assist/autocomplete/ 编辑器自动补全：CompletionItem、CaretContext、ProgramSymbolIndex、CompletionEngine、AutocompleteController
 src/mindustry/logic/      与游戏同包名的扩展层：SugarCompiler、SugarDecompiler、SugarStatements、SugarDebugLines、
                           SugarCanvas、SugarLogicDialog、SugarCoexist、SugarFunctions、
                           RecoveryPredicate、MlogCFG

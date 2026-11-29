@@ -1671,16 +1671,16 @@ public final class SugarCompiler{
      *  nesting without changing the lowered instruction stream, so comparing the carrier
      *  Base64 would reject programs whose structure is still faithful.</p> */
     public static boolean matchesStoredStream(String recompiled, String stored){
+        String left;
         try{
-            String left = executableStream(recompiled);
+            left = executableStream(recompiled);
             String right = executableStream(stored);
             if(left.equals(right)) return true;
         }catch(RuntimeException ignored){
             return false;
         }
         try{
-            return executableStream(recompiled)
-                .equals(executableStream(threadAlwaysJumpTargets(stored)));
+            return left.equals(executableStream(threadAlwaysJumpTargets(stored)));
         }catch(RuntimeException ignored){
             return false;
         }
@@ -1701,14 +1701,16 @@ public final class SugarCompiler{
     private static String canonicalizeCopies(String stream){
         StringBuilder out = new StringBuilder(stream.length());
         for(String line : stream.replace("\r\n", "\n").split("\n", -1)){
-            String[] tokens = line.trim().split("\\s+");
-            if(tokens.length == 5 && tokens[0].equals("op") && tokens[1].equals("add")
-                && tokens[4].equals("0")){
-                out.append("set ").append(tokens[2]).append(' ').append(tokens[3]);
-            }else{
-                out.append(line);
+            String trimmed = line.trim();
+            if(trimmed.startsWith("op add ") && trimmed.endsWith(" 0")){
+                String[] tokens = trimmed.split("\\s+");
+                if(tokens.length == 5 && tokens[0].equals("op") && tokens[1].equals("add")
+                    && tokens[4].equals("0")){
+                    out.append("set ").append(tokens[2]).append(' ').append(tokens[3]).append('\n');
+                    continue;
+                }
             }
-            out.append('\n');
+            out.append(line).append('\n');
         }
         return out.toString();
     }

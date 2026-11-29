@@ -69,6 +69,7 @@ public final class LogicSugarSettings{
         addUnitFlagsPref(table);
         addBoxSelectPrefs(table);
         addCompactCardsPref(table);
+        addAutocompletePref(table);
         if(includeJumpLines){
             logicsugar.assist.JumpLineColor.buildSettings(table);
         }
@@ -90,7 +91,7 @@ public final class LogicSugarSettings{
      * "Reset to Defaults" button: that calls {@code SettingsTable.rebuild()}, which re-runs
      * {@code add()} for every setting and builds a fresh tooltip from the same field.</p>
      */
-    private static void reflowDescriptions(SettingsMenuDialog.SettingsTable table){
+    static void reflowDescriptions(SettingsMenuDialog.SettingsTable table){
         try{
             boolean changed = false;
             for(SettingsMenuDialog.SettingsTable.Setting setting : table.getSettings()){
@@ -120,6 +121,11 @@ public final class LogicSugarSettings{
         table.checkPref(mindustry.logic.SugarCanvas.settingCompactCards, true, b -> {
             mindustry.logic.SugarCanvas.refreshLayoutSpace();
         });
+    }
+
+    /** Checkbox for VSCode-style Expr member & variable autocomplete popup. */
+    static void addAutocompletePref(SettingsMenuDialog.SettingsTable table){
+        table.checkPref(logicsugar.assist.autocomplete.AutocompleteController.settingEnabled, true);
     }
 
     /** Checkboxes for BoxSelect drag behavior (Ctrl+click copy and Ctrl+drag copy). */
@@ -153,6 +159,7 @@ public final class LogicSugarSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
+            current = Core.settings.getString(name, def);
             // single-cell row: the settings table is a grid, so splitting title/control
             // into two cells would get pushed right past the panel by the wide vanilla rows.
             // The button uses minWidth, never a fixed width: the value label (e.g. English
@@ -191,6 +198,7 @@ public final class LogicSugarSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
+            current = Core.settings.getString(name, def);
             // single-cell row: the settings table is a grid, so splitting title/control
             // into two cells would get pushed right past the panel by the wide vanilla rows.
             // The button uses minWidth, never a fixed width: the value label (e.g. English
@@ -229,6 +237,7 @@ public final class LogicSugarSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
+            current = Core.settings.getString(name, def);
             // single-cell row: the settings table is a grid, so splitting title/control
             // into two cells would get pushed right past the panel by the wide vanilla rows.
             // The button uses minWidth, never a fixed width: the value label (e.g. English
@@ -268,6 +277,7 @@ public final class LogicSugarSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
+            current = Core.settings.getString(name, def);
             // single-cell row for the same grid alignment reason as FuncModeSetting
             addDesc(table.table(box -> {
                 box.left();

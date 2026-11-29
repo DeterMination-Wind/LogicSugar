@@ -105,8 +105,16 @@ public final class MlogLint{
         add(result, unknownOp(line, tokens));
         add(result, assignToLiteral(line, tokens));
         add(result, emptyJumpCondition(line, tokens));
-        add(result, selfJump(line, tokens));
-        add(result, jumpOutOfRange(line, tokens, lineCount));
+        Integer target = jumpTarget(tokens);
+        if(target != null){
+            if(target.intValue() == line){
+                result.add(warn(line, Severity.WARNING, "self-jump",
+                    "jump " + target + " targets its own instruction (infinite loop)"));
+            }else if(target.intValue() < 0 || target.intValue() >= lineCount){
+                result.add(warn(line, Severity.WARNING, "jump-out-of-range",
+                    "jump target " + target + " is outside the program (valid targets 0.." + (lineCount - 1) + ")"));
+            }
+        }
         return result;
     }
 
@@ -122,16 +130,16 @@ public final class MlogLint{
         switch(tokens[0]){
             case "set":
                 return tokens.length == 3 ? null
-                    : badArgs(line, "set", "'set <to> <from>'", 3);
+                    : badArgs(line, "set", "'set <to> <from>'", tokens.length);
             case "op":
                 return tokens.length == 5 ? null
-                    : badArgs(line, "op", "'op <operator> <dest> <a> <b>'", 5);
+                    : badArgs(line, "op", "'op <operator> <dest> <a> <b>'", tokens.length);
             case "sensor":
                 return tokens.length == 4 ? null
-                    : badArgs(line, "sensor", "'sensor <to> <from> <type>'", 4);
+                    : badArgs(line, "sensor", "'sensor <to> <from> <type>'", tokens.length);
             case "end":
                 return tokens.length == 1 ? null
-                    : badArgs(line, "end", "'end'", 1);
+                    : badArgs(line, "end", "'end'", tokens.length);
             case "jump":
                 if(tokens.length == 2 || tokens.length == 5) return null;
                 // 3-4 tokens: reported by emptyJumpCondition, not double-reported here

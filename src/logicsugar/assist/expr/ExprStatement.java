@@ -12,6 +12,7 @@ import arc.util.*;
 import mindustry.logic.*;
 import mindustry.logic.LExecutor.*;
 import mindustry.logic.LStatements.*;
+import logicsugar.assist.autocomplete.AutocompleteController;
 import mindustry.ui.Styles;
 
 import java.util.*;
@@ -42,8 +43,16 @@ public class ExprStatement extends LStatement{
     /** 上次编译的语句链（用于 fallback、行号计算和调试） */
     public transient List<ExprCompiler.Line> lastOps;
 
+    /** 上次尝试编译的表达式快照（避免未编译成功时每帧重复抛异常） */
+    public transient String lastAttemptedExpr = null;
+
     /** 上次编译的错误消息（null = 无错误）。作为字段保持，避免 build() 重建时丢失错误状态 */
     public transient String lastError = null;
+
+    /** 与结构引导线一致的六色调色板（常量复用，避免每次高亮分配） */
+    private static final String[] BRACKET_PALETTE = {
+        "#66c2ff", "#ffb45c", "#79d98b", "#d58cff", "#ffe066", "#ff7f91"
+    };
 
     /**
      * 表达式卡的自描述标记：{@code # @ls-expr-card <dest> "<expr>"}，写在卡片展开行的
@@ -180,11 +189,14 @@ public class ExprStatement extends LStatement{
                 exprLabel.setColor(Color.white);
                 errorLabel.visible = false;
             }
-            exprLabel.setText(ExprStatement.highlight(expr));
+            if(exprLabel.visible){
+                exprLabel.setText(ExprStatement.highlight(expr));
+            }
         };
         updateLabel.run();
 
         TextField exprField = new TextField(expr);
+        exprField.userObject = AutocompleteController.EXPR_FIELD_MARKER;
         exprField.setStyle(Styles.nodeField);
         exprField.setMessageText("expr");
         // 允许所有字符（含空格、运算符），不走 LStatement.field() 的 sanitize
@@ -192,8 +204,9 @@ public class ExprStatement extends LStatement{
         exprField.setMaxLength(0);
         exprField.changed(() -> {
             expr = exprField.getText();
+            lastAttemptedExpr = expr;
             try{
-                lastOps = ExprCompiler.compile(dest, expr);
+                lastOps = ExprCompiler.compile(dest, expr, functionChecker());
                 lastError = null;
             }catch(Exception e){
                 // 输入中的语法错误，保留旧 lastOps，记录错误消息
@@ -240,6 +253,7 @@ public class ExprStatement extends LStatement{
                     return true;
                 }
                 exprField.setText(expr);
+                exprField.setCursorPosition(expr == null ? 0 : expr.length());
                 exprLabel.visible = false;
                 exprLabel.touchable = Touchable.disabled;
                 exprField.visible = true;
@@ -254,7 +268,8 @@ public class ExprStatement extends LStatement{
         // 失焦检测：TextField 失焦时切回 Label 显示
         final boolean[] wasFocused = {false};
         exprField.update(() -> {
-            boolean focused = Core.scene.getKeyboardFocus() == exprField;
+            boolean focused = Core.scene.getKeyboardFocus() == exprField
+                || AutocompleteController.isHolding(exprField);
             if(wasFocused[0] && !focused){
                 exprField.visible = false;
                 exprField.touchable = Touchable.disabled;
@@ -279,7 +294,7 @@ public class ExprStatement extends LStatement{
         try{
             List<ExprCompiler.Token> tokens = ExprCompiler.tokenize(expr);
             // 与结构引导线一致的六色调色板；每个深度从对应颜色开始，同层兄弟继续循环。
-            String[] bracketPalette = {"#66c2ff", "#ffb45c", "#79d98b", "#d58cff", "#ffe066", "#ff7f91"};
+            String[] bracketPalette = BRACKET_PALETTE;
             String unmatchedBracketColor = "#ff5555";
             Map<Integer, Integer> bracketColors = new HashMap<>();
             Map<Integer, Integer> nextSiblingColor = new HashMap<>();

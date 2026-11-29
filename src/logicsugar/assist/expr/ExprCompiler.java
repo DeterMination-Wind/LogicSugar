@@ -107,6 +107,17 @@ public class ExprCompiler{
         privilegedSensors = previous;
     }
 
+    /** Read-only view of all built-in math function names (unary + binary). */
+    public static Set<String> knownMathFunctions(){
+        return Collections.unmodifiableSet(KNOWN_FUNCS);
+    }
+
+    /** Read-only view of canonical LAccess sensor member names for autocomplete. */
+    public static Collection<String> sensorMemberNames(boolean privileged){
+        Map<String, String> members = privileged ? PRIVILEGED_SENSOR_MEMBERS : SENSOR_MEMBERS;
+        return Collections.unmodifiableCollection(members.values());
+    }
+
     /** 成员名 → LAccess 规范名（大小写不敏感，容忍前导 @）；未知属性返回 null。 */
     static String resolveMember(String prop){
         String name = prop;

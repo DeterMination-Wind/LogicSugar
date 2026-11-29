@@ -153,6 +153,19 @@ public final class ExprIntrinsics{
         providers.add(provider);
     }
 
+    /** All registered intrinsic call names (canonical casing, for autocomplete). */
+    public static List<String> registeredCallNames(){
+        List<String> out = new ArrayList<>();
+        for(Provider provider : providers){
+            String[] names = provider.callNames();
+            if(names == null) continue;
+            for(String n : names){
+                if(n != null && !n.isEmpty()) out.add(n);
+            }
+        }
+        return out;
+    }
+
     /** 是否存在注册了该名字（不区分大小写、不考虑遮蔽）的 intrinsic。 */
     public static boolean isIntrinsic(String name){
         return name != null && providerFor(name) != null;

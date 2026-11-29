@@ -743,9 +743,17 @@ public final class SugarDecompiler{
             // append-off lowering reproduces its instruction stream. Without this dimension the
             // gate rejected every such program as soon as the candidate contained one structure,
             // and the whole vanilla view stayed flat.
+            boolean hasFuncs = candidate.contains("funcdef") || candidate.contains("funccall");
+            SugarCompiler.FuncMode[] modes = hasFuncs
+                ? SugarCompiler.FuncMode.values()
+                : new SugarCompiler.FuncMode[]{SugarCompiler.FuncMode.normal};
+            boolean hasSwitch = candidate.contains("switchbegin");
+            SugarCompiler.SwitchStrategy[] strategies = hasSwitch
+                ? SugarCompiler.SwitchStrategy.values()
+                : new SugarCompiler.SwitchStrategy[]{SugarCompiler.SwitchStrategy.auto};
             for(boolean entrySkip : new boolean[]{true, false}){
-                for(SugarCompiler.FuncMode mode : SugarCompiler.FuncMode.values()){
-                    for(SugarCompiler.SwitchStrategy strategy : SugarCompiler.SwitchStrategy.values()){
+                for(SugarCompiler.FuncMode mode : modes){
+                    for(SugarCompiler.SwitchStrategy strategy : strategies){
                         for(SugarCompiler.AssertEmit emit : emitShapes){
                             try{
                                 String compiled = entrySkip

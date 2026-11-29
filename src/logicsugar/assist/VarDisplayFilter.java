@@ -66,8 +66,8 @@ import java.util.Map;
 public final class VarDisplayFilter{
     public static final String settingHideVars = "logicsugar.hideVars";
 
-    /** Seconds between sweeps; cheap enough to be invisible, fast enough to feel instant. */
-    private static final float sweepInterval = 0.5f;
+    /** Ticks between sweeps (Time.delta is 60fps ticks, so 30f ≈ 0.5s). */
+    private static final float sweepInterval = 30f;
 
     private static Field allVarsField;
     private static boolean allVarsChecked;
