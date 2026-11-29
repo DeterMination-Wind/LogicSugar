@@ -174,13 +174,13 @@ public final class PreconditionGuard{
     private static void registerDeclaration(LStatement statement, Map<String, Tracked> declared){
         if(statement instanceof MapModule.MapStatement card){
             String name = cleanName(card.map);
-            if(name != null) declared.putIfAbsent(name, new Tracked(name, Kind.MAP));
+            if(name != null && !declared.containsKey(name)) declared.put(name, new Tracked(name, Kind.MAP));
         }else if(statement instanceof SetModule.USetStatement card){
             String name = cleanName(card.uset);
-            if(name != null) declared.putIfAbsent(name, new Tracked(name, Kind.USET));
+            if(name != null && !declared.containsKey(name)) declared.put(name, new Tracked(name, Kind.USET));
         }else if(statement instanceof ChainModule.ChainDeclStatement card){
             String name = cleanName(card.name);
-            if(name != null) declared.putIfAbsent(name, new Tracked(name, Kind.CHAIN));
+            if(name != null && !declared.containsKey(name)) declared.put(name, new Tracked(name, Kind.CHAIN));
         }
     }
 

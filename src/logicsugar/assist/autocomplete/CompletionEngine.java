@@ -68,7 +68,7 @@ public final class CompletionEngine{
         }
 
         if(results.isEmpty()) return Collections.emptyList();
-        results.sort(ORDER);
+        java.util.Collections.sort(results, ORDER);
         if(results.size() > MAX_RESULTS){
             return new ArrayList<>(results.subList(0, MAX_RESULTS));
         }

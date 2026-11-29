@@ -157,8 +157,12 @@ public final class ProgramDiagnostics{
         // 3. Uninitialized map / uset / chain detection.
         checkUninitialized(decls, statements, exprSnippets, result);
 
-        result.sort(Comparator.comparingInt(Diagnostic::statementIndex)
-            .thenComparingInt(d -> severityOrder(d.severity())));
+        Collections.sort(result, new Comparator<Diagnostic>(){
+            @Override public int compare(Diagnostic a, Diagnostic b){
+                int c = Integer.compare(a.statementIndex(), b.statementIndex());
+                return c != 0 ? c : Integer.compare(severityOrder(a.severity()), severityOrder(b.severity()));
+            }
+        });
         return result;
     }
 
@@ -171,7 +175,7 @@ public final class ProgramDiagnostics{
         Map<String, String> trackedKinds = new HashMap<>();
         for(Decl decl : decls){
             if("map".equals(decl.kind) || "uset".equals(decl.kind) || "chain".equals(decl.kind)){
-                trackedKinds.putIfAbsent(decl.name, decl.kind);
+                if(!trackedKinds.containsKey(decl.name)) trackedKinds.put(decl.name, decl.kind);
             }
         }
         if(trackedKinds.isEmpty()) return;
@@ -340,11 +344,11 @@ public final class ProgramDiagnostics{
 
     private static void collectExprSnippets(String line, String[] tokens, List<String> snippets){
         String kind = tokens[0];
-        if("ifbegin".equals(kind) || "whilebegin".equals(kind) || "elseif".equals(kind)){
+        if(("ifbegin".equals(kind) || "ifbeginc".equals(kind)) || ("whilebegin".equals(kind) || "whilebeginc".equals(kind)) || ("elif".equals(kind) || "elseif".equals(kind))){
             if(tokens.length >= 3 && isExprModeToken(tokens[1]) && tokens[2].startsWith("\"")){
                 snippets.add(unquote(tokens[2]));
             }
-        }else if("forbegin".equals(kind)){
+        }else if(("forbegin".equals(kind) || "forbeginc".equals(kind))){
             for(int i = 1; i + 1 < tokens.length; i++){
                 if(isExprModeToken(tokens[i]) && tokens[i + 1].startsWith("\"")){
                     snippets.add(unquote(tokens[i + 1]));

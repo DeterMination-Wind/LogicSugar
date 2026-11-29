@@ -39,7 +39,7 @@ public final class SymbolRefactor{
     private static final Set<String> SUB_OPCODE_IDX1 = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "op", "draw", "control", "ucontrol", "lookup", "status", "effect", "setrule",
         "fetch", "getblock", "setblock", "cutscene", "setprop", "makemarker", "setmarker",
-        "playsound", "message", "datacall", "ifbegin", "whilebegin", "elseif"
+        "playsound", "message", "datacall", "ifbegin", "whilebegin", "elif", "elseif"
     )));
 
     private static boolean isProtectedKeywordSlot(String kind, int idx, String tok){
@@ -171,7 +171,7 @@ public final class SymbolRefactor{
     }
 
     private static boolean isQuotedExprSlot(String kind, List<Span> spans, int idx){
-        if("ifbegin".equals(kind) || "whilebegin".equals(kind) || "elseif".equals(kind)){
+        if("ifbegin".equals(kind) || "whilebegin".equals(kind) || "elif".equals(kind) || "elseif".equals(kind)){
             return idx == 2 && spans.size() > 1 && isExprModeToken(spans.get(1).text);
         }
         if("forbegin".equals(kind)){

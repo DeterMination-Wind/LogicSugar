@@ -445,7 +445,7 @@ public final class TsCatalog{
     }
 
     public static boolean isNamespace(String name){
-        return NAMESPACES.containsKey(name) || "Math".equals(name);
+        return NAMESPACES.containsKey(name) || "Math".equals(name) || "std".equals(name);
     }
 
     public static boolean isBuiltinFunction(String name){
@@ -453,7 +453,7 @@ public final class TsCatalog{
     }
 
     public static Map<String, SubcommandSpec> subcommandsOf(String namespace){
-        if("Math".equals(namespace)) return MATH_FUNCTIONS;
+        if("Math".equals(namespace) || "std".equals(namespace)) return MATH_FUNCTIONS;
         return NAMESPACES.get(namespace);
     }
 

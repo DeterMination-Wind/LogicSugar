@@ -1128,4 +1128,10 @@ public class SugarCanvas extends LCanvas{
             this.endIndex = endIndex;
         }
     }
+    /** Detaches any floating autocomplete / escape-preview overlays from Core.scene when the dialog closes. */
+    public void cleanupOverlays(){
+        if(autocomplete != null) autocomplete.cleanup();
+        if(escapePreview != null) escapePreview.cleanup();
+    }
+
 }

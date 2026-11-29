@@ -590,7 +590,7 @@ public final class ParallelDataIntrinsics{
         List<String> all = new ArrayList<>(stmts.size() + 2);
         all.add("funcdef " + name + " " + params + " " + (stmts.size() + 1));
         List<java.util.Map.Entry<String, Integer>> sortedLabels = new ArrayList<>(labels.entrySet());
-        sortedLabels.sort((a, b) -> Integer.compare(b.getKey().length(), a.getKey().length()));
+        java.util.Collections.sort(sortedLabels, (a, b) -> Integer.compare(b.getKey().length(), a.getKey().length()));
         for(String s : stmts){
             String resolved = s;
             if(resolved.indexOf('@') >= 0){
@@ -601,7 +601,7 @@ public final class ParallelDataIntrinsics{
             all.add(resolved);
         }
         all.add("blockend");
-        return String.join("\n", all) + "\n";
+        StringBuilder sb = new StringBuilder(); for(int i = 0; i < all.size(); i++){ if(i > 0) sb.append("\n"); sb.append(all.get(i)); } return sb.append("\n").toString();
     }
 
     private static String workerShellPass(){

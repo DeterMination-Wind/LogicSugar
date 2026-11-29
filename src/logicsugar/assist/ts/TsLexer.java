@@ -20,12 +20,21 @@ public final class TsLexer{
     private TsLexer(){}
 
     public static TsTokenBuffer lex(String source, List<TsDiagnostic> diagnostics){
+        return lex(source, diagnostics, CodeLanguage.TS);
+    }
+
+    public static TsTokenBuffer lex(String source, List<TsDiagnostic> diagnostics, CodeLanguage lang){
         TsTokenBuffer buf = new TsTokenBuffer();
-        lexInto(source, buf, diagnostics);
+        lexInto(source, buf, diagnostics, lang);
         return buf;
     }
 
     public static void lexInto(String source, TsTokenBuffer out, List<TsDiagnostic> diagnostics){
+        lexInto(source, out, diagnostics, CodeLanguage.TS);
+    }
+
+    public static void lexInto(String source, TsTokenBuffer out, List<TsDiagnostic> diagnostics, CodeLanguage lang){
+        CodeLanguage language = lang == null ? CodeLanguage.TS : lang;
         String src = source == null ? "" : source;
         out.reset(src);
         int len = src.length();
@@ -42,6 +51,15 @@ public final class TsLexer{
             if(c == '\n'){
                 i++;
                 out.addLineStart(i);
+                continue;
+            }
+
+            // Python line comment #
+            if(language == CodeLanguage.PYTHON && c == '#'){
+                int start = i;
+                i++;
+                while(i < len && src.charAt(i) != '\n') i++;
+                out.addToken(TsTokenBuffer.COMMENT, start, i);
                 continue;
             }
 
@@ -228,7 +246,7 @@ public final class TsLexer{
                 int start = i;
                 i++;
                 while(i < len && isIdentPart(src.charAt(i))) i++;
-                int kind = classifyWord(src, start, i);
+                int kind = classifyWord(src, start, i, language);
                 out.addToken(kind, start, i);
                 continue;
             }
@@ -248,7 +266,10 @@ public final class TsLexer{
                 case ';': out.addToken(TsTokenBuffer.SEMI, start, ++i); break;
                 case ',': out.addToken(TsTokenBuffer.COMMA, start, ++i); break;
                 case '.': out.addToken(TsTokenBuffer.DOT, start, ++i); break;
-                case ':': out.addToken(TsTokenBuffer.COLON, start, ++i); break;
+                case ':':
+                    if(next == ':'){ i += 2; out.addToken(TsTokenBuffer.COLON_COLON, start, i); }
+                    else{ out.addToken(TsTokenBuffer.COLON, start, ++i); }
+                    break;
                 case '?': out.addToken(TsTokenBuffer.QUESTION, start, ++i); break;
                 case '~': out.addToken(TsTokenBuffer.TILDE, start, ++i); break;
                 case '^': out.addToken(TsTokenBuffer.CARET, start, ++i); break;
@@ -282,6 +303,7 @@ public final class TsLexer{
                 case '-':
                     if(next == '-'){ i += 2; out.addToken(TsTokenBuffer.MINUS_MINUS, start, i); }
                     else if(next == '='){ i += 2; out.addToken(TsTokenBuffer.MINUS_ASSIGN, start, i); }
+                    else if(next == '>'){ i += 2; out.addToken(TsTokenBuffer.THIN_ARROW, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.MINUS, start, i); }
                     break;
                 case '*':
@@ -322,8 +344,40 @@ public final class TsLexer{
         out.buildLineIndex();
     }
 
-    private static int classifyWord(String src, int start, int end){
+    private static int classifyWord(String src, int start, int end, CodeLanguage lang){
         String w = src.substring(start, end);
+        if(lang == CodeLanguage.PYTHON){
+            if("True".equals(w) || "False".equals(w) || "true".equals(w) || "false".equals(w)) return TsTokenBuffer.BOOL;
+            if("None".equals(w) || "null".equals(w)) return TsTokenBuffer.NULL;
+            if("and".equals(w)) return TsTokenBuffer.AND_AND;
+            if("or".equals(w)) return TsTokenBuffer.OR_OR;
+            if("not".equals(w)) return TsTokenBuffer.BANG;
+            if("def".equals(w) || "if".equals(w) || "elif".equals(w) || "else".equals(w)
+                || "while".equals(w) || "for".equals(w) || "in".equals(w) || "match".equals(w)
+                || "case".equals(w) || "return".equals(w) || "break".equals(w) || "continue".equals(w)
+                || "pass".equals(w)){
+                return TsTokenBuffer.KEYWORD;
+            }
+            if("int".equals(w) || "float".equals(w) || "str".equals(w) || "bool".equals(w)
+                || TsCatalog.TYPE_KEYWORDS.contains(w)){
+                return TsTokenBuffer.TYPE_KEYWORD;
+            }
+            return TsTokenBuffer.IDENT;
+        }
+        if(lang == CodeLanguage.CPP){
+            if("true".equals(w) || "false".equals(w)) return TsTokenBuffer.BOOL;
+            if("nullptr".equals(w) || "null".equals(w) || "NULL".equals(w)) return TsTokenBuffer.NULL;
+            if("auto".equals(w) || "const".equals(w) || "if".equals(w) || "else".equals(w)
+                || "while".equals(w) || "for".equals(w) || "switch".equals(w) || "case".equals(w)
+                || "default".equals(w) || "break".equals(w) || "continue".equals(w) || "return".equals(w)){
+                return TsTokenBuffer.KEYWORD;
+            }
+            if("int".equals(w) || "double".equals(w) || "float".equals(w) || "bool".equals(w)
+                || "void".equals(w) || "string".equals(w) || TsCatalog.TYPE_KEYWORDS.contains(w)){
+                return TsTokenBuffer.TYPE_KEYWORD;
+            }
+            return TsTokenBuffer.IDENT;
+        }
         if("true".equals(w) || "false".equals(w)) return TsTokenBuffer.BOOL;
         if("null".equals(w)) return TsTokenBuffer.NULL;
         if(TsCatalog.KEYWORDS.contains(w)) return TsTokenBuffer.KEYWORD;
@@ -352,11 +406,11 @@ public final class TsLexer{
     }
 
     private static boolean isIdentStart(char c){
-        return isAsciiLetter(c) || c == '_' || c == '$';
+        return isAsciiLetter(c) || c == '_' || c == '$' || (c > 127 && Character.isUnicodeIdentifierStart(c));
     }
 
     private static boolean isIdentPart(char c){
-        return isIdentStart(c) || isDigit(c);
+        return isIdentStart(c) || isDigit(c) || (c > 127 && Character.isUnicodeIdentifierPart(c));
     }
 
     private static boolean isTriggerStop(char c){
