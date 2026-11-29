@@ -10,6 +10,7 @@ import logicsugar.assist.data.MapModule;
 import logicsugar.assist.data.SetModule;
 import logicsugar.assist.expr.ExprHook;
 import logicsugar.assist.expr.ExprStatement;
+import logicsugar.assist.tutorial.MiniBlockPreview;
 import logicsugar.assist.tutorial.PreconditionGuard;
 import logicsugar.assist.tutorial.TutorialCatalog;
 import logicsugar.assist.tutorial.TutorialHints;
@@ -203,11 +204,16 @@ public final class TutorialSystemTest{
         check(PreconditionGuard.check(Arrays.asList(mapDecl, methodClear, methodRead)).isEmpty(),
             "Expected no warning after scores.clear()");
 
-        // Case 8: Example snippets in TutorialCatalog must not have inverted datacall/funcdef args
+        // Case 8: Every example snippet in TutorialCatalog must parse cleanly into real Mlog/Sugar LStatements
         for(TutorialCatalog.GuideEntry g : TutorialCatalog.allEntries()){
-            check(!g.exampleCode.contains("datacall map_clear \"scores\" ~"), "Inverted map_clear example");
-            check(!g.exampleCode.contains("datacall set_clear \"seen\" ~"), "Inverted set_clear example");
-            check(!g.exampleCode.contains("funcdef add \"a,b\" -1 value"), "Inverted funcdef example");
+            List<MiniBlockPreview.BlockRow> rows = MiniBlockPreview.parse(g.exampleCode);
+            check(!rows.isEmpty(), "MiniBlockPreview.parse returned empty for topic: " + g.topicId);
+            for(MiniBlockPreview.BlockRow row : rows){
+                check(!(row.statement instanceof LStatements.InvalidStatement),
+                    "InvalidStatement in tutorial example '" + g.topicId + "' at line " + row.index + ": " + g.exampleCode);
+                check(row.depth >= 0, "Negative nesting depth in topic: " + g.topicId);
+                check(row.title != null && !row.title.isEmpty(), "Empty mini-block title in topic: " + g.topicId);
+            }
         }
     }
 

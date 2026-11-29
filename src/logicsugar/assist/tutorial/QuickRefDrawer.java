@@ -10,6 +10,8 @@ import arc.scene.ui.layout.Table;
 import arc.util.Align;
 import logicsugar.assist.L10n;
 import mindustry.Vars;
+import mindustry.logic.SugarCanvas;
+import java.util.ArrayList;
 import mindustry.gen.Icon;
 import mindustry.gen.Tex;
 import mindustry.graphics.Pal;
@@ -164,147 +166,208 @@ public final class QuickRefDrawer{
         dialog.show();
     }
 
-    private static Table buildPanel(TutorialCatalog.GuideEntry entry, Runnable onAddBlock, Runnable onClose, float panelWidth){
-        Table root = new Table(Styles.black8);
-        root.top().left();
-        root.margin(10f);
+    private static Table buildPanel(TutorialCatalog.GuideEntry initialEntry, Runnable onAddBlock, Runnable onClose, float panelWidth){
+        Table host = new Table();
+        host.top().left();
+        List<TutorialCatalog.GuideEntry> history = new ArrayList<>();
+        TutorialCatalog.GuideEntry[] active = {initialEntry};
+        boolean[] showCode = {false};
+        Runnable[] render = {() -> {}};
 
-        float innerWidth = Math.max(200f, panelWidth - 28f);
+        render[0] = () -> {
+            host.clearChildren();
+            TutorialCatalog.GuideEntry entry = active[0];
+            boolean isRootEntry = history.isEmpty();
 
-        if(entry == null){
-            if(onClose != null){
-                root.table(header -> {
-                    header.add("").growX();
-                    header.button(Icon.cancel, Styles.logici, onClose).size(34f).right();
-                }).width(innerWidth).padBottom(6f).row();
+            Table root = new Table(Styles.black8);
+            root.top().left();
+            root.margin(10f);
+
+            float innerWidth = Math.max(200f, panelWidth - 28f);
+
+            if(entry == null){
+                if(onClose != null){
+                    root.table(header -> {
+                        header.add("").growX();
+                        header.button(Icon.cancel, Styles.logici, onClose).size(34f).right();
+                    }).width(innerWidth).padBottom(6f).row();
+                }
+                Label empty = new Label(L10n.text("logicsugar.tutorial.empty", "Select a block to view its quick guide."), Styles.outlineLabel);
+                empty.setWrap(true);
+                empty.setAlignment(Align.center);
+                empty.setColor(Color.lightGray);
+                root.add(empty).width(innerWidth).pad(16f).grow();
+                host.add(root).width(panelWidth).growY().top().left();
+                return;
             }
-            Label empty = new Label(L10n.text("logicsugar.tutorial.empty", "Select a block to view its quick guide."), Styles.outlineLabel);
-            empty.setWrap(true);
-            empty.setAlignment(Align.center);
-            empty.setColor(Color.lightGray);
-            root.add(empty).width(innerWidth).pad(16f).grow();
-            return root;
-        }
 
-        // 标题栏（含可选关闭按钮）
-        root.table(header -> {
-            header.left();
-            float titleWidth = onClose != null ? Math.max(140f, innerWidth - 42f) : innerWidth;
-            Label title = new Label("[accent]" + entryTitle(entry), Styles.outlineLabel);
-            title.setWrap(true);
-            title.setAlignment(Align.left);
-            header.add(title).width(titleWidth).left().growX();
-            if(onClose != null){
-                header.button(Icon.cancel, Styles.logici, onClose).size(34f).padLeft(6f).right();
+            // 标题栏（含返回上一页按钮与可选关闭按钮）
+            root.table(header -> {
+                header.left();
+                float reserved = 0f;
+                if(!history.isEmpty()){
+                    header.button(Icon.leftSmall, Styles.logici, () -> {
+                        active[0] = history.remove(history.size() - 1);
+                        showCode[0] = false;
+                        render[0].run();
+                    }).size(30f).padRight(6f);
+                    reserved += 36f;
+                }
+                if(onClose != null) reserved += 40f;
+                float titleWidth = Math.max(120f, innerWidth - reserved);
+                Label title = new Label("[accent]" + entryTitle(entry), Styles.outlineLabel);
+                title.setWrap(true);
+                title.setAlignment(Align.left);
+                header.add(title).width(titleWidth).left().growX();
+                if(onClose != null){
+                    header.button(Icon.cancel, Styles.logici, onClose).size(34f).padLeft(6f).right();
+                }
+            }).width(innerWidth).padBottom(6f).row();
+
+            root.image(Tex.whiteui, Pal.darkishGray).width(innerWidth).height(2f).padBottom(8f).row();
+
+            // 可滚动正文区域
+            Table content = new Table();
+            content.top().left();
+            float bodyWidth = Math.max(180f, innerWidth - 10f);
+
+            // 1. 用途说明
+            String summary = resolveOptionalText(entry.summaryKey);
+            if(!summary.isEmpty()){
+                addSectionTitle(content, L10n.text("logicsugar.tutorial.section.usage", "Usage"), "[accent]", bodyWidth);
+                addBodyText(content, summary, Color.white, bodyWidth);
             }
-        }).width(innerWidth).padBottom(6f).row();
 
-        root.image(Tex.whiteui, Pal.darkishGray).width(innerWidth).height(2f).padBottom(8f).row();
+            // 2. 交互式示例（默认微缩 Mlog 积木视图，可切换源码，支持一键插入画布 & 点击积木查说明）
+            String exampleCode = entry.exampleCode == null ? "" : entry.exampleCode.trim();
+            if(!exampleCode.isEmpty()){
+                content.table(sec -> {
+                    sec.left();
+                    Label secLbl = new Label("[accent]" + L10n.text("logicsugar.tutorial.section.example", "Example"), Styles.outlineLabel);
+                    sec.add(secLbl).left().growX();
+                    String toggleText = showCode[0]
+                        ? L10n.text("logicsugar.tutorial.view.blocks", "Blocks")
+                        : L10n.text("logicsugar.tutorial.view.code", "Code");
+                    sec.button(toggleText, showCode[0] ? Icon.layersSmall : Icon.fileTextSmall, Styles.flatt, () -> {
+                        showCode[0] = !showCode[0];
+                        render[0].run();
+                    }).height(28f).padLeft(6f).right();
+                }).width(bodyWidth).padTop(4f).padBottom(4f).left().row();
 
-        // 可滚动正文区域
-        Table content = new Table();
-        content.top().left();
-        float bodyWidth = Math.max(180f, innerWidth - 10f);
+                if(!showCode[0]){
+                    Table visual = MiniBlockPreview.buildVisual(exampleCode, bodyWidth, entry.topicId, target -> {
+                        if(target != null){
+                            history.add(entry);
+                            active[0] = target;
+                            showCode[0] = false;
+                            render[0].run();
+                        }
+                    });
+                    content.add(visual).width(bodyWidth).left().row();
+                }else{
+                    Table codeBox = new Table(Styles.black6);
+                    codeBox.top().left();
+                    codeBox.margin(8f);
+                    float codeWidth = Math.max(150f, bodyWidth - 20f);
+                    Label codeLabel = new Label(escapeMarkup(exampleCode), Styles.outlineLabel);
+                    codeLabel.setWrap(true);
+                    codeLabel.setFontScale(0.86f);
+                    codeLabel.setAlignment(Align.left);
+                    codeLabel.setColor(Color.valueOf("d8f3dc"));
+                    codeBox.add(codeLabel).width(codeWidth).left().row();
+                    content.add(codeBox).width(bodyWidth).left().row();
+                }
 
-        // 1. 用途说明
-        String summary = resolveOptionalText(entry.summaryKey);
-        if(!summary.isEmpty()){
-            addSectionTitle(content, L10n.text("logicsugar.tutorial.section.usage", "Usage"), "[accent]", bodyWidth);
-            addBodyText(content, summary, Color.white, bodyWidth);
-        }
-
-        // 2. 字段速查
-        String fields = resolveOptionalText(entry.fieldsKey);
-        if(!fields.isEmpty()){
-            addSectionTitle(content, L10n.text("logicsugar.tutorial.section.fields", "Fields"), "[accent]", bodyWidth);
-            addBodyText(content, fields, Color.lightGray, bodyWidth);
-        }
-
-        // 3. 代码示例（暗底代码块 + 复制示例按钮）
-        String exampleCode = entry.exampleCode == null ? "" : entry.exampleCode.trim();
-        if(!exampleCode.isEmpty()){
-            addSectionTitle(content, L10n.text("logicsugar.tutorial.section.example", "Example"), "[accent]", bodyWidth);
-            Table codeBox = new Table(Styles.black6);
-            codeBox.top().left();
-            codeBox.margin(8f);
-
-            float codeWidth = Math.max(150f, bodyWidth - 20f);
-            // 转义 '[' 为 '[['，防止数组下标如 arr[i] 被 Arc 富文本解析器吞掉
-            Label codeLabel = new Label(escapeMarkup(exampleCode), Styles.outlineLabel);
-            codeLabel.setWrap(true);
-            codeLabel.setFontScale(0.88f);
-            codeLabel.setAlignment(Align.left);
-            codeLabel.setColor(Color.valueOf("d8f3dc"));
-            codeBox.add(codeLabel).width(codeWidth).left().row();
-
-            String copyLabel = L10n.text("logicsugar.tutorial.copyExample", "Copy Example");
-            String copiedLabel = L10n.text("logicsugar.tutorial.copied", "Copied!");
-            codeBox.table(bar -> {
-                bar.right();
-                TextButton[] copyBtn = {null};
-                copyBtn[0] = bar.button(copyLabel, Icon.copy, Styles.flatt, () -> {
-                    if(Core.app != null){
-                        Core.app.setClipboardText(exampleCode);
+                // 示例动作栏：一键插入示例积木（编辑器内可用）+ 复制示例文本
+                content.table(bar -> {
+                    bar.left();
+                    boolean canInsert = SugarCanvas.current() != null;
+                    if(canInsert){
+                        bar.button(L10n.text("logicsugar.tutorial.insertExample", "Insert Example"), Icon.addSmall, Styles.flatt, () -> {
+                            int count = MiniBlockPreview.insertIntoCurrentCanvas(exampleCode);
+                            if(count > 0 && Vars.ui != null){
+                                String msg = Core.bundle != null && Core.bundle.has("logicsugar.tutorial.insertedExample")
+                                    ? Core.bundle.format("logicsugar.tutorial.insertedExample", count)
+                                    : "Inserted " + count + " example blocks";
+                                Vars.ui.showInfoFade(msg);
+                            }
+                        }).height(32f).padRight(6f).left();
                     }
-                    if(copyBtn[0] != null){
-                        copyBtn[0].setText(copiedLabel);
-                    }
-                    if(Vars.ui != null){
-                        Vars.ui.showInfoFade(copiedLabel);
-                    }
-                }).height(32f).padTop(6f).right().get();
-            }).width(codeWidth).right();
 
-            content.add(codeBox).width(bodyWidth).padBottom(10f).left().row();
-        }
+                    String copyLabel = L10n.text("logicsugar.tutorial.copyExample", "Copy Example");
+                    String copiedLabel = L10n.text("logicsugar.tutorial.copied", "Copied!");
+                    TextButton[] copyBtn = {null};
+                    copyBtn[0] = bar.button(copyLabel, Icon.copySmall, Styles.flatt, () -> {
+                        if(Core.app != null){
+                            Core.app.setClipboardText(exampleCode);
+                        }
+                        if(copyBtn[0] != null){
+                            copyBtn[0].setText(copiedLabel);
+                        }
+                        if(Vars.ui != null){
+                            Vars.ui.showInfoFade(copiedLabel);
+                        }
+                    }).height(32f).left().get();
+                }).width(bodyWidth).padTop(4f).padBottom(8f).left().row();
+            }
 
-        // 4. 避坑提示区
-        String pitfalls = resolveOptionalText(entry.pitfallsKey);
-        if(!pitfalls.isEmpty()){
-            addSectionTitle(content, L10n.text("logicsugar.tutorial.section.pitfalls", "Pitfalls"), "[scarlet]", bodyWidth);
-            Table pitBox = new Table(Styles.black6);
-            pitBox.top().left();
-            pitBox.margin(8f);
-            pitBox.image(Tex.whiteui, Pal.remove).width(3f).growY().padRight(8f);
+            // 3. 字段速查（带左侧色条的暗底卡片）
+            String fields = resolveOptionalText(entry.fieldsKey);
+            if(!fields.isEmpty()){
+                addSectionTitle(content, L10n.text("logicsugar.tutorial.section.fields", "Fields"), "[accent]", bodyWidth);
+                Table fieldBox = new Table(Styles.black6);
+                fieldBox.left().margin(8f);
+                fieldBox.image(Tex.whiteui).color(Pal.accent).width(3f).growY().padRight(8f);
+                Label fLabel = new Label(fields, Styles.outlineLabel);
+                fLabel.setWrap(true);
+                fLabel.setFontScale(0.88f);
+                fLabel.setAlignment(Align.left);
+                fLabel.setColor(Color.lightGray);
+                fieldBox.add(fLabel).width(Math.max(140f, bodyWidth - 28f)).left();
+                content.add(fieldBox).width(bodyWidth).padBottom(8f).left().row();
+            }
 
-            Label pitLabel = new Label(pitfalls, Styles.outlineLabel);
-            pitLabel.setWrap(true);
-            pitLabel.setAlignment(Align.left);
-            pitLabel.setColor(Color.valueOf("ffd6d6"));
-            pitBox.add(pitLabel).width(Math.max(140f, bodyWidth - 30f)).left();
+            // 4. 避坑提示区（醒目红色竖条警示卡片）
+            String pitfalls = resolveOptionalText(entry.pitfallsKey);
+            if(!pitfalls.isEmpty()){
+                addSectionTitle(content, L10n.text("logicsugar.tutorial.section.pitfalls", "Pitfalls"), "[scarlet]", bodyWidth);
+                Table pitBox = new Table(Styles.black6);
+                pitBox.left().margin(8f);
+                pitBox.image(Tex.whiteui).color(Pal.remove).width(3f).growY().padRight(8f);
+                Label pitLabel = new Label("[scarlet]" + pitfalls, Styles.outlineLabel);
+                pitLabel.setWrap(true);
+                pitLabel.setFontScale(0.90f);
+                pitLabel.setAlignment(Align.left);
+                pitBox.add(pitLabel).width(Math.max(140f, bodyWidth - 28f)).left();
+                content.add(pitBox).width(bodyWidth).padBottom(8f).left().row();
+            }
 
-            content.add(pitBox).width(bodyWidth).padBottom(8f).left().row();
-        }
+            ScrollPane pane = new ScrollPane(content, Styles.noBarPane);
+            pane.setScrollingDisabled(true, false);
+            pane.setFadeScrollBars(false);
+            root.add(pane).width(innerWidth).growY().top().left().padBottom(8f).row();
 
-        ScrollPane pane = new ScrollPane(content, Styles.noBarPane);
-        pane.setScrollingDisabled(true, false);
-        pane.setFadeScrollBars(false);
-        root.add(pane).width(innerWidth).grow().top().left().row();
-
-        // 底部按钮栏（可选直接添加 + 在线完整教程）
-        String onlineUrl = TutorialCatalog.onlineUrl(entry);
-        boolean hasOnline = onlineUrl != null && !onlineUrl.trim().isEmpty();
-        if(onAddBlock != null || hasOnline){
-            root.image(Tex.whiteui, Pal.darkishGray).width(innerWidth).height(2f).padTop(6f).padBottom(6f).row();
+            // 底部按钮栏
+            root.image(Tex.whiteui, Pal.darkishGray).width(innerWidth).height(2f).padBottom(8f).row();
             root.table(footer -> {
                 footer.left();
-                if(onAddBlock != null){
-                    String addText = L10n.text("logicsugar.tutorial.addBlock", "Add Block");
-                    footer.button(addText, Icon.add, Styles.flatt, onAddBlock)
-                        .height(40f).growX().padRight(hasOnline ? 6f : 0f);
+                boolean hasAdd = isRootEntry && onAddBlock != null;
+                float btnWidth = hasAdd ? Math.max(110f, (innerWidth - 8f) / 2f) : innerWidth;
+                if(hasAdd){
+                    TextButton addBtn = footer.button(L10n.text("logicsugar.tutorial.addBlock", "Add Block"),
+                        Icon.add, Styles.flatt, onAddBlock).width(btnWidth).height(42f).padRight(8f).get();
+                    addBtn.getLabel().setWrap(true);
                 }
-                if(hasOnline){
-                    String onlineText = L10n.text("logicsugar.tutorial.openOnline", "Online Guide");
-                    footer.button(onlineText, Icon.book, Styles.flatt, () -> {
-                        if(Core.app != null){
-                            Core.app.openURI(onlineUrl);
-                        }
-                    }).height(40f).growX();
-                }
+                TextButton onlineBtn = footer.button(L10n.text("logicsugar.tutorial.openOnline", "Online Guide"),
+                    Icon.link, Styles.flatt, () -> { String url = TutorialCatalog.onlineUrl(entry); if(Core.app != null && url != null && !url.isEmpty()) Core.app.openURI(url); }).width(btnWidth).height(42f).get();
+                onlineBtn.getLabel().setWrap(true);
             }).width(innerWidth).left();
-        }
 
-        return root;
+            host.add(root).width(panelWidth).growY().top().left();
+        };
+
+        render[0].run();
+        return host;
     }
 
     private static void addSectionTitle(Table table, String title, String colorPrefix, float width){
