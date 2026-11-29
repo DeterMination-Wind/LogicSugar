@@ -70,6 +70,7 @@ public final class LogicSugarSettings{
         addBoxSelectPrefs(table);
         addCompactCardsPref(table);
         addAutocompletePref(table);
+        addAutoDataParallelPref(table);
         if(includeJumpLines){
             logicsugar.assist.JumpLineColor.buildSettings(table);
         }
@@ -126,6 +127,11 @@ public final class LogicSugarSettings{
     /** Checkbox for VSCode-style Expr member & variable autocomplete popup. */
     static void addAutocompletePref(SettingsMenuDialog.SettingsTable table){
         table.checkPref(logicsugar.assist.autocomplete.AutocompleteController.settingEnabled, true);
+    }
+
+    /** Checkbox for automatic multi-processor acceleration of data-structure bulk operations. */
+    static void addAutoDataParallelPref(SettingsMenuDialog.SettingsTable table){
+        table.checkPref(mindustry.logic.SugarMultiThread.settingAutoDataParallel, true);
     }
 
     /** Checkboxes for BoxSelect drag behavior (Ctrl+click copy and Ctrl+drag copy). */

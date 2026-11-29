@@ -552,6 +552,13 @@ public class LogicSugarMod extends Mod{
         LogicIO.allStatements.add(SugarStatements.ArrayStatement::new);
         LogicIO.allStatements.add(SugarStatements.MatrixStatement::new);
         LogicIO.allStatements.add(SugarStatements.SpanStatement::new);
+        LogicIO.allStatements.add(SugarStatements.WorkersStatement::new);
+        LogicIO.allStatements.add(SugarStatements.SharedStatement::new);
+        LogicIO.allStatements.add(SugarStatements.WorkerBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.ParallelForBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.OffloadDefStatement::new);
+        LogicIO.allStatements.add(SugarStatements.AsyncCallStatement::new);
+        LogicIO.allStatements.add(SugarStatements.AwaitStatement::new);
         LogicIO.allStatements.add(SugarStatements.ConstStatement::new);
         LogicIO.allStatements.add(SugarStatements.PrintFmtStatement::new);
         // The old eight-slot arrayinit card remains parser-compatible for existing carriers,
@@ -596,6 +603,7 @@ public class LogicSugarMod extends Mod{
         LogicSugarSettings.addBoxSelectPrefs(table);
         LogicSugarSettings.addCompactCardsPref(table);
         LogicSugarSettings.addAutocompletePref(table);
+        LogicSugarSettings.addAutoDataParallelPref(table);
         JumpLineColor.buildSettings(table);
         // 反馈入口放在整页最下面：两种形态都必须有，否则聚合用户看不到它。
         table.pref(new LogicSugarSettings.FeedbackButtonSetting());
