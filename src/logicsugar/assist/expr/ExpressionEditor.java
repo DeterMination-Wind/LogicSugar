@@ -13,6 +13,7 @@ import arc.scene.ui.layout.Stack;
 import arc.util.Align;
 import arc.func.Cons;
 import arc.func.Prov;
+import logicsugar.assist.autocomplete.AutocompleteController;
 import mindustry.ui.Styles;
 
 /**
@@ -54,6 +55,7 @@ public class ExpressionEditor extends Stack{
         exprLabel.touchable = Touchable.enabled;
 
         Runnable updateLabel = () -> {
+            if(!exprLabel.visible) return;
             if(value == null || value.isEmpty()){
                 exprLabel.setText("[#8b8b8b]" + effectiveHint() + "[]");
             }else{
@@ -64,6 +66,7 @@ public class ExpressionEditor extends Stack{
         updateLabel.run();
 
         TextField exprField = new TextField(initial);
+        exprField.userObject = AutocompleteController.EXPR_FIELD_MARKER;
         exprField.setStyle(Styles.nodeField);
         exprField.setMessageText(effectiveHint());
         exprField.setFilter((f, c) -> true);
@@ -100,6 +103,7 @@ public class ExpressionEditor extends Stack{
                     return true;
                 }
                 exprField.setText(value);
+                exprField.setCursorPosition(value == null ? 0 : value.length());
                 exprLabel.visible = false;
                 exprLabel.touchable = Touchable.disabled;
                 exprField.visible = true;
@@ -114,7 +118,8 @@ public class ExpressionEditor extends Stack{
         // 失焦检测：TextField 失焦时切回 Label 显示
         final boolean[] wasFocused = {false};
         exprField.update(() -> {
-            boolean focused = Core.scene.getKeyboardFocus() == exprField;
+            boolean focused = Core.scene.getKeyboardFocus() == exprField
+                || AutocompleteController.isHolding(exprField);
             if(wasFocused[0] && !focused){
                 exprField.visible = false;
                 exprField.touchable = Touchable.disabled;

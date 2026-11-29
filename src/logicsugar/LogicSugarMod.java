@@ -599,8 +599,10 @@ public class LogicSugarMod extends Mod{
         LogicSugarSettings.addUnitFlagsPref(table);
         LogicSugarSettings.addBoxSelectPrefs(table);
         LogicSugarSettings.addCompactCardsPref(table);
+        LogicSugarSettings.addAutocompletePref(table);
         JumpLineColor.buildSettings(table);
         // 反馈入口放在整页最下面：两种形态都必须有，否则聚合用户看不到它。
         table.pref(new LogicSugarSettings.FeedbackButtonSetting());
+        LogicSugarSettings.reflowDescriptions(table);
     }
 }

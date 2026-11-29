@@ -115,6 +115,9 @@ public class SugarLogicDialog extends LogicDialog{
     /** The over-budget confirm is modal; this keeps a repeated close attempt from stacking copies. */
     private boolean overBudgetConfirmOpen;
     private InstructionBudget.Snapshot lastBudget;
+    private String lastBudgetSugar;
+    private SugarCompiler.FuncMode lastBudgetMode;
+    private String lastBudgetLibText;
     private final EditHistory history = new EditHistory();
     private String lastHistorySnap = "";
     private float historyTimer;
@@ -235,7 +238,11 @@ public class SugarLogicDialog extends LogicDialog{
 
         if(Core.input.keyTap(KeyCode.z)){
             heldEditorShortcut = KeyCode.z;
-            performUndo();
+            if(Core.input.shift()){
+                performRedo();
+            }else{
+                performUndo();
+            }
         }else if(Core.input.keyTap(KeyCode.y)){
             heldEditorShortcut = KeyCode.y;
             performRedo();
@@ -998,7 +1005,10 @@ public class SugarLogicDialog extends LogicDialog{
         this.executor = executor;
         // Function-library sessions (executor == null) parse with the raised library limit,
         // including the vanilla LCanvas.load inside super.show below.
-        if(canvas instanceof SugarCanvas sugarCanvas) sugarCanvas.librarySession = executor == null;
+        if(canvas instanceof SugarCanvas sugarCanvas){
+            sugarCanvas.librarySession = executor == null;
+            sugarCanvas.activeExecutor = executor;
+        }
         this.editingPrivileged = privileged;
         discardButton.visible = executor == null;
         this.openedCode = code;
@@ -1006,6 +1016,9 @@ public class SugarLogicDialog extends LogicDialog{
         this.recoveredSugar = null;
         this.showingOriginal = false;
         this.lastBudget = null;
+        this.lastBudgetSugar = null;
+        this.lastBudgetMode = null;
+        this.lastBudgetLibText = null;
         this.budgetToastShown = false;
         this.budgetTimer = 24f;
         this.overBudgetConfirmOpen = false;
@@ -1303,7 +1316,15 @@ public class SugarLogicDialog extends LogicDialog{
             budgetLabel.setColor(libraryOver ? Pal.remove : Color.lightGray);
             return;
         }
-        lastBudget = InstructionBudget.of(sugar, SugarCompiler.currentMode(),
+        SugarCompiler.FuncMode currentMode = SugarCompiler.currentMode();
+        if(lastBudget != null && sugar.equals(lastBudgetSugar) && currentMode == lastBudgetMode
+            && java.util.Objects.equals(effectiveLibrary.text, lastBudgetLibText)){
+            return;
+        }
+        lastBudgetSugar = sugar;
+        lastBudgetMode = currentMode;
+        lastBudgetLibText = effectiveLibrary.text;
+        lastBudget = InstructionBudget.of(sugar, currentMode,
             effectiveLibrary.index, effectiveLibrary.text);
         int storage = compressedSize(lastBudget);
         updateBudgetLabel(storage);
@@ -1345,7 +1366,11 @@ public class SugarLogicDialog extends LogicDialog{
         if(executor == null || !(executor.build instanceof LogicBlock.LogicBuild)) return -1;
         try{
             LogicBlock.LogicBuild build = (LogicBlock.LogicBuild)executor.build;
-            return LogicBlock.compress(snapshot.compiled, build.relativeConnections()).length;
+            Seq<LogicBlock.LogicLink> links = build.relativeConnections();
+            int raw = LogicBlock.compress(snapshot.compiled, links).length;
+            if(raw <= maxCompressedBytes) return raw;
+            // Match enforceStorageLimit(): strip redundant comment markers before judging storage overflow.
+            return LogicBlock.compress(SugarCompiler.stripMarkers(snapshot.compiled), links).length;
         }catch(Throwable ignored){
             return -1;
         }

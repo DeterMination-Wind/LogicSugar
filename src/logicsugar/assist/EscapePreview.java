@@ -59,21 +59,35 @@ public final class EscapePreview{
     private final Vec2 paneMin = new Vec2();
     private final Vec2 paneMax = new Vec2();
     private Label label;
+    private TextField lastField;
+    private String lastText;
+    private Result lastResult;
 
     public void update(SugarCanvas canvas){
         Element focus = Core.scene == null ? null : Core.scene.getKeyboardFocus();
         if(!(focus instanceof TextField field) || !canShow(canvas, field)){
+            lastField = null;
+            lastText = null;
+            lastResult = null;
             hide(canvas == null || Core.scene == null || canvas.getScene() != Core.scene);
             return;
         }
 
-        Result result = analyze(field.getText(), modernEscapes);
-        if(result.status == Status.none){
+        String currentText = field.getText();
+        boolean changed = field != lastField || !currentText.equals(lastText);
+        if(changed){
+            lastField = field;
+            lastText = currentText;
+            lastResult = analyze(currentText, modernEscapes);
+        }
+        Result result = lastResult;
+        if(result == null || result.status == Status.none){
             hide();
             return;
         }
 
-        if(label == null){
+        boolean created = label == null;
+        if(created){
             label = new Label("", Styles.outlineLabel);
             label.touchable = Touchable.disabled;
             label.setFontScale(0.75f);
@@ -83,20 +97,22 @@ public final class EscapePreview{
             Core.scene.root.addChild(label);
         }
 
-        String prefix;
-        if(result.status == Status.preview){
-            Prefix flavour = previewPrefix(result);
-            prefix = Core.bundle.get(flavour.key, flavour.fallback) + ": ";
-            label.setColor(Color.lightGray);
-        }else if(result.status == Status.unsupported){
-            prefix = Core.bundle.get("logicsugar.escape.unsupported", "unsupported by this game build") + ": ";
-            label.setColor(Color.orange);
-        }else{
-            prefix = Core.bundle.get("logicsugar.escape.invalid", "invalid escape") + ": ";
-            label.setColor(Color.scarlet);
+        if(changed || created){
+            String prefix;
+            if(result.status == Status.preview){
+                Prefix flavour = previewPrefix(result);
+                prefix = Core.bundle.get(flavour.key, flavour.fallback) + ": ";
+                label.setColor(Color.lightGray);
+            }else if(result.status == Status.unsupported){
+                prefix = Core.bundle.get("logicsugar.escape.unsupported", "unsupported by this game build") + ": ";
+                label.setColor(Color.orange);
+            }else{
+                prefix = Core.bundle.get("logicsugar.escape.invalid", "invalid escape") + ": ";
+                label.setColor(Color.scarlet);
+            }
+            label.setText(prefix + singleLine(result.text));
+            label.pack();
         }
-        label.setText(prefix + singleLine(result.text));
-        label.pack();
         if(!place(field, canvas.pane, label.getWidth(), label.getHeight())){
             hide();
             return;

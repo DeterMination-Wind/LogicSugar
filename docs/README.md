@@ -12,6 +12,7 @@ LogicSugar 的分类文档。文档以中文为主，功能名保留英文本名
 | 想改 LogicSugar 代码 | [开发指南](development.md) 与[架构总览](architecture.md) |
 | 改动需要验证 | [测试指南](testing.md) |
 | 想知道 v5 的值 / 失败 / 版本语义 | [v5 API 契约](api-v5.md) |
+| 想查阅完整词法、文法与 ABI 定义 | [语言规范](spec.md) |
 | 准备发版 | [版本与发布](release.md) |
 | 遇到不认识的词 | [术语表](glossary.md) |
 
@@ -28,6 +29,7 @@ docs/
 |-- release.md           版本与发布：版本号体系、构建产物链、Release 资产安全
 |-- testing.md           测试指南：JavaExec 自测任务、新增测试约定、手测清单
 |-- api-v5.md           v5 API 契约：logic-sugar-v2 标记、set 值拷贝、失败 -1、无结果卡、函数返回声明、老存档兼容
+|-- spec.md              语言规范：词法、控制流、Expr/exprsc 文法、数据内存布局、v5 ABI 与重建契约
 `-- glossary.md          术语表
 ```
 
