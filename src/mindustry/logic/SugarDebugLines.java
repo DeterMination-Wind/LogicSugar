@@ -327,7 +327,7 @@ public final class SugarDebugLines{
         int count = tokenCount(tokens);
         String[] kept = new String[count];
         for(int i = 0; i < count; i++){
-            kept[i] = optional(tokens[i]);
+            kept[i] = i < tokens.length ? optional(tokens[i]) : "~";
         }
         return new Line(kept);
     }
@@ -357,7 +357,7 @@ public final class SugarDebugLines{
 
         /** The line exactly as it was written (tokens separated by one space). */
         public String text(){
-            return String.join(" ", tokens);
+            StringBuilder sb = new StringBuilder(); for(int i = 0; i < tokens.length; i++){ if(i > 0) sb.append(" "); sb.append(tokens[i]); } return sb.toString();
         }
 
         /** Whether this parsed line is one of LogicSugar's own generated bounds checks (see

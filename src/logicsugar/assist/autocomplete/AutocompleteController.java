@@ -93,6 +93,10 @@ public final class AutocompleteController{
     }
 
     /** Called once per frame from {@link SugarCanvas} update loop. */
+    public void cleanup(){
+        hide(true);
+    }
+
     public void update(SugarCanvas canvas){
         if(!Core.settings.getBool(settingEnabled, true)){
             hide(true);

@@ -27,14 +27,26 @@ public final class TsDiagnosticsEngine{
         public final Set<String> linkedBuildings;
         public final Set<String> libraryFunctions;
         public final Map<String, Integer> libraryArity;
+        public final CodeLanguage language;
 
         public AnalysisContext(boolean privileged, boolean librarySession, Set<String> linkedBuildings,
                                Set<String> libraryFunctions, Map<String, Integer> libraryArity){
+            this(privileged, librarySession, linkedBuildings, libraryFunctions, libraryArity, CodeLanguage.TS);
+        }
+
+        public AnalysisContext(boolean privileged, boolean librarySession, Set<String> linkedBuildings,
+                               Set<String> libraryFunctions, Map<String, Integer> libraryArity, CodeLanguage language){
             this.privileged = privileged;
             this.librarySession = librarySession;
             this.linkedBuildings = linkedBuildings == null ? Collections.emptySet() : linkedBuildings;
             this.libraryFunctions = libraryFunctions == null ? Collections.emptySet() : libraryFunctions;
             this.libraryArity = libraryArity == null ? Collections.emptyMap() : libraryArity;
+            this.language = language == null ? CodeLanguage.TS : language;
+        }
+
+        public static AnalysisContext simple(boolean privileged, CodeLanguage lang){
+            return new AnalysisContext(privileged, false, Collections.emptySet(),
+                Collections.emptySet(), Collections.emptyMap(), lang);
         }
 
         public static AnalysisContext simple(boolean privileged){
@@ -149,8 +161,9 @@ public final class TsDiagnosticsEngine{
         String src = source == null ? "" : source;
         TsTokenBuffer buf = reuseBuffer != null ? reuseBuffer : new TsTokenBuffer();
         List<TsDiagnostic> diags = new ArrayList<>();
-        TsLexer.lexInto(src, buf, diags);
-        TsAst.Program ast = TsParser.parse(buf, diags);
+        CodeLanguage lang = ctx != null ? ctx.language : CodeLanguage.TS;
+        TsLexer.lexInto(src, buf, diags, lang);
+        TsAst.Program ast = TsParser.parse(buf, diags, lang);
         TsScopeIndex scope = TsScopeIndex.build(ast);
         boolean priv = ctx != null && ctx.privileged;
         Map<String, Integer> libArity = ctx != null ? ctx.libraryArity : Collections.emptyMap();

@@ -281,7 +281,7 @@ public final class QuickRefDrawer{
                 // 示例动作栏：一键插入示例积木（编辑器内可用）+ 复制示例文本
                 content.table(bar -> {
                     bar.left();
-                    boolean canInsert = SugarCanvas.current() != null;
+                    boolean canInsert = mindustry.Vars.ui != null && mindustry.Vars.ui.logic instanceof mindustry.logic.SugarLogicDialog dlg && dlg.isShown() && dlg.getEditorMode() == mindustry.logic.SugarLogicDialog.EditorMode.BLOCK && SugarCanvas.current() != null;
                     if(canInsert){
                         bar.button(L10n.text("logicsugar.tutorial.insertExample", "Insert Example"), Icon.addSmall, Styles.flatt, () -> {
                             int count = MiniBlockPreview.insertIntoCurrentCanvas(exampleCode);

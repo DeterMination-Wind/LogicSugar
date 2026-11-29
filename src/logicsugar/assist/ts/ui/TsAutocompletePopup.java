@@ -38,6 +38,7 @@ public class TsAutocompletePopup extends Table{
     private List<TsCompletionItem> items = Collections.emptyList();
     private int selectedIndex = 0;
     private Cons<TsCompletionItem> onSelect;
+    private boolean interacting;
 
     public TsAutocompletePopup(Cons<TsCompletionItem> onSelect){
         this.onSelect = onSelect;
@@ -66,8 +67,14 @@ public class TsAutocompletePopup extends Table{
         addListener(new InputListener(){
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                interacting = true;
                 event.stop();
                 return true;
+            }
+
+            @Override
+            public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
+                interacting = false;
             }
 
             @Override
@@ -76,6 +83,10 @@ public class TsAutocompletePopup extends Table{
                 return true;
             }
         });
+    }
+
+    public boolean isInteracting(){
+        return interacting;
     }
 
     public boolean isShowing(){
@@ -120,14 +131,14 @@ public class TsAutocompletePopup extends Table{
             selectedIndex = (selectedIndex + 1) % items.size();
             rebuildRows();
             updateFooter();
-            listPane.setScrollY(Math.max(0f, selectedIndex * 26f - 52f));
+            listPane.setScrollY(Math.max(0f, selectedIndex * arc.scene.ui.layout.Scl.scl(26f) - arc.scene.ui.layout.Scl.scl(52f)));
             return true;
         }
         if(key == KeyCode.up){
             selectedIndex = (selectedIndex - 1 + items.size()) % items.size();
             rebuildRows();
             updateFooter();
-            listPane.setScrollY(Math.max(0f, selectedIndex * 26f - 52f));
+            listPane.setScrollY(Math.max(0f, selectedIndex * arc.scene.ui.layout.Scl.scl(26f) - arc.scene.ui.layout.Scl.scl(52f)));
             return true;
         }
         if(key == KeyCode.enter || key == KeyCode.tab){

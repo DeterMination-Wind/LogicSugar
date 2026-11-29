@@ -85,7 +85,8 @@ public final class MlogLint{
 
     /** LogicSugar custom statement kinds registered via LAssembler.customParsers. */
     private static final Set<String> SUGAR_KINDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "forbegin", "whilebegin", "switchbegin", "ifbegin", "case", "default", "elseif", "else",
+        "forbegin", "whilebegin", "switchbegin", "ifbegin", "case", "default", "elif", "elseif", "forbeginc", "whilebeginc", "switchbeginc", "ifbeginc", "funcdefc", "unitfor", "unitforc",
+        "workers", "shared", "workerbegin", "workerbeginc", "pforbegin", "pforbeginc", "offloaddef", "offloaddefc", "asynccall", "await", "else",
         "break", "continue", "blockend", "forend", "whileend", "switchend",
         "funcdef", "funccall", "return",
         "array", "arrayinit", "matrix", "span", "record", "const", "printfmt",

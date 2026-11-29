@@ -58,12 +58,12 @@ public final class TsScopeIndex{
         if(st == null) return;
         if(st instanceof TsAst.VarDeclStmt vd){
             String t = vd.type != null && !vd.type.missing ? normalizeType(vd.type.name) : inferExprType(vd.init);
-            variables.putIfAbsent(vd.name, new Symbol(vd.name,
+            putVarIfAbsent(vd.name, new Symbol(vd.name,
                 vd.isConst ? SymbolKind.CONST : SymbolKind.VAR, t, vd.line, -1, ""));
         }else if(st instanceof TsAst.DestructureDeclStmt dd){
             for(String target : dd.targets){
                 if(target != null && !target.isEmpty() && !"_".equals(target)){
-                    variables.putIfAbsent(target, new Symbol(target,
+                    putVarIfAbsent(target, new Symbol(target,
                         dd.isConst ? SymbolKind.CONST : SymbolKind.VAR, "any", dd.line, -1, ""));
                 }
             }
@@ -76,7 +76,7 @@ public final class TsScopeIndex{
                 if(p.type != null && !p.type.missing){
                     sig.append(": ").append(normalizeType(p.type.name));
                 }
-                variables.putIfAbsent(p.name, new Symbol(p.name, SymbolKind.PARAM,
+                putVarIfAbsent(p.name, new Symbol(p.name, SymbolKind.PARAM,
                     p.type != null && !p.type.missing ? normalizeType(p.type.name) : "any", p.line, -1, ""));
             }
             sig.append(')');
@@ -102,7 +102,7 @@ public final class TsScopeIndex{
             collectStmt(fs.init);
             if(fs.body != null) collectBlock(fs.body.statements);
         }else if(st instanceof TsAst.UnitForStmt ufs){
-            variables.putIfAbsent(ufs.varName, new Symbol(ufs.varName, SymbolKind.CONST, "unit", ufs.line, -1, ""));
+            putVarIfAbsent(ufs.varName, new Symbol(ufs.varName, SymbolKind.CONST, "unit", ufs.line, -1, ""));
             if(ufs.body != null) collectBlock(ufs.body.statements);
         }else if(st instanceof TsAst.SwitchStmt sw){
             for(TsAst.SwitchCase sc : sw.cases){
@@ -110,7 +110,7 @@ public final class TsScopeIndex{
             }
         }else if(st instanceof TsAst.ExprStmt es && es.expr instanceof TsAst.AssignExpr ae){
             if(ae.target instanceof TsAst.IdentExpr id){
-                variables.putIfAbsent(id.name, new Symbol(id.name, SymbolKind.VAR, inferExprType(ae.value), ae.line, -1, ""));
+                putVarIfAbsent(id.name, new Symbol(id.name, SymbolKind.VAR, inferExprType(ae.value), ae.line, -1, ""));
             }
         }
     }
@@ -199,4 +199,8 @@ public final class TsScopeIndex{
     public List<Symbol> allFunctions(){
         return Collections.unmodifiableList(new ArrayList<>(functions.values()));
     }
+    private void putVarIfAbsent(String name, Symbol sym){
+        if(!variables.containsKey(name)) variables.put(name, sym);
+    }
+
 }
