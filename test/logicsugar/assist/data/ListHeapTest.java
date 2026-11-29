@@ -491,7 +491,8 @@ public class ListHeapTest{
             checkLine(textOf(ExprCompiler.compile("x", "lget(l, i)")), textOf(ExprCompiler.compile("x", "l.get(i)")));
             checkLine(textOf(ExprCompiler.compile("x", "lsize(l)")), textOf(ExprCompiler.compile("x", "l.size()")));
             checkLine(textOf(ExprCompiler.compile("x", "lsize(l)")), textOf(ExprCompiler.compile("x", "l.length()")));
-            checkThrowsExpr(() -> ExprCompiler.compile("l[i]", "1"), "indexed assignment to a list");
+            String lsetSugar = textOf(ExprCompiler.compile("l[i]", "1"));
+            check(lsetSugar.contains("funccall __ls_builtin_lstset"), "l[i] = 1 should lower to vector_set: " + lsetSugar);
             checkThrowsExpr(() -> ExprCompiler.compile("x", "l.bogus()"), "unknown list method");
         });
         withRegistry("heap h cell3 0 8", () -> {
