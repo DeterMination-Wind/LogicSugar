@@ -39,6 +39,12 @@ import logicsugar.assist.EditHistory;
 import logicsugar.assist.InstructionBudget;
 import logicsugar.assist.SelectionClipboardUi;
 import logicsugar.assist.SugarTooltip;
+import logicsugar.assist.tutorial.FirstAddHintBar;
+import logicsugar.assist.tutorial.QuickRefDrawer;
+import logicsugar.assist.tutorial.TutorialCatalog;
+import logicsugar.assist.tutorial.TutorialHints;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
 import logicsugar.assist.ProgramDiagnostics;
 import logicsugar.assist.ProgramOutline;
 import logicsugar.assist.SymbolRefactor;
@@ -155,6 +161,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     public SugarLogicDialog(){
         super();
+        hidden(FirstAddHintBar::dismiss);
         clearChildren();
         canvas = new SugarCanvas();
         if(canvas instanceof SugarCanvas sugarCanvas){
@@ -1026,98 +1033,175 @@ public class SugarLogicDialog extends LogicDialog{
         }catch(ReflectiveOperationException exception){
             throw new RuntimeException(exception);
         }
-        dialog.cont.table(table -> {
-            String[] searchText = {""};
-            Prov[] matched = {null};
-            Runnable[] rebuild = {() -> {}};
+        boolean wideScreen = !Vars.mobile && Core.graphics.getWidth() >= Scl.scl(860f);
+        boolean[] guideMode = {false};
+        Table[] sideSlotRef = {null};
+        arc.scene.ui.layout.Cell<Table>[] sideCellRef = new arc.scene.ui.layout.Cell[]{null};
+        Runnable closeSide = () -> {
+            if(sideSlotRef[0] != null){
+                sideSlotRef[0].clear();
+                sideSlotRef[0].visible = false;
+            }
+            if(sideCellRef[0] != null){
+                sideCellRef[0].width(0f).padLeft(0f);
+            }
+            dialog.cont.invalidateHierarchy();
+        };
 
-            table.background(Tex.button);
+        dialog.cont.table(root -> {
+            root.table(table -> {
+                String[] searchText = {""};
+                Prov[] matched = {null};
+                Runnable[] rebuild = {() -> {}};
 
-            table.table(s -> {
-                s.image(Icon.zoom).padRight(8);
-                var search = s.field(null, text -> {
-                    searchText[0] = text;
-                    rebuild[0].run();
-                }).growX().get();
-                search.setMessageText("@players.search");
+                table.background(Tex.button);
 
-                if(!Vars.mobile){
-                    Core.app.post(search::requestKeyboard);
+                table.table(s -> {
+                    s.image(Icon.zoom).padRight(8);
+                    var search = s.field(null, text -> {
+                        searchText[0] = text;
+                        rebuild[0].run();
+                    }).growX().get();
+                    search.setMessageText("@players.search");
 
-                    search.keyDown(KeyCode.enter, () -> {
-                        if(!searchText[0].isEmpty() && matched[0] != null){
-                            canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, (LStatement)matched[0].get());
-                            dialog.hide();
-                        }
-                    });
-                }
-            }).growX().padBottom(4).row();
+                    // Quick-reference mode toggle: works on both mobile and desktop without guessing long-press.
+                    s.button(Icon.infoSmall, Styles.clearNoneTogglei, () -> {
+                        guideMode[0] = !guideMode[0];
+                        if(!guideMode[0]) closeSide.run();
+                    }).checked(b -> guideMode[0]).size(38f).padLeft(4f)
+                        .self(c -> SugarTooltip.hint(c, "logicsugar.tutorial.mode.tip"));
 
-            table.pane(t -> {
-                rebuild[0] = () -> {
-                    t.clear();
+                    // Full quick-reference catalog index button.
+                    s.button(Icon.bookSmall, Styles.flati, QuickRefDrawer::showIndexDialog)
+                        .size(38f).padLeft(2f)
+                        .self(c -> SugarTooltip.hint(c, "logicsugar.tutorial.openIndex"));
 
-                    var text = searchText[0].toLowerCase();
+                    if(!Vars.mobile){
+                        Core.app.post(search::requestKeyboard);
 
-                    matched[0] = null;
-
-                    for(Prov<LStatement> prov : LogicIO.allStatements){
-                        LStatement example = prov.get();
-                        String displayName = statementDisplayName(example);
-                        // Cards that cover several features (data-operation cards) contribute their
-                        // own keywords, so searching a specific operation still finds the family card.
-                        String searchTerms = example instanceof SugarStatements.SugarStatement sugar
-                            ? sugar.searchTerms() : null;
-                        if(example instanceof LStatements.InvalidStatement || example.hidden() || (example.privileged() && !priv) || (example.nonPrivileged() && priv) ||
-                            (!text.isEmpty() && !displayName.toLowerCase(Locale.ROOT).contains(text)
-                                && !example.name().toLowerCase(Locale.ROOT).contains(text)
-                                && !example.typeName().toLowerCase(Locale.ROOT).contains(text)
-                                && (searchTerms == null || !searchTerms.toLowerCase(Locale.ROOT).contains(text))) ||
-                            (!priv && !Vars.state.rules.logicUnitControl && example.category() == LCategory.unit)) continue;
-
-                        if(matched[0] == null){
-                            matched[0] = prov;
-                        }
-
-                        LCategory category = example.category();
-                        Table cat = t.find(category.name);
-                        if(cat == null){
-                            t.table(s -> {
-                                if(category.icon != null){
-                                    s.image(category.icon, Pal.darkishGray).left().size(15f).padRight(10f);
-                                }
-                                s.add(category.localized()).color(Pal.darkishGray).left()
-                                    .self(c -> SugarTooltip.attach(c, category.description()));
-                                s.image(Tex.whiteui, Pal.darkishGray).left().height(5f).growX().padLeft(10f);
-                            }).growX().pad(5f).padTop(10f);
-
-                            t.row();
-
-                            cat = t.table(c -> {
-                                c.top().left();
-                            }).name(category.name).top().left().growX().fillY().get();
-                            t.row();
-                        }
-
-                        TextButtonStyle style = new TextButtonStyle(Styles.flatt);
-                        style.fontColor = category.color;
-                        style.font = Fonts.outline;
-
-                        cat.button(displayName, style, () -> {
-                            canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, prov.get());
-                            dialog.hide();
-                        }).size(130f, 50f).self(c -> {
-                            configurePaletteButton(c.get());
-                            // LogicSugar statements use dedicated hint keys; vanilla ones keep the game's own lookup
-                            SugarTooltip.hint(c, paletteHintKey(example));
-                        }).top().left();
-
-                        if(cat.getChildren().size % 3 == 0) cat.row();
+                        search.keyDown(KeyCode.enter, () -> {
+                            if(!searchText[0].isEmpty() && matched[0] != null){
+                                canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, (LStatement)matched[0].get());
+                                dialog.hide();
+                            }
+                        });
                     }
-                };
+                }).growX().padBottom(4).row();
 
-                rebuild[0].run();
-            }).grow();
+                table.pane(t -> {
+                    rebuild[0] = () -> {
+                        t.clear();
+
+                        var text = searchText[0].toLowerCase();
+
+                        matched[0] = null;
+
+                        for(Prov<LStatement> prov : LogicIO.allStatements){
+                            LStatement example = prov.get();
+                            String displayName = statementDisplayName(example);
+                            // Cards that cover several features (data-operation cards) contribute their
+                            // own keywords, so searching a specific operation still finds the family card.
+                            String searchTerms = example instanceof SugarStatements.SugarStatement sugar
+                                ? sugar.searchTerms() : null;
+                            if(example instanceof LStatements.InvalidStatement || example.hidden() || (example.privileged() && !priv) || (example.nonPrivileged() && priv) ||
+                                (!text.isEmpty() && !displayName.toLowerCase(Locale.ROOT).contains(text)
+                                    && !example.name().toLowerCase(Locale.ROOT).contains(text)
+                                    && !example.typeName().toLowerCase(Locale.ROOT).contains(text)
+                                    && (searchTerms == null || !searchTerms.toLowerCase(Locale.ROOT).contains(text))) ||
+                                (!priv && !Vars.state.rules.logicUnitControl && example.category() == LCategory.unit)) continue;
+
+                            if(matched[0] == null){
+                                matched[0] = prov;
+                            }
+
+                            LCategory category = example.category();
+                            Table cat = t.find(category.name);
+                            if(cat == null){
+                                t.table(s -> {
+                                    if(category.icon != null){
+                                        s.image(category.icon, Pal.darkishGray).left().size(15f).padRight(10f);
+                                    }
+                                    s.add(category.localized()).color(Pal.darkishGray).left()
+                                        .self(c -> SugarTooltip.attach(c, category.description()));
+                                    s.image(Tex.whiteui, Pal.darkishGray).left().height(5f).growX().padLeft(10f);
+                                }).growX().pad(5f).padTop(10f);
+
+                                t.row();
+
+                                cat = t.table(c -> {
+                                    c.top().left();
+                                }).name(category.name).top().left().growX().fillY().get();
+                                t.row();
+                            }
+
+                            TextButtonStyle style = new TextButtonStyle(Styles.flatt);
+                            style.fontColor = category.color;
+                            style.font = Fonts.outline;
+
+                            TutorialCatalog.GuideEntry guide = TutorialCatalog.resolve(example);
+                            Runnable insertAction = () -> {
+                                canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, prov.get());
+                                dialog.hide();
+                            };
+                            Runnable openGuide = guide == null ? null : () -> {
+                                if(wideScreen && sideSlotRef[0] != null){
+                                    float panelW = Math.min(360f, Math.max(280f, Core.graphics.getWidth() * 0.30f / Scl.scl(1f)));
+                                    sideSlotRef[0].clear();
+                                    sideSlotRef[0].add(QuickRefDrawer.buildEmbeddedPanel(guide, insertAction, closeSide, panelW)).grow();
+                                    sideSlotRef[0].visible = true;
+                                    if(sideCellRef[0] != null){
+                                        sideCellRef[0].width(panelW).padLeft(8f);
+                                    }
+                                    dialog.cont.invalidateHierarchy();
+                                }else{
+                                    QuickRefDrawer.showDialog(guide, insertAction);
+                                }
+                            };
+
+                            cat.button(displayName, style, () -> {
+                                if(guideMode[0] && openGuide != null){
+                                    openGuide.run();
+                                }else{
+                                    insertAction.run();
+                                }
+                            }).size(130f, 50f).self(c -> {
+                                configurePaletteButton(c.get());
+                                // LogicSugar statements use dedicated hint keys; vanilla ones keep the game's own lookup
+                                String hintKey = paletteHintKey(example);
+                                if(hintKey != null && guide != null && !Vars.mobile){
+                                    String base = Core.bundle.get(hintKey);
+                                    String suffix = Core.bundle.get("logicsugar.tutorial.rightClickHint", "[lightgray]Right-click for quick guide[]");
+                                    SugarTooltip.attach(c, base + "\n" + suffix);
+                                }else{
+                                    SugarTooltip.hint(c, hintKey);
+                                }
+                                if(openGuide != null && !Vars.mobile){
+                                    c.get().addListener(new InputListener(){
+                                        @Override
+                                        public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                                            if(button == KeyCode.mouseRight){
+                                                openGuide.run();
+                                                return true;
+                                            }
+                                            return false;
+                                        }
+                                    });
+                                }
+                            }).top().left();
+
+                            if(cat.getChildren().size % 3 == 0) cat.row();
+                        }
+                    };
+
+                    rebuild[0].run();
+                }).grow();
+            }).fill().growY();
+
+            if(wideScreen){
+                sideSlotRef[0] = new Table();
+                sideSlotRef[0].visible = false;
+                sideCellRef[0] = root.add(sideSlotRef[0]).width(0f).growY().top();
+            }
         }).fill().maxHeight(Core.graphics.getHeight() * 0.8f);
         dialog.addCloseButton();
         dialog.show();
@@ -1171,7 +1255,8 @@ public class SugarLogicDialog extends LogicDialog{
      * {@code lst.set}.</p>
      */
     static String paletteHintKey(LStatement example){
-        boolean modOwned = example instanceof SugarStatements.SugarStatement;
+        boolean modOwned = example instanceof SugarStatements.SugarStatement
+            || example instanceof ExprStatement;
         Object statementKey = modOwned ? null : optionalStatementString(example, "statementKey");
         return paletteHintKey(example.typeName(),
             statementKey instanceof String ? (String)statementKey : null, example.name(), modOwned);
@@ -1200,6 +1285,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     @Override
     public void show(String code, LExecutor executor, boolean privileged, Cons<String> modified){
+        TutorialHints.resetSessionGuards();
         this.executor = executor;
         // Function-library sessions (executor == null) parse with the raised library limit,
         // including the vanilla LCanvas.load inside super.show below.

@@ -261,7 +261,7 @@ tasks.register("exprCardTest", JavaExec){
 }
 
 // Generic main()-based self-test runner: ./gradlew runTestClass -PmainClass=<fully.qualified.Class>
-// (F2 framework tests use this; integration stage may add dedicated tasks / check.dependsOn.)
+// (F2 framework tests use this; integration stage may add dedicated tasks / check.dependsOn.), tutorialTest
 tasks.register("runTestClass", JavaExec){
     dependsOn testClasses
     def cls = project.findProperty("mainClass")
@@ -369,6 +369,12 @@ tasks.register("mdtRecommendTest", JavaExec){
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = "logicsugar.MdtRecommendationTest"
+}
+
+tasks.register("tutorialTest", JavaExec){
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "logicsugar.TutorialSystemTest"
 }
 
 tasks.register("autocompleteTest", JavaExec){

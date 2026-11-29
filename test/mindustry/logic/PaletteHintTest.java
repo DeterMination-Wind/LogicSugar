@@ -5,6 +5,8 @@ import arc.func.Prov;
 import arc.struct.ObjectMap;
 import logicsugar.LogicSugarMod;
 import logicsugar.SourceNails;
+import logicsugar.assist.expr.ExprHook;
+import logicsugar.assist.expr.ExprStatement;
 import mindustry.gen.LogicIO;
 
 import java.io.IOException;
@@ -99,6 +101,7 @@ public final class PaletteHintTest{
         }
 
         LogicSugarMod.registerStatements();
+        ExprHook.init();
 
         int vanilla = 0, modCards = 0, keyless = 0;
         for(Prov<LStatement> prov : LogicIO.allStatements){
@@ -106,7 +109,7 @@ public final class PaletteHintTest{
             if(example instanceof LStatements.InvalidStatement || example.hidden()) continue;
 
             String key = SugarLogicDialog.paletteHintKey(example);
-            if(example instanceof SugarStatements.SugarStatement){
+            if(example instanceof SugarStatements.SugarStatement || example instanceof ExprStatement){
                 modCards++;
                 String own = "logicsugar.lst." + example.typeName().toLowerCase(Locale.ROOT);
                 checkEquals(bundle().containsKey(own) ? own : null, key,
@@ -131,6 +134,7 @@ public final class PaletteHintTest{
 
         // 尚未写译文的糖积木（当前 9 张：单位四卡、Mem 等）今天也不显示提示：这里是既有事实的度量，
         // 不是许可 —— 数量变大说明新卡漏了 logicsugar.lst.<typeName>，该在 bundle 里补上。
+        check(keyless == 0, "所有糖积木现在都应有自己的 logicsugar.lst.<typeName> 提示，剩余缺失：" + keyless);
         System.out.println("palette: " + vanilla + " vanilla + " + modCards + " mod cards, "
             + keyless + " mod cards without their own hint key");
     }
