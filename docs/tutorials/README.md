@@ -10,6 +10,9 @@
 
 | 结构 / 专题 | 一句话 | 典型操作 | 章节 |
 | --- | --- | --- | --- |
+| 代码视图（V6.0.0） | 积木 ↔ TS / C++ / Python 文本代码互转、补全与实时诊断 | `TS` / `C++` / `Python`、`__raw`、`__debug` | [code-view.md](code-view.md) |
+| 多处理器并发（V6.0.0） | 多处理器协同、并行循环、异步卸载与自动并行排序 | `workers` `shared` `pforbegin` `offloaddef` | [multithread.md](multithread.md) |
+| 编译器糖与 IDE / MDT（V6.0.0） | `const`、`printfmt`、三元 `?:`、诊断/大纲/重命名与 MDT 共存 | `const` `printfmt` `?:` `QuickRef` | [compiler-and-ide.md](compiler-and-ide.md) |
 | 一维数组 | 一段连续内存的随机访问容器 | `buf[i]`、`len(buf)` | [array.md](array.md) |
 | 数组批量运算 | 对整段数组求值/变换 | `array_sum` `array_fill` `array_sort` `array_lower_bound` | [array-bulk.md](array-bulk.md) |
 | 矩阵 | 行主序的二维数组 | `m[i][j]` | [matrix.md](matrix.md) |

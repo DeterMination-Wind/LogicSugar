@@ -1,0 +1,130 @@
+# Code View
+
+If you have ever written a 40-line Mindustry processor and felt your wrist complain from dragging cards up and down just to rename one variable, V6.0.0's **Code View** is built for you. Inside the native `SugarLogicDialog`, you can toggle seamlessly between **Blocks Mode** and a real text-based code editor—with your choice of **TypeScript**, **C++**, or **Python** syntax styles. In this guide, we walk through switching modes and language styles, comparing all three syntaxes side by side, using autocomplete and live diagnostics, and understanding how advanced cards and MDT debug lines round-trip without losing a single instruction.
+
+> 中文版：[../code-view.md](../code-view.md). New to LogicSugar declarations and the 1,000-instruction budget? Start with [README.md](README.md) first.
+
+## Switching Modes & Language Styles
+
+Keep one core mental model in mind: **Code View is not a separate runtime language—it is a lossless text skin over the exact same LogicSugar program.** Whether you drag blocks or type TS / C++ / Python, `TsBridge` converts cleanly to and from Sugar source, which compiles down to 100% vanilla-compatible `mlog` under the strict `1,000`-instruction vanilla cap.
+
+![Blocks Mode with Code View switcher](../images/v6.0.0/en/01_blocks_mode.png)
+
+Open any logic processor and look at the top-left segmented toggle (`[Blocks | Code View]`):
+
+- **On-the-fly style switching**: Inside Code View, click the language button (`TS` by default) to cycle `TS` → `C++` → `Python` and **instantly re-render the current program in that style**.
+- **Persistent defaults**: Go to `Settings -> Logic Sugar` (also mirrored in Neon's unified settings) to set **Default Logic Editor Mode** (`logicsugar.editorDefaultMode`) and **Code View Language Style** (`logicsugar.codeStyle`).
+
+![Logic Sugar V6.0.0 Code View settings](../images/v6.0.0/en/09_settings_v6.png)
+
+> Tip: For anything over 20 lines or heavy formula editing, **prefer** Code View; when learning an unfamiliar declaration card, drop it in Blocks Mode first and flip to Code View to see its exact textual shape.
+
+## Side-by-Side: TypeScript, C++, and Python
+
+Here is the same runnable program—featuring a `const`, a helper function, a `for` loop, a ternary `?:` check, `printfmt`, unit control, and drawing—in all three styles.
+
+### 1. TypeScript Style (Default)
+
+![TypeScript Code View](../images/v6.0.0/en/02_code_ts.png)
+
+```ts
+__raw("const LIMIT 10");
+function add(a, b): any {
+  let _r = a + b;
+  return _r;
+}
+let sum = 0;
+for (let i = 0; i < 5; i++) {
+  sum = add(sum, i);
+}
+if (sum > LIMIT ? 1 : 0) {
+  printfmt("sum={sum}");
+  printflush(message1);
+}
+ubind(@poly);
+ucontrol.approach(@thisx, @thisy, 8);
+```
+
+### 2. C++ Style
+
+![C++ Code View](../images/v6.0.0/en/03_code_cpp.png)
+
+```cpp
+__raw("const LIMIT 10");
+auto add(auto a, auto b) {
+  auto _r = a + b;
+  return _r;
+}
+auto sum = 0;
+for (int i = 0; i < 5; i++) {
+  sum = add(sum, i);
+}
+if (sum > LIMIT ? 1 : 0) {
+  printfmt("sum={sum}");
+  printflush(message1);
+}
+ubind(@poly);
+ucontrol.approach(@thisx, @thisy, 8);
+```
+
+### 3. Python Style
+
+![Python Code View](../images/v6.0.0/en/04_code_python.png)
+
+```python
+__raw("const LIMIT 10")
+def add(a, b):
+  _r = a + b
+  return _r
+sum = 0
+for i in range(0, 5):
+  sum = add(sum, i)
+if sum > LIMIT ? 1 : 0:
+  printfmt("sum={sum}")
+  printflush(message1)
+ubind(@poly)
+ucontrol.approach(@thisx, @thisy, 8)
+```
+
+### Quick Syntax Comparison
+
+| Construct | TypeScript (`TS`) | C++ (`C++`) | Python (`Python`) |
+| --- | --- | --- | --- |
+| Comment | `// line` | `// line` | `# line` |
+| Function | `function f(a, b): any { ... }` | `auto f(auto a, auto b) { ... }` | `def f(a, b):` + indent |
+| Variable | `let x = 0;` | `auto x = 0;` / `int x = 0;` | `x = 0` |
+| Booleans / Null | `true` / `false` / `null` | `true` / `false` / `null` | `True` / `False` / `None` |
+| Logical ops | `&&` / `\|\|` / `!` | `&&` / `\|\|` / `!` | `and` / `or` / `not` |
+| Counting loop | `for (let i = 0; i < 5; i++) { ... }` | `for (int i = 0; i < 5; i++) { ... }` | `for i in range(0, 5):` |
+| Multi-return unpack | `[x, y, found] = ulocate.ore(@copper);` | `auto [x, y, found] = ulocate.ore(@copper);` | `x, y, found = ulocate.ore(@copper)` |
+| Branch match | `switch (v) { case 1: ... break; }` | `switch (v) { case 1: ... break; }` | `match v:` / `case 1:` |
+
+> Warning: **Do not** treat Code View as full Node.js, GCC, or CPython. There are no classes, closures, pointers, or `import` modules. All built-in names (`@thisx`, `@poly`, `ucontrol.approach`, `draw.rect`) intentionally preserve their exact Mindustry / LogicSugar source identifiers.
+
+## Autocomplete, Live Diagnostics & mlog Preview
+
+1. **Autocomplete**: Type `ucontrol.`, `draw.`, `ulocate.`, `Math.`, or press `Ctrl + Space` to open a Mindustry-styled popup with category badges and parameter signatures (`Up/Down`, `Tab`/`Enter`, `Esc`).
+2. **Live Diagnostics & Problems Panel**: Writing to a read-only built-in like `@thisx = 10` or mistyping `ucontrol.unknownCmd` immediately flags the gutter and underlines the token; click the error pill in the top bar to open the Problems panel and jump straight to any line.
+3. **Vanilla mlog Preview**: Click `mlog` on the top right to inspect the compiled vanilla `mlog` and exact instruction count (`29 / 1,000`) at any time.
+
+![Code View autocomplete popup](../images/v6.0.0/en/05_autocomplete.png)
+
+![Code View live diagnostics and Problems panel](../images/v6.0.0/en/06_diagnostics.png)
+
+![Compiled vanilla mlog preview](../images/v6.0.0/en/07_mlog_preview.png)
+
+### Common Pitfalls
+
+- **Switching back to Blocks with errors**: The editor will never silently wipe your blocks—if there is a syntax/semantic error, it prompts you either to stay and fix it or explicitly discard code edits.
+- **Unicode identifiers & Mindustry color tags**: Non-ASCII identifiers and literal color tags like `print("[red]Alert![]")` render safely without eating markup or crashing.
+- **Python indentation**: Use consistent spaces (2 or 4) and write `pass` for empty blocks; **do not** mix tabs and spaces.
+
+## Lossless Passthrough: `__raw(...)` & `__debug(...)`
+
+Special declarations (`const`, data-structure declarations, multithread blocks like `workers`/`pforbegin`) and third-party mod statements round-trip inside `__raw("...")`, while **Mlog Dev Tools (MDT)** debug lines (`assert`, `log`, `breakpoint`, `profile`, `watch`) round-trip inside `__debug("...")` across TS, C++, and Python without data loss.
+
+## Summary & Next Step
+
+You can now switch freely between Blocks and TS / C++ / Python Code View with live autocomplete, diagnostics, and vanilla `mlog` preview.
+
+> **Next**: Ready to run logic across multiple linked processors at once? Head over to [Multi-Processor Concurrency](multithread.md).
