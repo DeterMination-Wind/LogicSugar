@@ -192,6 +192,42 @@ public final class TsAst{
         }
     }
 
+    public static final class PForStmt extends Stmt{
+        public final String varName;
+        public final Expr startExpr;
+        public final Expr endExpr;
+        public final Expr poolExpr;
+        public final BlockStmt body;
+        public PForStmt(int line, int col, int endCol, String varName, Expr startExpr, Expr endExpr, Expr poolExpr, BlockStmt body){
+            super(line, col, endCol);
+            this.varName = varName;
+            this.startExpr = startExpr;
+            this.endExpr = endExpr;
+            this.poolExpr = poolExpr;
+            this.body = body;
+        }
+    }
+
+    public static final class WorkerBlockStmt extends Stmt{
+        public final String target;
+        public final BlockStmt body;
+        public WorkerBlockStmt(int line, int col, int endCol, String target, BlockStmt body){
+            super(line, col, endCol);
+            this.target = target;
+            this.body = body;
+        }
+    }
+
+    public static final class OffloadFuncStmt extends Stmt{
+        public final String worker;
+        public final FuncDeclStmt func;
+        public OffloadFuncStmt(int line, int col, int endCol, String worker, FuncDeclStmt func){
+            super(line, col, endCol);
+            this.worker = worker;
+            this.func = func;
+        }
+    }
+
     public static final class SwitchStmt extends Stmt{
         public final Expr value;
         public final List<SwitchCase> cases = new ArrayList<>();
