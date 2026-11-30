@@ -13,6 +13,7 @@ import arc.scene.ui.ScrollPane;
 import arc.scene.ui.layout.Table;
 import arc.util.Align;
 import logicsugar.assist.ts.TsCompletionItem;
+import logicsugar.assist.ts.TsZhGloss;
 import mindustry.Vars;
 import mindustry.gen.Tex;
 import mindustry.graphics.Pal;
@@ -103,7 +104,10 @@ public class TsAutocompletePopup extends Table{
         rebuildRows();
         updateFooter();
 
-        float popupW = Vars.mobile ? Math.min(280f, (Core.scene != null ? Core.scene.getWidth() : 360f) - 16f) : 310f;
+        boolean zhMode = isChineseLocale();
+        float popupW = Vars.mobile
+            ? Math.min(zhMode ? 340f : 280f, (Core.scene != null ? Core.scene.getWidth() : 360f) - 16f)
+            : (zhMode ? 430f : 310f);
         setWidth(popupW);
         pack();
         setWidth(popupW);
@@ -159,9 +163,22 @@ public class TsAutocompletePopup extends Table{
         if(onSelect != null) onSelect.get(item);
     }
 
+    private static boolean isChineseLocale(){
+        if(Core.bundle != null && Core.bundle.getLocale() != null){
+            String lang = Core.bundle.getLocale().getLanguage();
+            if("zh".equalsIgnoreCase(lang)) return true;
+        }
+        if(Core.settings != null){
+            String loc = Core.settings.getString("locale", "");
+            if(loc != null && loc.startsWith("zh")) return true;
+        }
+        return false;
+    }
+
     private void rebuildRows(){
         listTable.clearChildren();
         listTable.top().left();
+        boolean zhMode = isChineseLocale();
         for(int i = 0; i < items.size(); i++){
             final int idx = i;
             final TsCompletionItem item = items.get(i);
@@ -179,6 +196,18 @@ public class TsAutocompletePopup extends Table{
             name.setColor(sel ? Pal.accent : Color.white);
             name.setEllipsis(true);
             row.add(name).left().growX().minWidth(0f).padRight(6f);
+
+            if(zhMode){
+                String gloss = TsZhGloss.lookup(item);
+                if(gloss != null && !gloss.isEmpty()){
+                    Label zhLbl = new Label(escapeMarkup(gloss), Styles.defaultLabel);
+                    zhLbl.setFontScale(0.78f);
+                    zhLbl.setColor(Pal.lightishGray);
+                    zhLbl.setAlignment(Align.right);
+                    zhLbl.setEllipsis(true);
+                    row.add(zhLbl).width(80f).right().padRight(6f);
+                }
+            }
 
             Label tag = new Label(escapeMarkup(item.typeTag), Styles.defaultLabel);
             tag.setFontScale(0.78f);
