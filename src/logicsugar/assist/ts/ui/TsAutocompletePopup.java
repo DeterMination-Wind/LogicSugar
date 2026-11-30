@@ -10,6 +10,7 @@ import arc.scene.event.InputEvent;
 import arc.scene.event.InputListener;
 import arc.scene.ui.Label;
 import arc.scene.ui.ScrollPane;
+import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import arc.util.Align;
 import logicsugar.assist.ts.TsCompletionItem;
@@ -40,6 +41,7 @@ public class TsAutocompletePopup extends Table{
     private int selectedIndex = 0;
     private Cons<TsCompletionItem> onSelect;
     private boolean interacting;
+    private float targetPopupWidth = 0f;
 
     public TsAutocompletePopup(Cons<TsCompletionItem> onSelect){
         this.onSelect = onSelect;
@@ -52,7 +54,7 @@ public class TsAutocompletePopup extends Table{
         listPane = new ScrollPane(listTable, Styles.smallPane);
         listPane.setFadeScrollBars(false);
         listPane.setScrollingDisabled(true, false);
-        add(listPane).growX().maxHeight(Vars.mobile ? 140f : 196f).row();
+        add(listPane).growX().minWidth(0f).maxHeight(Vars.mobile ? 140f : 196f).row();
 
         // Bottom signature & wrapped detail footer
         footerLabel = new Label("", Styles.outlineLabel);
@@ -62,7 +64,7 @@ public class TsAutocompletePopup extends Table{
         table(Styles.black9, f -> {
             f.left().margin(4f, 6f, 4f, 6f);
             f.add(footerLabel).left().growX().minWidth(0f);
-        }).growX().minHeight(24f);
+        }).growX().minWidth(0f).minHeight(24f);
 
         // Prevent scroll/touch bleed-through to editor behind popup
         addListener(new InputListener(){
@@ -86,6 +88,11 @@ public class TsAutocompletePopup extends Table{
         });
     }
 
+    @Override
+    public float getPrefWidth(){
+        return targetPopupWidth > 0f ? targetPopupWidth : super.getPrefWidth();
+    }
+
     public boolean isInteracting(){
         return interacting;
     }
@@ -101,23 +108,36 @@ public class TsAutocompletePopup extends Table{
         }
         this.items = candidates;
         this.selectedIndex = 0;
+
+        boolean zhMode = isChineseLocale();
+        float stageW = Core.scene != null ? Core.scene.getWidth() : Scl.scl(800f);
+        float stageH = Core.scene != null ? Core.scene.getHeight() : Scl.scl(600f);
+        float margin = Scl.scl(8f);
+        float desiredW = Scl.scl(Vars.mobile ? (zhMode ? 340f : 280f) : (zhMode ? 430f : 310f));
+        float popupW = Math.min(desiredW, Math.max(Scl.scl(200f), stageW - margin * 2f));
+        this.targetPopupWidth = popupW;
+
         rebuildRows();
         updateFooter();
 
-        boolean zhMode = isChineseLocale();
-        float popupW = Vars.mobile
-            ? Math.min(zhMode ? 340f : 280f, (Core.scene != null ? Core.scene.getWidth() : 360f) - 16f)
-            : (zhMode ? 430f : 310f);
         setWidth(popupW);
+        invalidateHierarchy();
         pack();
         setWidth(popupW);
+        layout();
 
-        float stageW = Core.scene != null ? Core.scene.getWidth() : 800f;
-        float stageH = Core.scene != null ? Core.scene.getHeight() : 600f;
-        float px = Mathf.clamp(caretStagePos.x, 8f, Math.max(8f, stageW - getWidth() - 8f));
-        float py = caretStagePos.y - getHeight() - 4f;
-        if(py < 8f){
-            py = Math.min(stageH - getHeight() - 8f, caretStagePos.y + 24f);
+        float imeBottom = 0f;
+        int kbPx = MobileImeBridge.get().getKeyboardHeightPx();
+        if(kbPx > 0 && Core.scene != null && Core.graphics != null){
+            imeBottom = kbPx * (stageH / Math.max(1f, Core.graphics.getHeight()));
+        }
+        float minY = imeBottom + margin;
+
+        float px = Mathf.clamp(caretStagePos.x, margin, Math.max(margin, stageW - getWidth() - margin));
+        float py = caretStagePos.y - getHeight() - Scl.scl(4f);
+        if(py < minY){
+            py = Math.min(stageH - getHeight() - margin, caretStagePos.y + Scl.scl(24f));
+            py = Math.max(minY, py);
         }
         setPosition(px, py);
         visible = true;
@@ -135,14 +155,14 @@ public class TsAutocompletePopup extends Table{
             selectedIndex = (selectedIndex + 1) % items.size();
             rebuildRows();
             updateFooter();
-            listPane.setScrollY(Math.max(0f, selectedIndex * arc.scene.ui.layout.Scl.scl(26f) - arc.scene.ui.layout.Scl.scl(52f)));
+            listPane.setScrollY(Math.max(0f, selectedIndex * Scl.scl(26f) - Scl.scl(52f)));
             return true;
         }
         if(key == KeyCode.up){
             selectedIndex = (selectedIndex - 1 + items.size()) % items.size();
             rebuildRows();
             updateFooter();
-            listPane.setScrollY(Math.max(0f, selectedIndex * arc.scene.ui.layout.Scl.scl(26f) - arc.scene.ui.layout.Scl.scl(52f)));
+            listPane.setScrollY(Math.max(0f, selectedIndex * Scl.scl(26f) - Scl.scl(52f)));
             return true;
         }
         if(key == KeyCode.enter || key == KeyCode.tab){
@@ -179,6 +199,11 @@ public class TsAutocompletePopup extends Table{
         listTable.clearChildren();
         listTable.top().left();
         boolean zhMode = isChineseLocale();
+        float badgeW = Vars.mobile ? 22f : 28f;
+        float zhW = Vars.mobile ? 68f : 80f;
+        float tagW = Vars.mobile ? 52f : 68f;
+        float rightPad = Vars.mobile ? 12f : 8f;
+
         for(int i = 0; i < items.size(); i++){
             final int idx = i;
             final TsCompletionItem item = items.get(i);
@@ -187,12 +212,12 @@ public class TsAutocompletePopup extends Table{
             row.left();
             row.image(Tex.whiteui).color(colorForKind(item.kind)).width(3f).growY().padRight(4f);
             Label badge = new Label(item.kind.badge, Styles.outlineLabel);
-            badge.setFontScale(0.72f);
+            badge.setFontScale(Vars.mobile ? 0.68f : 0.72f);
             badge.setColor(colorForKind(item.kind));
-            row.add(badge).width(28f).left().padRight(4f);
+            row.add(badge).width(badgeW).left().padRight(4f);
 
             Label name = new Label(escapeMarkup(item.label), Styles.defaultLabel);
-            name.setFontScale(0.9f);
+            name.setFontScale(Vars.mobile ? 0.84f : 0.9f);
             name.setColor(sel ? Pal.accent : Color.white);
             name.setEllipsis(true);
             row.add(name).left().growX().minWidth(0f).padRight(6f);
@@ -201,26 +226,26 @@ public class TsAutocompletePopup extends Table{
                 String gloss = TsZhGloss.lookup(item);
                 if(gloss != null && !gloss.isEmpty()){
                     Label zhLbl = new Label(escapeMarkup(gloss), Styles.defaultLabel);
-                    zhLbl.setFontScale(0.78f);
+                    zhLbl.setFontScale(Vars.mobile ? 0.74f : 0.78f);
                     zhLbl.setColor(Pal.lightishGray);
                     zhLbl.setAlignment(Align.right);
                     zhLbl.setEllipsis(true);
-                    row.add(zhLbl).width(80f).right().padRight(6f);
+                    row.add(zhLbl).width(zhW).right().padRight(6f);
                 }
             }
 
             Label tag = new Label(escapeMarkup(item.typeTag), Styles.defaultLabel);
-            tag.setFontScale(0.78f);
+            tag.setFontScale(Vars.mobile ? 0.74f : 0.78f);
             tag.setColor(Pal.gray);
             tag.setAlignment(Align.right);
             tag.setEllipsis(true);
-            row.add(tag).width(68f).right().padRight(4f);
+            row.add(tag).width(tagW).right().padRight(rightPad);
 
             row.clicked(() -> {
                 selectedIndex = idx;
                 commitSelected();
             });
-            listTable.add(row).growX().height(26f).row();
+            listTable.add(row).growX().minWidth(0f).height(26f).row();
         }
     }
 
@@ -254,8 +279,8 @@ public class TsAutocompletePopup extends Table{
             default: return Color.lightGray;
         }
     }
+
     private static String escapeMarkup(String s){
         return s == null ? "" : s.replace("[", "[[");
     }
-
 }
