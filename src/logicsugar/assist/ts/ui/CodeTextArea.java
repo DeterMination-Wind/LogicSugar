@@ -115,11 +115,15 @@ public class CodeTextArea extends TextArea{
         if(Core.settings != null){
             this.codeFontScale = Mathf.clamp(Core.settings.getFloat(PREF_FONT_SCALE, 1.0f), 0.65f, 2.0f);
         }
+        if(Math.abs(this.codeFontScale - 1.0f) > 0.001f){
+            updateDisplayText();
+            calculateOffsets();
+        }
         relexNow(this.text);
     }
 
     public float getCodeFontScale(){
-        return codeFontScale;
+        return codeFontScale <= 0.05f ? 1.0f : codeFontScale;
     }
 
     public void setCodeFontScale(float scale){
@@ -143,10 +147,13 @@ public class CodeTextArea extends TextArea{
     /** Temporarily applies codeFontScale to the shared font for drawing/metrics, always paired with endScaledFont(). */
     public boolean beginScaledFont(){
         Font f = (style != null && style.font != null) ? style.font : Fonts.def;
-        if(f == null || Math.abs(codeFontScale - 1.0f) < 0.001f) return false;
+        // Guard codeFontScale <= 0.05f because TextField's super() constructor calls
+        // updateDisplayText() before subclass field initializers have run (codeFontScale == 0f).
+        if(f == null || codeFontScale <= 0.05f || Math.abs(codeFontScale - 1.0f) < 0.001f) return false;
         if(fontScaleDepth == 0){
             savedScaleX = f.getData().scaleX;
             savedScaleY = f.getData().scaleY;
+            if(savedScaleX <= 0f || savedScaleY <= 0f) return false;
             f.getData().setScale(savedScaleX * codeFontScale, savedScaleY * codeFontScale);
         }
         fontScaleDepth++;
