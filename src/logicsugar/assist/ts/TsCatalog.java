@@ -237,6 +237,24 @@ public final class TsCatalog{
         // Lossless passthrough helpers
         fn("__debug", new String[]{"line"}, EMPTY, "MDT debug line passthrough", CommandCategory.SUGAR, false);
         fn("__raw", new String[]{"mlogLine"}, EMPTY, "Raw mlog statement passthrough", CommandCategory.SUGAR, false);
+        fn("array", new String[]{"mem", "base", "size"}, new String[]{"any"}, "Declare 1D array in memory block", CommandCategory.SUGAR, false);
+        fn("matrix", new String[]{"mem", "base", "rows", "cols"}, new String[]{"any"}, "Declare 2D matrix in memory block", CommandCategory.SUGAR, false);
+        fn("stack", new String[]{"mem", "base", "capacity"}, new String[]{"any"}, "Declare stack in memory block", CommandCategory.SUGAR, false);
+        fn("queue", new String[]{"mem", "base", "capacity"}, new String[]{"any"}, "Declare queue in memory block", CommandCategory.SUGAR, false);
+        fn("deque", new String[]{"mem", "base", "capacity"}, new String[]{"any"}, "Declare deque in memory block", CommandCategory.SUGAR, false);
+        fn("bitset", new String[]{"mem", "base", "words"}, new String[]{"any"}, "Declare bitset in memory block", CommandCategory.SUGAR, false);
+        fn("map", new String[]{"mem", "base", "buckets"}, new String[]{"any"}, "Declare hash map in memory block", CommandCategory.SUGAR, false);
+        fn("uset", new String[]{"mem", "base", "buckets"}, new String[]{"any"}, "Declare unordered set in memory block", CommandCategory.SUGAR, false);
+        fn("list", new String[]{"mem", "base", "capacity"}, new String[]{"any"}, "Declare vector list in memory block", CommandCategory.SUGAR, false);
+        fn("heap", new String[]{"mem", "base", "capacity"}, new String[]{"any"}, "Declare min-heap in memory block", CommandCategory.SUGAR, false);
+        fn("chain", new String[]{"mem", "base", "capacity"}, new String[]{"any"}, "Declare linked chain in memory block", CommandCategory.SUGAR, false);
+        fn("span", new String[]{"expr"}, new String[]{"any"}, "Combine multiple memory blocks into one span", CommandCategory.SUGAR, false);
+        fn("record", new String[]{"fields"}, new String[]{"any"}, "Declare compile-time record struct", CommandCategory.SUGAR, false);
+        fn("arrayinit", new String[]{"arr", "values"}, EMPTY, "Initialize array with literal values", CommandCategory.SUGAR, false);
+        fn("workers", new String[]{"procs"}, new String[]{"any"}, "Declare worker processor pool", CommandCategory.SUGAR, false);
+        fn("shared", EMPTY, new String[]{"any"}, "Declare shared variable across processors", CommandCategory.SUGAR, false);
+        fn("asynccall", new String[]{"fn"}, EMPTY, "Start async offload function call", CommandCategory.SUGAR, false);
+        fn("__await", new String[]{"fn"}, new String[]{"any"}, "Wait for async offload function result", CommandCategory.SUGAR, false);
     }
 
     private static void sub(Map<String, SubcommandSpec> map, String name, String[] in, String[] out, String detail, boolean priv){
