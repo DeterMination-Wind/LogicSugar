@@ -60,6 +60,13 @@ public final class TutorialCatalog{
     static{
         Map<String, GuideEntry> entries = new LinkedHashMap<>();
 
+        register(entries, "codeview", "code-view.md",
+            "set sum 0\n"
+            + "forbegin i 0 1 lessThan 5 3\n"
+            + "op add sum sum i\n"
+            + "blockend\n"
+            + "printfmt \"sum={sum}\"\n"
+            + "printflush message1");
         register(entries, "expr", "README.md",
             "hp = @unit.@health\n"
                 + "ratio = hp / @unit.@maxHealth\n"
@@ -118,7 +125,7 @@ public final class TutorialCatalog{
                 + "buf[100] = 42\n"
                 + "v = buf[100]");
 
-        register(entries, "multithread", "README.md",
+        register(entries, "multithread", "multithread.md",
             "workers pool \"processor1 + processor2\" ~\n"
                 + "pforbegin i 0 8 pool 3\n"
                 + "    set a i\n"
