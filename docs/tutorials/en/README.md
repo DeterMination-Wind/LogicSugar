@@ -12,6 +12,9 @@ Here is the full lineup of structures and topics we cover across the series. Boo
 
 | Structure / topic | One-liner | Typical calls | Chapter |
 | --- | --- | --- | --- |
+| Code View (V6.0.0) | Blocks ↔ TS / C++ / Python editor with autocomplete & diagnostics | `TS` / `C++` / `Python`, `__raw`, `__debug` | [code-view.md](code-view.md) |
+| Multi-Processor Concurrency (V6.0.0) | Worker pools, parallel loops, async offload & auto parallel sort | `workers` `shared` `pforbegin` `offloaddef` | [multithread.md](multithread.md) |
+| Compiler Sugar, IDE & MDT (V6.0.0) | `const`, `printfmt`, ternary `?:`, diagnostics/outline/rename & MDT | `const` `printfmt` `?:` `QuickRef` | [compiler-and-ide.md](compiler-and-ide.md) |
 | Array | random access to a contiguous memory range | `buf[i]`, `len(buf)` | [array.md](array.md) |
 | Array bulk ops | whole-array queries and transforms | `array_sum` `array_fill` `array_sort` `array_lower_bound` | [array-bulk.md](array-bulk.md) |
 | Matrix | row-major 2-D array | `m[i][j]` | [matrix.md](matrix.md) |
