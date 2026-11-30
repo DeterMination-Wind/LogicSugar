@@ -26,6 +26,8 @@ public class TsTopBar extends Table{
         void onFormatCode();
         void onPreviewMlog();
         void onCycleLanguage();
+        default void onToggleFind(){}
+        default void onToggleGuide(){}
     }
 
     private final TextButton blockBtn;
@@ -90,19 +92,31 @@ public class TsTopBar extends Table{
         // Right-aligned quick actions
         codeTools.add().growX();
         if(Vars.mobile){
+            codeTools.button(Icon.zoomSmall, Styles.clearNonei, () -> {
+                if(cb != null) cb.onToggleFind();
+            }).size(34f).padRight(2f);
+            codeTools.button(Icon.bookSmall, Styles.clearNonei, () -> {
+                if(cb != null) cb.onToggleGuide();
+            }).size(34f).padRight(2f);
             codeTools.button(Icon.editSmall, Styles.clearNonei, () -> {
                 if(cb != null) cb.onFormatCode();
-            }).size(34f).padRight(4f);
+            }).size(34f).padRight(2f);
             codeTools.button(Icon.eyeSmall, Styles.clearNonei, () -> {
                 if(cb != null) cb.onPreviewMlog();
             }).size(34f);
         }else{
+            codeTools.button(Icon.zoomSmall, Styles.flati, () -> {
+                if(cb != null) cb.onToggleFind();
+            }).size(34f, 32f).padRight(4f);
+            codeTools.button(L10n.text("logicsugar.ts.guide.btn", "Guide"), Icon.bookSmall, Styles.flatBordert, () -> {
+                if(cb != null) cb.onToggleGuide();
+            }).height(32f).minWidth(82f).padRight(4f);
             codeTools.button(L10n.text("logicsugar.ts.action.format", "Format"), Icon.editSmall, Styles.flatBordert, () -> {
                 if(cb != null) cb.onFormatCode();
-            }).height(32f).minWidth(96f).padRight(4f);
+            }).height(32f).minWidth(92f).padRight(4f);
             codeTools.button(L10n.text("logicsugar.ts.action.mlog", "mlog"), Icon.eyeSmall, Styles.flatBordert, () -> {
                 if(cb != null) cb.onPreviewMlog();
-            }).height(32f).minWidth(86f);
+            }).height(32f).minWidth(84f);
         }
 
         add(codeTools).growX();
