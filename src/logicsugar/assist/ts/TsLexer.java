@@ -355,7 +355,7 @@ public final class TsLexer{
             if("def".equals(w) || "if".equals(w) || "elif".equals(w) || "else".equals(w)
                 || "while".equals(w) || "for".equals(w) || "in".equals(w) || "match".equals(w)
                 || "case".equals(w) || "return".equals(w) || "break".equals(w) || "continue".equals(w)
-                || "pass".equals(w)){
+                || "pass".equals(w) || "with".equals(w) || "await".equals(w)){
                 return TsTokenBuffer.KEYWORD;
             }
             if("int".equals(w) || "float".equals(w) || "str".equals(w) || "bool".equals(w)
@@ -369,7 +369,7 @@ public final class TsLexer{
             if("nullptr".equals(w) || "null".equals(w) || "NULL".equals(w)) return TsTokenBuffer.NULL;
             if("auto".equals(w) || "const".equals(w) || "if".equals(w) || "else".equals(w)
                 || "while".equals(w) || "for".equals(w) || "switch".equals(w) || "case".equals(w)
-                || "default".equals(w) || "break".equals(w) || "continue".equals(w) || "return".equals(w)){
+                || "default".equals(w) || "break".equals(w) || "continue".equals(w) || "return".equals(w) || "constexpr".equals(w) || "co_await".equals(w)){
                 return TsTokenBuffer.KEYWORD;
             }
             if("int".equals(w) || "double".equals(w) || "float".equals(w) || "bool".equals(w)
@@ -380,7 +380,7 @@ public final class TsLexer{
         }
         if("true".equals(w) || "false".equals(w)) return TsTokenBuffer.BOOL;
         if("null".equals(w)) return TsTokenBuffer.NULL;
-        if(TsCatalog.KEYWORDS.contains(w)) return TsTokenBuffer.KEYWORD;
+        if(TsCatalog.KEYWORDS.contains(w) || "await".equals(w)) return TsTokenBuffer.KEYWORD;
         if(TsCatalog.TYPE_KEYWORDS.contains(w)) return TsTokenBuffer.TYPE_KEYWORD;
         return TsTokenBuffer.IDENT;
     }

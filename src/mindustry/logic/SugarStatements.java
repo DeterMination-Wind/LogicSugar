@@ -1063,8 +1063,9 @@ public final class SugarStatements{
 
         @Override
         public void build(Table table){
-            table.add(text("comment.card", "//")).color(mindustry.graphics.Pal.lightishGray).self(c -> hint(c, "comment.text"));
-            TextField input = field(table, text, v -> text = v).growX().minWidth(180f).get();
+            table.add(text("comment.card", "//")).color(mindustry.graphics.Pal.lightishGray).padRight(6f).self(c -> hint(c, "comment.text"));
+            TextField input = table.field(text, Styles.nodeField, v -> text = v)
+                .height(40f).pad(2f).growX().minWidth(180f).color(table.color).get();
             input.setFilter((f, c) -> c != '\n' && c != '\r');
             input.setMaxLength(0);
         }

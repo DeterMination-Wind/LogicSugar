@@ -71,12 +71,16 @@ public final class TsParser{
         }
         // Python-specific statements
         if(lang == CodeLanguage.PYTHON){
+            if(k == TsTokenBuffer.AT_IDENT && "@offload".equals(text(pos))){
+                return parsePythonOffloadDef();
+            }
             if(k == TsTokenBuffer.KEYWORD){
                 if(peekText("def")) return parsePythonDef();
                 if(peekText("if")) return parsePythonIf();
                 if(peekText("while")) return parsePythonWhile();
                 if(peekText("for")) return parsePythonFor();
                 if(peekText("match")) return parsePythonMatch();
+                if(peekText("with")) return parsePythonWithWorker();
                 if(peekText("pass")){ advance(); return null; }
             }
             if(looksLikePythonTupleAssign()){
@@ -88,6 +92,24 @@ public final class TsParser{
         }
 
         // C++-specific type-prefixed declarations & functions: `int add(int a, int b) { ... }`, `auto x = 1;`, `double hp = ...;`
+        if(lang == CodeLanguage.CPP && k == TsTokenBuffer.KEYWORD && peekText("constexpr")){
+            advance();
+            if(peekKind() == TsTokenBuffer.TYPE_KEYWORD || (peekKind() == TsTokenBuffer.KEYWORD && (peekText("auto") || peekText("const")))){
+                advance();
+            }
+            int nameTok = isIdentLike(peekKind(), pos) ? advance() : pos;
+            String name = text(nameTok);
+            TsAst.Expr init = null;
+            if(peekKind() == TsTokenBuffer.ASSIGN){ advance(); init = parseExpression(); }
+            consumeOptionalSemi();
+            return new TsAst.VarDeclStmt(lineOf(nameTok), colOf(nameTok), endColOf(nameTok), true, name, null, init);
+        }
+        if(k == TsTokenBuffer.IDENT && peekText("worker") && peekKindAt(1) == TsTokenBuffer.LPAREN){
+            return parseWorkerBlock();
+        }
+        if(k == TsTokenBuffer.IDENT && peekText("offload") && peekKindAt(1) == TsTokenBuffer.LPAREN){
+            return parseOffloadFunc();
+        }
         if(lang == CodeLanguage.CPP && looksLikeCppDeclOrFunc()){
             return parseCppDeclOrFunc();
         }
@@ -364,9 +386,14 @@ public final class TsParser{
                     errorAt(kw, "ts.parse.unitfor-args", "logicsugar.ts.diag.unitfor_args",
                         "unitfor(count, type) requires 2 arguments");
                 }
+            }else if(iterExpr instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "pfor".equals(id.name)){
+                TsAst.Expr sExpr = call.args.size() >= 1 ? call.args.get(0) : new TsAst.NumberLit(lineOf(kw), colOf(kw), endColOf(kw), "0");
+                TsAst.Expr eExpr = call.args.size() >= 2 ? call.args.get(1) : new TsAst.NumberLit(lineOf(kw), colOf(kw), endColOf(kw), "0");
+                TsAst.Expr pExpr = call.args.size() >= 3 ? call.args.get(2) : new TsAst.IdentExpr(lineOf(kw), colOf(kw), endColOf(kw), "pool");
+                return new TsAst.PForStmt(lineOf(kw), colOf(kw), endColOf(kw), varName, sExpr, eExpr, pExpr, body);
             }else{
                 errorAt(kw, "ts.parse.forof-only-unitfor", "logicsugar.ts.diag.forof_only_unitfor",
-                    "for..of only supports unitfor(count, @unitType) in LogicSugar");
+                    "for..of only supports unitfor(count, @unitType) or pfor(start, end, pool) in LogicSugar");
             }
             return new TsAst.UnitForStmt(lineOf(kw), colOf(kw), endColOf(kw), varName, countExpr, typeExpr, body);
         }
@@ -552,6 +579,15 @@ public final class TsParser{
             TsAst.Expr elseExpr = parseTernary();
             return new TsAst.TernaryExpr(cond.line, cond.column, elseExpr.endColumn, cond, thenExpr, elseExpr);
         }
+        if(lang == CodeLanguage.PYTHON && peekKind() == TsTokenBuffer.KEYWORD && peekText("if") && !isNewLineBefore(pos)){
+            advance(); // if
+            TsAst.Expr condExpr = parseBinary(1);
+            if(peekKind() == TsTokenBuffer.KEYWORD && peekText("else")){
+                advance();
+                TsAst.Expr elseExpr = parseTernary();
+                return new TsAst.TernaryExpr(cond.line, cond.column, elseExpr.endColumn, condExpr, cond, elseExpr);
+            }
+        }
         return cond;
     }
 
@@ -645,6 +681,26 @@ public final class TsParser{
                     expr = new TsAst.MemberExpr(expr.line, expr.column, endColOf(dot), expr, "", false, true);
                     break;
                 }
+            }else if(k == TsTokenBuffer.LT && expr instanceof TsAst.IdentExpr && looksLikeGenericCall()){
+                advance(); // '<'
+                TsAst.Expr typeArg = parsePrimary();
+                if(peekKind() == TsTokenBuffer.GT) advance();
+                if(peekKind() == TsTokenBuffer.LPAREN){
+                    advance();
+                    List<TsAst.Expr> args = new ArrayList<>();
+                    args.add(typeArg);
+                    while(!isAtEnd() && peekKind() != TsTokenBuffer.RPAREN && peekKind() != TsTokenBuffer.SEMI && peekKind() != TsTokenBuffer.RBRACE){
+                        args.add(parseExpression());
+                        if(peekKind() == TsTokenBuffer.COMMA){
+                            advance();
+                            if(peekKind() == TsTokenBuffer.RPAREN) break;
+                        }else{
+                            break;
+                        }
+                    }
+                    int rp = peekKind() == TsTokenBuffer.RPAREN ? advance() : pos;
+                    expr = new TsAst.CallExpr(expr.line, expr.column, endColOf(rp), expr, args, false);
+                }
             }else if(k == TsTokenBuffer.LPAREN){
                 int lp = advance();
                 List<TsAst.Expr> args = new ArrayList<>();
@@ -717,6 +773,16 @@ public final class TsParser{
                 advance();
                 return new TsAst.IdentExpr(lineOf(tok), colOf(tok), endColOf(tok), text(tok));
             case TsTokenBuffer.KEYWORD:
+                if(peekText("await") || peekText("co_await")){
+                    int aw = advance();
+                    TsAst.Expr target = parsePostfix();
+                    TsAst.Expr fnRef = target;
+                    if(target instanceof TsAst.CallExpr c) fnRef = c.callee;
+                    List<TsAst.Expr> aArgs = new ArrayList<>();
+                    aArgs.add(fnRef);
+                    return new TsAst.CallExpr(lineOf(aw), colOf(aw), target.endColumn,
+                        new TsAst.IdentExpr(lineOf(aw), colOf(aw), endColOf(aw), "__await"), aArgs, false);
+                }
                 if(isContextualIdent(tok)){
                     advance();
                     return new TsAst.IdentExpr(lineOf(tok), colOf(tok), endColOf(tok), text(tok));
@@ -1015,7 +1081,8 @@ public final class TsParser{
             init = parseExpression();
         }
         consumeOptionalSemi();
-        return new TsAst.VarDeclStmt(lineOf(nameTok), colOf(nameTok), endColOf(nameTok), false, name, tr, init);
+        boolean isFinal = tr != null && "Final".equals(tr.name);
+        return new TsAst.VarDeclStmt(lineOf(nameTok), colOf(nameTok), endColOf(nameTok), isFinal, name, isFinal ? null : tr, init);
     }
 
     private TsAst.BlockStmt parsePythonSuite(int headerIndent, int headerLine){
@@ -1148,6 +1215,14 @@ public final class TsParser{
             return new TsAst.UnitForStmt(headerLine, headerIndent, endColOf(kw), varName, cnt, typ, body);
         }
 
+        // for k in pfor(start, end, pool):
+        if(iter instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "pfor".equals(id.name)){
+            TsAst.Expr sExpr = call.args.size() >= 1 ? call.args.get(0) : new TsAst.NumberLit(headerLine, headerIndent, headerIndent + 1, "0");
+            TsAst.Expr eExpr = call.args.size() >= 2 ? call.args.get(1) : new TsAst.NumberLit(headerLine, headerIndent, headerIndent + 1, "0");
+            TsAst.Expr pExpr = call.args.size() >= 3 ? call.args.get(2) : new TsAst.IdentExpr(headerLine, headerIndent, headerIndent + 1, "pool");
+            return new TsAst.PForStmt(headerLine, headerIndent, endColOf(kw), varName, sExpr, eExpr, pExpr, body);
+        }
+
         // for i in range(stop) / range(start, stop) / range(start, stop, step):
         if(iter instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "range".equals(id.name) && !call.args.isEmpty()){
             TsAst.Expr startExpr;
@@ -1217,4 +1292,74 @@ public final class TsParser{
         return sw;
     }
 
+
+    private boolean looksLikeGenericCall(){
+        int save = pos;
+        if(peekKind() != TsTokenBuffer.LT) return false;
+        advance();
+        if(!isIdentLike(peekKind(), pos)){ pos = save; return false; }
+        advance();
+        if(peekKind() != TsTokenBuffer.GT){ pos = save; return false; }
+        advance();
+        boolean ok = peekKind() == TsTokenBuffer.LPAREN;
+        pos = save;
+        return ok;
+    }
+
+    private TsAst.Stmt parseWorkerBlock(){
+        int kw = advance(); // worker
+        expect(TsTokenBuffer.LPAREN, "ts.parse.expected-lparen", "logicsugar.ts.diag.expected_token", "Expected ''('' after worker");
+        int t = isIdentLike(peekKind(), pos) ? advance() : kw;
+        String target = text(t);
+        expect(TsTokenBuffer.RPAREN, "ts.parse.expected-rparen", "logicsugar.ts.diag.expected_token", "Expected '')'' after worker target");
+        TsAst.BlockStmt body = parseBlockOrSingle();
+        return new TsAst.WorkerBlockStmt(lineOf(kw), colOf(kw), endColOf(kw), target, body);
+    }
+
+    private TsAst.Stmt parsePythonWithWorker(){
+        int kw = advance(); // with
+        int headerIndent = colOf(kw);
+        int headerLine = lineOf(kw);
+        if(peekText("worker")) advance();
+        expect(TsTokenBuffer.LPAREN, "ts.parse.expected-lparen", "logicsugar.ts.diag.expected_token", "Expected ''('' after with worker");
+        int t = isIdentLike(peekKind(), pos) ? advance() : kw;
+        String target = text(t);
+        expect(TsTokenBuffer.RPAREN, "ts.parse.expected-rparen", "logicsugar.ts.diag.expected_token", "Expected '')'' after worker target");
+        expect(TsTokenBuffer.COLON, "ts.parse.expected-colon", "logicsugar.ts.diag.expected_token", "Expected '':'' after with worker");
+        TsAst.BlockStmt body = parsePythonSuite(headerIndent, headerLine);
+        return new TsAst.WorkerBlockStmt(headerLine, headerIndent, endColOf(kw), target, body);
+    }
+
+    private TsAst.Stmt parseOffloadFunc(){
+        int kw = advance(); // offload
+        expect(TsTokenBuffer.LPAREN, "ts.parse.expected-lparen", "logicsugar.ts.diag.expected_token", "Expected ''('' after offload");
+        int w = isIdentLike(peekKind(), pos) ? advance() : kw;
+        String worker = text(w);
+        expect(TsTokenBuffer.RPAREN, "ts.parse.expected-rparen", "logicsugar.ts.diag.expected_token", "Expected '')'' after offload worker");
+        TsAst.Stmt inner = parseStatement();
+        if(inner instanceof TsAst.FuncDeclStmt fn){
+            return new TsAst.OffloadFuncStmt(lineOf(kw), colOf(kw), endColOf(kw), worker, fn);
+        }
+        return inner;
+    }
+
+    private TsAst.Stmt parsePythonOffloadDef(){
+        int dec = advance(); // @offload
+        expect(TsTokenBuffer.LPAREN, "ts.parse.expected-lparen", "logicsugar.ts.diag.expected_token", "Expected ''('' after @offload");
+        int w = isIdentLike(peekKind(), pos) ? advance() : dec;
+        String worker = text(w);
+        expect(TsTokenBuffer.RPAREN, "ts.parse.expected-rparen", "logicsugar.ts.diag.expected_token", "Expected '')'' after @offload worker");
+        skipComments();
+        TsAst.Stmt inner = parseStatement();
+        if(inner instanceof TsAst.FuncDeclStmt fn){
+            return new TsAst.OffloadFuncStmt(lineOf(dec), colOf(dec), endColOf(dec), worker, fn);
+        }
+        return inner;
+    }
+
+
+    private int peekKindAt(int offset){
+        int idx = pos + offset;
+        return (idx >= 0 && idx < buf.count) ? buf.kinds[idx] : TsTokenBuffer.EOF;
+    }
 }

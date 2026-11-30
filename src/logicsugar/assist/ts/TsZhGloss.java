@@ -236,4 +236,75 @@ public final class TsZhGloss{
         }
         return "";
     }
+
+    private static final Map<String, String> DETAIL = new HashMap<>();
+
+    static{
+        DETAIL.put("idle", "令已绑定单位停止当前动作并原地待命");
+        DETAIL.put("stop", "令已绑定单位立即停止移动");
+        DETAIL.put("move", "令已绑定单位直线移动至目标坐标 (x, y)");
+        DETAIL.put("approach", "令已绑定单位靠近坐标 (x, y) 的 radius 半径内");
+        DETAIL.put("pathfind", "使用寻路算法引导单位前往坐标 (x, y)");
+        DETAIL.put("autoPathfind", "令单位自动寻路至最近的敌方核心或目标");
+        DETAIL.put("boost", "开关单位的推进/飞行模式（enable 非 0 时开启）");
+        DETAIL.put("target", "令单位瞄准坐标 (x, y)，shoot 非 0 时开火");
+        DETAIL.put("targetp", "令单位瞄准指定单位/建筑，shoot 非 0 时开火");
+        DETAIL.put("itemDrop", "向目标建筑卸载最多 amount 个携带物品");
+        DETAIL.put("itemTake", "从目标建筑拿取指定类型 item 的物品");
+        DETAIL.put("payDrop", "放下单位当前携带的载荷");
+        DETAIL.put("payTake", "拾取载荷（takeUnits 非 0 时拾取单位）");
+        DETAIL.put("payEnter", "令单位进入所在位置的载荷建筑");
+        DETAIL.put("mine", "令单位开采坐标 (x, y) 处的矿石");
+        DETAIL.put("flag", "为单位设置自定义数字标记（常用于单位分组）");
+        DETAIL.put("build", "令单位在 (x, y) 处按朝向与配置建造方块");
+        DETAIL.put("getBlock", "查询坐标 (x, y) 处的方块类型、建筑引用与地板类型");
+        DETAIL.put("within", "检测单位是否位于坐标 (x, y) 的 radius 半径内");
+        DETAIL.put("unbind", "解除当前处理器对单位的绑定控制");
+        DETAIL.put("clear", "用指定 RGB 颜色清空逻辑显示屏");
+        DETAIL.put("color", "设置后续绘图指令的前景色 RGBA（0–255）");
+        DETAIL.put("col", "使用打包颜色值设置后续绘图前景色");
+        DETAIL.put("stroke", "设置线条与空心图形的线宽（像素）");
+        DETAIL.put("line", "在 (x, y) 与 (x2, y2) 之间绘制线段");
+        DETAIL.put("rect", "绘制左下角在 (x, y)、宽高为 width×height 的实心矩形");
+        DETAIL.put("lineRect", "绘制空心矩形边框");
+        DETAIL.put("poly", "绘制以 (x, y) 为中心、sides 条边的实心正多边形");
+        DETAIL.put("linePoly", "绘制空心正多边形边框");
+        DETAIL.put("triangle", "绘制由三个顶点组成的实心三角形");
+        DETAIL.put("image", "在 (x, y) 处绘制指定内容图标（如 @copper）");
+        DETAIL.put("print", "向文本缓冲区追加字符串或变量值（配合 printflush 输出）");
+        DETAIL.put("translate", "平移后续绘图的坐标系原点");
+        DETAIL.put("scale", "缩放后续绘图的坐标系比例");
+        DETAIL.put("rotate", "旋转后续绘图的坐标系角度");
+        DETAIL.put("reset", "重置坐标系变换矩阵为默认状态");
+        DETAIL.put("ore", "搜索距离单位最近的指定矿石坐标");
+        DETAIL.put("building", "搜索指定分组（如 core/storage）的己方或敌方建筑");
+        DETAIL.put("spawn", "搜索最近的敌方刷怪点坐标");
+        DETAIL.put("damaged", "搜索距离最近的受损己方建筑");
+        DETAIL.put("enabled", "开启或关闭目标建筑的运行状态");
+        DETAIL.put("shoot", "令目标炮台瞄准 (x, y) 并控制开火");
+        DETAIL.put("shootp", "令目标炮台预判瞄准目标单位并控制开火");
+        DETAIL.put("config", "修改目标建筑的配置（如分类器物品、卸载器等）");
+        DETAIL.put("printfmt", "按 {变量名} 模板展开并输出文本（编译期零额外开销）");
+        DETAIL.put("printflush", "将 print 缓冲区内容刷新到指定信息板（如 message1）");
+        DETAIL.put("drawflush", "将绘图缓冲区内容刷新到指定逻辑显示屏（如 display1）");
+        DETAIL.put("ubind", "按类型绑定下一台可用单位（如 ubind(@poly)）");
+        DETAIL.put("read", "从内存单元/内存库的指定索引槽读取数值");
+        DETAIL.put("write", "向内存单元/内存库的指定索引槽写入数值");
+        DETAIL.put("sensor", "读取目标建筑或单位的属性（如 @health、@totalItems）");
+        DETAIL.put("wait", "暂停处理器执行指定秒数");
+        DETAIL.put("end", "立即跳回程序开头重新执行");
+    }
+
+    /** Returns a Chinese detail description for the autocomplete HUD footer when in Chinese locale. */
+    public static String detail(TsCompletionItem item){
+        if(item == null) return "";
+        String key = item.label == null ? "" : item.label.trim();
+        int paren = key.indexOf('(');
+        if(paren > 0) key = key.substring(0, paren);
+        String d = DETAIL.get(key);
+        if(d != null) return d;
+        String g = lookup(item);
+        if(g != null && !g.isEmpty()) return g;
+        return item.detail == null ? "" : item.detail;
+    }
 }

@@ -101,6 +101,13 @@ public final class TsScopeIndex{
         }else if(st instanceof TsAst.ForStmt fs){
             collectStmt(fs.init);
             if(fs.body != null) collectBlock(fs.body.statements);
+        }else if(st instanceof TsAst.PForStmt pf){
+            putVarIfAbsent(pf.varName, new Symbol(pf.varName, SymbolKind.VAR, "number", pf.line, -1, ""));
+            collectStmt(pf.body);
+        }else if(st instanceof TsAst.WorkerBlockStmt wb){
+            collectStmt(wb.body);
+        }else if(st instanceof TsAst.OffloadFuncStmt of){
+            collectStmt(of.func);
         }else if(st instanceof TsAst.UnitForStmt ufs){
             putVarIfAbsent(ufs.varName, new Symbol(ufs.varName, SymbolKind.CONST, "unit", ufs.line, -1, ""));
             if(ufs.body != null) collectBlock(ufs.body.statements);
