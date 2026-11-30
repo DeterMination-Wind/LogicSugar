@@ -62,6 +62,7 @@ public class CodeTextArea extends TextArea{
     private static final Color COL_ERROR_LINE = new Color(Pal.remove).a(0.16f);
     private static final Color COL_WARN_LINE = new Color(Pal.accent).a(0.10f);
     private static final Color COL_ACTIVE_LINE = new Color(1f, 1f, 1f, 0.05f);
+    private static final Color COL_SELECTION_BG = Color.valueOf("2b6cb09e");
 
     private TsTokenBuffer highlightTokens;
     private CodeLanguage language = CodeLanguage.TS;
@@ -552,6 +553,11 @@ public class CodeTextArea extends TextArea{
     }
 
     @Override
+    protected void drawSelection(Drawable selection, Font font, float x, float y){
+        // Rendered with exact token/glyph alignment and scaled coordinates inside drawText().
+    }
+
+    @Override
     protected void drawText(Font font, float x, float y){
         firstLineShowing = 0;
         boolean prevMarkup = font.getData().markupEnabled;
@@ -603,6 +609,33 @@ public class CodeTextArea extends TextArea{
                     Draw.color(mi == findActiveIdx ? COL_FIND_ACTIVE : COL_FIND_MATCH);
                     Tex.whiteui.draw(x + gx1, lineBottomY, Math.max(4f, gx2 - gx1), lh);
                 }
+            }
+        }
+
+        // 1b. Draw crisp translucent selection background across single-line and multi-line selections
+        if(hasSelection && selectionStart != cursor){
+            int textLen = text != null ? text.length() : 0;
+            int selMin = Math.max(0, Math.min(Math.min(selectionStart, cursor), textLen));
+            int selMax = Math.max(0, Math.min(Math.max(selectionStart, cursor), textLen));
+            if(selMax > selMin){
+                float nlPad = 10f * getCodeFontScale();
+                Draw.color(COL_SELECTION_BG);
+                for(int line0 = firstVis; line0 <= lastVis; line0++){
+                    int ls = highlightTokens.lineStarts[Math.min(line0, highlightTokens.lineCount - 1)];
+                    int nextLs = (line0 + 1 < highlightTokens.lineCount) ? highlightTokens.lineStarts[line0 + 1] : textLen;
+                    int le = (line0 + 1 < highlightTokens.lineCount) ? Math.max(ls, nextLs - 1) : textLen;
+                    if(selMax <= ls) break;
+                    if(selMin >= nextLs && selMin > le) continue;
+                    int segS = Math.max(selMin, ls);
+                    int segE = Math.min(selMax, le);
+                    float sx = x + glyphX(ls, segS);
+                    float ex = x + glyphX(ls, segE);
+                    if(selMax > le) ex += nlPad;
+                    float w = Math.max(4f, ex - sx);
+                    float lineBottomY = y - (line0 + 1) * lh;
+                    Tex.whiteui.draw(sx, lineBottomY, w, lh);
+                }
+                Draw.color();
             }
         }
 
