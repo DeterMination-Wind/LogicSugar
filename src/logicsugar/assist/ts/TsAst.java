@@ -232,6 +232,14 @@ public final class TsAst{
         }
     }
 
+    public static final class CommentStmt extends Stmt{
+        public final String text;
+        public CommentStmt(int line, int col, int endCol, String text){
+            super(line, col, endCol);
+            this.text = text == null ? "" : text;
+        }
+    }
+
     public static final class ErrorStmt extends Stmt{
         public final String text;
 

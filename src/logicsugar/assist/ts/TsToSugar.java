@@ -81,6 +81,10 @@ public final class TsToSugar{
 
     private void emitStmt(TsAst.Stmt st){
         if(st == null || st instanceof TsAst.ErrorStmt) return;
+        if(st instanceof TsAst.CommentStmt cs){
+            emitLine(cs.line, "comment " + TsExprBridge.quoteMlog(cs.text));
+            return;
+        }
 
         if(st instanceof TsAst.BlockStmt block){
             for(TsAst.Stmt inner : block.statements){
