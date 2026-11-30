@@ -14,6 +14,10 @@ import logicsugar.assist.ts.TsCompletionEngine;
 import logicsugar.assist.ts.TsCompletionItem;
 import logicsugar.assist.ts.TsDiagnostic;
 import logicsugar.assist.ts.TsDiagnosticsEngine;
+import logicsugar.assist.ts.TsQuickGuide;
+import logicsugar.assist.ts.TsLexer;
+import logicsugar.assist.ts.TsParser;
+import logicsugar.assist.ts.TsScopeIndex;
 import mindustry.ui.Styles;
 
 import java.util.List;
@@ -36,6 +40,9 @@ public class TsCodeEditorView extends Table{
     private final ScrollPane scrollPane;
     private final TsDiagnosticsPanel diagnosticsPanel;
     private final TsAutocompletePopup popup;
+    private final TsQuickGuidePanel guidePanel;
+    private arc.scene.ui.layout.Cell<TsQuickGuidePanel> guideCell;
+    private CodeLanguage currentLang = CodeLanguage.TS;
     private final TsAssistScheduler scheduler = new TsAssistScheduler();
     private final EditHistory history = new EditHistory();
     private final Vec2 tmpCaretPos = new Vec2();
@@ -69,10 +76,17 @@ public class TsCodeEditorView extends Table{
             if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
         });
 
-        // Main horizontal split: gutter + scrollable code area
+        guidePanel = new TsQuickGuidePanel(
+            rel -> showGuideForSymbol(rel.symbol, rel.namespace),
+            line -> codeArea.jumpToDiagnostic(line, 1, 2, true),
+            this::collapseGuideCell
+        );
+
+        // Main horizontal split: gutter + scrollable code area + right quick-guide drawer
         table(main -> {
             main.add(gutter).growY();
             main.add(scrollPane).grow();
+            guideCell = main.add(guidePanel).growY().width(0f);
         }).grow().row();
 
         // Bottom collapsible Problems panel
@@ -82,7 +96,15 @@ public class TsCodeEditorView extends Table{
     }
 
     private void wireEditorCallbacks(){
-        codeArea.externalKeyHandler = key -> popup.handleKeyDown(key);
+        codeArea.externalKeyHandler = key -> {
+            if(popup.handleKeyDown(key)) return true;
+            if(key == arc.input.KeyCode.escape && guidePanel.isOpen()){
+                guidePanel.closePanel();
+                return true;
+            }
+            return false;
+        };
+        codeArea.onCtrlClick = this::showGuideAt;
         codeArea.onTouchDismissPopup = popup::hidePopup;
 
         codeArea.onTextEdited = text -> {
@@ -122,7 +144,70 @@ public class TsCodeEditorView extends Table{
     }
 
     public void setLanguage(CodeLanguage lang){
-        codeArea.setLanguage(lang);
+        this.currentLang = lang == null ? CodeLanguage.TS : lang;
+        codeArea.setLanguage(this.currentLang);
+        if(guidePanel != null && guidePanel.isOpen() && guidePanel.getCurrentCard() != null){
+            String curTitle = guidePanel.getCurrentCard().title;
+            int dot = curTitle.indexOf('.');
+            if(dot > 0){
+                showGuideForSymbol(curTitle.substring(dot + 1), curTitle.substring(0, dot));
+            }else{
+                showGuideForSymbol(curTitle, null);
+            }
+        }
+    }
+
+    public void showGuideAt(int offset){
+        TsQuickGuide.GuideCard card = TsQuickGuide.resolveAt(
+            codeArea.getText(), offset, currentLang, currentScope(), isChineseLocale());
+        if(card != null){
+            openGuideCard(card);
+        }
+    }
+
+    public void showGuideForSymbol(String symbol, String namespace){
+        TsQuickGuide.GuideCard card = TsQuickGuide.resolveSymbol(
+            symbol, namespace, currentLang, currentScope(), isChineseLocale());
+        if(card != null){
+            openGuideCard(card);
+        }
+    }
+
+    public void hideGuide(){
+        if(guidePanel != null) guidePanel.closePanel();
+    }
+
+    private void openGuideCard(TsQuickGuide.GuideCard card){
+        popup.hidePopup();
+        guidePanel.showCard(card);
+        if(guideCell != null){
+            guideCell.width(guidePanel.preferredPanelWidth());
+            invalidateHierarchy();
+        }
+    }
+
+    private void collapseGuideCell(){
+        if(guideCell != null){
+            guideCell.width(0f);
+            invalidateHierarchy();
+        }
+    }
+
+    private TsScopeIndex currentScope(){
+        String src = codeArea.getText();
+        return TsScopeIndex.build(TsParser.parse(TsLexer.lex(src, null, currentLang), null, currentLang));
+    }
+
+    private static boolean isChineseLocale(){
+        if(Core.bundle != null && Core.bundle.getLocale() != null){
+            String lang = Core.bundle.getLocale().getLanguage();
+            if("zh".equalsIgnoreCase(lang)) return true;
+        }
+        if(Core.settings != null){
+            String loc = Core.settings.getString("locale", "");
+            if(loc != null && loc.startsWith("zh")) return true;
+        }
+        return false;
     }
 
     public void loadCode(String tsCode, boolean markDirty){

@@ -79,6 +79,7 @@ public class CodeTextArea extends TextArea{
     public Runnable onTriggerAutocomplete;
     public Runnable onUndoRequested;
     public Runnable onRedoRequested;
+    public arc.func.Intc onCtrlClick;
     public KeyHandler externalKeyHandler;
 
     public interface KeyHandler{
@@ -514,6 +515,11 @@ public class CodeTextArea extends TextArea{
                 }
 
                 boolean ctrl = Core.input.ctrl();
+                if(keycode == KeyCode.f1 && onCtrlClick != null){
+                    onCtrlClick.get(getCursorPosition());
+                    event.stop();
+                    return true;
+                }
                 if(ctrl && keycode == KeyCode.space){
                     if(onTriggerAutocomplete != null) onTriggerAutocomplete.run();
                     event.stop();
@@ -614,6 +620,9 @@ public class CodeTextArea extends TextArea{
                 if(onTouchDismissPopup != null) onTouchDismissPopup.run();
                 boolean res = base.touchDown(event, x, y, pointer, button);
                 if(onCaretMoved != null) onCaretMoved.run();
+                if(button == KeyCode.mouseLeft && Core.input.ctrl() && onCtrlClick != null){
+                    onCtrlClick.get(getCursorPosition());
+                }
                 return res;
             }
 

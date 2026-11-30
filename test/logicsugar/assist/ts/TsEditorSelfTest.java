@@ -116,6 +116,21 @@ public final class TsEditorSelfTest{
             assertTrue(rt.sugarCode.contains("await calc ans"), "await round-trip failed in " + lang + ":\n" + rt.sugarCode);
         }
 
+
+        // Test TsQuickGuide Ctrl+Click symbol resolution (ucontrol, ucontrol.approach, array, workers, @thisx)
+        String gCode = "let scores = array<cell1>(0, 16);\nucontrol.approach(@thisx, @thisy, 8);\n";
+        int idxUctrl = gCode.indexOf("ucontrol");
+        TsQuickGuide.GuideCard cNs = TsQuickGuide.resolveAt(gCode, idxUctrl + 2, CodeLanguage.TS, null, true);
+        assertTrue(cNs != null && "ucontrol".equals(cNs.title) && !cNs.related.isEmpty(),
+            "Ctrl+Click on ucontrol must resolve namespace with subcommands");
+        int idxApp = gCode.indexOf("approach");
+        TsQuickGuide.GuideCard cSub = TsQuickGuide.resolveAt(gCode, idxApp + 2, CodeLanguage.TS, null, true);
+        assertTrue(cSub != null && "ucontrol.approach".equals(cSub.title) && "靠近目标".equals(cSub.gloss),
+            "Ctrl+Click on approach must resolve ucontrol.approach with zh gloss");
+        TsQuickGuide.GuideCard cArr = TsQuickGuide.resolveAt(gCode, gCode.indexOf("array") + 1, CodeLanguage.PYTHON, null, false);
+        assertTrue(cArr != null && "array".equals(cArr.title) && cArr.exampleCode.contains("array(cell1"),
+            "Ctrl+Click on array in Python must show Python example");
+
         System.out.println("TsEditorSelfTest passed.");
     }
 
