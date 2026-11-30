@@ -340,6 +340,11 @@ public final class SugarToTs{
 
         // Standard Mindustry & LogicSugar statements (preserving exact source opcode names)
         switch(op){
+            case "comment": {
+                String cmt = unquote(get(tok, 1, ""));
+                writeLine((lang == CodeLanguage.PYTHON ? "# " : "// ") + cmt, sugarIdx);
+                return;
+            }
             case "set": {
                 String dst = get(tok, 1, "x");
                 String val = get(tok, 2, "0");

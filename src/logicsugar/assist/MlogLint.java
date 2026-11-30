@@ -89,7 +89,7 @@ public final class MlogLint{
         "workers", "shared", "workerbegin", "workerbeginc", "pforbegin", "pforbeginc", "offloaddef", "offloaddefc", "asynccall", "await", "else",
         "break", "continue", "blockend", "forend", "whileend", "switchend",
         "funcdef", "funccall", "return",
-        "array", "arrayinit", "matrix", "span", "record", "const", "printfmt",
+        "array", "arrayinit", "matrix", "span", "record", "const", "comment", "printfmt",
         "stack", "queue", "deque", "bitset", "map", "uset", "list", "heap", "chain",
         "datacall",
         "unitbind", "unitnext", "unitforbegin", "unitfree"

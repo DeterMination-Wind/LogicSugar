@@ -560,6 +560,7 @@ public class LogicSugarMod extends Mod{
         LogicIO.allStatements.add(SugarStatements.AsyncCallStatement::new);
         LogicIO.allStatements.add(SugarStatements.AwaitStatement::new);
         LogicIO.allStatements.add(SugarStatements.ConstStatement::new);
+        LogicIO.allStatements.add(SugarStatements.CommentStatement::new);
         LogicIO.allStatements.add(SugarStatements.PrintFmtStatement::new);
         // The old eight-slot arrayinit card remains parser-compatible for existing carriers,
         // but new programs use the array module's fill(buf, value) operation card instead.
