@@ -33,7 +33,7 @@ public class CodeGutter extends Element{
     public float getPrefWidth(){
         int lines = codeArea.getLineCount();
         int digits = lines >= 1000 ? 4 : (lines >= 100 ? 3 : 2);
-        return Math.max(46f, 22f + digits * 10f);
+        return Math.max(46f, (22f + digits * 10f) * codeArea.getCodeFontScale());
     }
 
     @Override
@@ -54,32 +54,35 @@ public class CodeGutter extends Element{
             int lastVis = Math.min(totalLines - 1, (int)((scrollY + height) / lh) + 2);
             int activeLine = codeArea.getCurrentLineOneBased();
 
+            boolean scaled = codeArea.beginScaledFont();
             boolean prevMarkup = font.getData().markupEnabled;
             font.getData().markupEnabled = false;
             Color saved = Tmp.c1.set(font.getColor());
+            try{
+                float topPad = (codeArea.getStyle() != null && codeArea.getStyle().background != null)
+                    ? codeArea.getStyle().background.getTopHeight() : 4f;
+                float topY = y + height - topPad + scrollY;
+                for(int line0 = firstVis; line0 <= lastVis; line0++){
+                    int line1 = line0 + 1;
+                    float drawY = topY - line0 * lh;
+                    if(drawY < y - lh || drawY > y + height + lh) continue;
 
-            float topPad = (codeArea.getStyle() != null && codeArea.getStyle().background != null)
-                ? codeArea.getStyle().background.getTopHeight() : 4f;
-            float topY = y + height - topPad + scrollY;
-            for(int line0 = firstVis; line0 <= lastVis; line0++){
-                int line1 = line0 + 1;
-                float drawY = topY - line0 * lh;
-                if(drawY < y - lh || drawY > y + height + lh) continue;
+                    TsDiagnostic.Severity sev = codeArea.severityAtLine(line1);
+                    if(sev != null){
+                        Draw.color(sev == TsDiagnostic.Severity.ERROR ? Pal.remove : Pal.accent);
+                        float dotSize = 6f;
+                        Tex.whiteui.draw(x + 4f, drawY - lh * 0.5f - dotSize * 0.5f, dotSize, dotSize);
+                        Draw.color();
+                    }
 
-                TsDiagnostic.Severity sev = codeArea.severityAtLine(line1);
-                if(sev != null){
-                    Draw.color(sev == TsDiagnostic.Severity.ERROR ? Pal.remove : Pal.accent);
-                    float dotSize = 6f;
-                    Tex.whiteui.draw(x + 4f, drawY - lh * 0.5f - dotSize * 0.5f, dotSize, dotSize);
-                    Draw.color();
+                    font.setColor(line1 == activeLine ? Pal.accent : LINE_NUM_COLOR);
+                    font.draw(Integer.toString(line1), x + width - 6f, drawY, 0f, Align.right, false);
                 }
-
-                font.setColor(line1 == activeLine ? Pal.accent : LINE_NUM_COLOR);
-                font.draw(Integer.toString(line1), x + width - 6f, drawY, 0f, Align.right, false);
+            }finally{
+                font.setColor(saved);
+                font.getData().markupEnabled = prevMarkup;
+                if(scaled) codeArea.endScaledFont();
             }
-
-            font.setColor(saved);
-            font.getData().markupEnabled = prevMarkup;
             Draw.color();
         }finally{
             clipEnd();

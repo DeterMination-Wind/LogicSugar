@@ -3,6 +3,9 @@ package logicsugar.assist.ts.ui;
 import arc.Core;
 import arc.func.Prov;
 import arc.math.geom.Vec2;
+import arc.input.KeyCode;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
 import arc.scene.ui.ScrollPane;
 import arc.scene.ui.layout.Table;
 import arc.util.Time;
@@ -12,6 +15,7 @@ import logicsugar.assist.ts.TsAssistScheduler;
 import logicsugar.assist.ts.TsBridge;
 import logicsugar.assist.ts.TsCompletionEngine;
 import logicsugar.assist.ts.TsCompletionItem;
+import logicsugar.assist.ts.TsCodeGuideCatalog;
 import logicsugar.assist.ts.TsDiagnostic;
 import logicsugar.assist.ts.TsDiagnosticsEngine;
 import mindustry.ui.Styles;
@@ -36,6 +40,17 @@ public class TsCodeEditorView extends Table{
     private final ScrollPane scrollPane;
     private final TsDiagnosticsPanel diagnosticsPanel;
     private final TsAutocompletePopup popup;
+    private final TsCodeGuidePanel guidePanel;
+    private final Table guideSlot = new Table();
+    private final Table findSlot = new Table();
+    private final Table findBar;
+    private final arc.scene.ui.TextField findField;
+    private final arc.scene.ui.Label findCountLabel;
+    private boolean findVisible = false;
+    private int[] findMatches = new int[0];
+    private int findActiveIndex = -1;
+    private final java.util.Deque<Integer> undoCarets = new java.util.ArrayDeque<>();
+    private final java.util.Deque<Integer> redoCarets = new java.util.ArrayDeque<>();
     private final TsAssistScheduler scheduler = new TsAssistScheduler();
     private final EditHistory history = new EditHistory();
     private final Vec2 tmpCaretPos = new Vec2();
@@ -69,10 +84,63 @@ public class TsCodeEditorView extends Table{
             if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
         });
 
-        // Main horizontal split: gutter + scrollable code area
+        guidePanel = new TsCodeGuidePanel(this::insertGuideExample, () -> {
+            guideSlot.clearChildren();
+            invalidateHierarchy();
+        });
+
+        // Ctrl + Mouse Wheel font zoom on ScrollPane (intercepts before scrolling)
+        scrollPane.addCaptureListener(new InputListener(){
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                if(Core.input.ctrl()){
+                    float step = amountY < 0 ? 0.1f : -0.1f;
+                    codeArea.adjustFontScale(step);
+                    gutter.invalidateHierarchy();
+                    event.stop();
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        // Collapsible Ctrl+F Find bar
+        findBar = new Table(Styles.black8);
+        findBar.left().margin(4f, 8f, 4f, 8f);
+        findField = new arc.scene.ui.TextField("", Styles.nodeField);
+        findField.setMessageText(logicsugar.assist.L10n.text("logicsugar.ts.find.placeholder", "Find in code..."));
+        findCountLabel = new arc.scene.ui.Label("0/0", Styles.defaultLabel);
+        findCountLabel.setFontScale(0.82f);
+        findCountLabel.setColor(mindustry.graphics.Pal.lightishGray);
+        findField.changed(() -> runFind(findField.getText(), true));
+        findField.addListener(new arc.scene.event.InputListener(){
+            @Override public boolean keyDown(arc.scene.event.InputEvent event, arc.input.KeyCode keycode){
+                if(keycode == arc.input.KeyCode.enter){
+                    navigateFind(Core.input.shift() ? -1 : 1);
+                    return true;
+                }
+                if(keycode == arc.input.KeyCode.escape){
+                    closeFindBar();
+                    return true;
+                }
+                return false;
+            }
+        });
+        findBar.image(mindustry.gen.Icon.zoomSmall).color(mindustry.graphics.Pal.accent).size(18f).padRight(6f);
+        findBar.add(findField).width(mindustry.Vars.mobile ? 160f : 260f).height(30f).padRight(8f);
+        findBar.add(findCountLabel).minWidth(48f).padRight(8f);
+        findBar.button(mindustry.gen.Icon.upSmall, Styles.clearNonei, () -> navigateFind(-1)).size(28f).padRight(2f);
+        findBar.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(28f).padRight(6f);
+        findBar.add().growX();
+        findBar.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(28f);
+
+        add(findSlot).growX().row();
+
+        // Main horizontal split: gutter + scrollable code area + collapsible right-side quick guide
         table(main -> {
             main.add(gutter).growY();
             main.add(scrollPane).grow();
+            main.add(guideSlot).growY();
         }).grow().row();
 
         // Bottom collapsible Problems panel
@@ -88,6 +156,8 @@ public class TsCodeEditorView extends Table{
         codeArea.onTextEdited = text -> {
             if(!applyingHistory){
                 history.record(text);
+                undoCarets.push(codeArea.getCursorPosition());
+                redoCarets.clear();
             }
             setDirty(true);
             scheduler.onDocumentEdited(text, Time.millis());
@@ -110,7 +180,128 @@ public class TsCodeEditorView extends Table{
         };
 
         codeArea.onUndoRequested = this::undo;
+        codeArea.onOpenFind = this::openFindBar;
         codeArea.onRedoRequested = this::redo;
+        codeArea.onCtrlClick = this::openGuideAt;
+        codeArea.onFontScaleChanged = scale -> {
+            gutter.invalidateHierarchy();
+            if(mindustry.Vars.ui != null){
+                int pct = Math.round(scale * 100f);
+                mindustry.Vars.ui.showInfoFade((TsCodeGuideCatalog.isChinese() ? "代码字体缩放：" : "Code zoom: ") + pct + "%");
+            }
+        };
+    }
+
+    public void openGuideAt(int offset){
+        String sym = TsCodeGuideCatalog.extractSymbolAt(codeArea.getText(), offset);
+        guidePanel.showForSymbol(sym, codeArea.getLanguage());
+        if(!guideSlot.hasChildren()){
+            guideSlot.add(guidePanel).growY();
+        }
+        invalidateHierarchy();
+    }
+
+    public void openFindBar(){
+        findVisible = true;
+        findSlot.clearChildren();
+        findSlot.add(findBar).growX().height(38f);
+        String sel = codeArea.getSelection();
+        if(sel != null && !sel.isEmpty() && sel.indexOf('\n') < 0 && sel.length() <= 60){
+            findField.setText(sel);
+        }
+        runFind(findField.getText(), false);
+        if(Core.scene != null) Core.scene.setKeyboardFocus(findField);
+        invalidateHierarchy();
+    }
+
+    public void closeFindBar(){
+        findVisible = false;
+        findSlot.clearChildren();
+        findMatches = new int[0];
+        findActiveIndex = -1;
+        codeArea.setFindHighlights(findMatches, 0, -1);
+        if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
+        invalidateHierarchy();
+    }
+
+    private void runFind(String query, boolean jumpToFirst){
+        if(query == null || query.isEmpty()){
+            findMatches = new int[0];
+            findActiveIndex = -1;
+            findCountLabel.setText("0/0");
+            codeArea.setFindHighlights(findMatches, 0, -1);
+            return;
+        }
+        String text = codeArea.getText();
+        String loText = text.toLowerCase(java.util.Locale.ROOT);
+        String loQ = query.toLowerCase(java.util.Locale.ROOT);
+        java.util.List<Integer> list = new java.util.ArrayList<>();
+        int idx = 0;
+        while((idx = loText.indexOf(loQ, idx)) >= 0){
+            list.add(idx);
+            idx += Math.max(1, loQ.length());
+        }
+        findMatches = new int[list.size()];
+        for(int i = 0; i < list.size(); i++) findMatches[i] = list.get(i);
+        if(findMatches.length == 0){
+            findActiveIndex = -1;
+            findCountLabel.setText("0/0");
+            codeArea.setFindHighlights(findMatches, query.length(), -1);
+            return;
+        }
+        int caret = codeArea.getCursorPosition();
+        findActiveIndex = 0;
+        for(int i = 0; i < findMatches.length; i++){
+            if(findMatches[i] >= caret){ findActiveIndex = i; break; }
+        }
+        findCountLabel.setText((findActiveIndex + 1) + "/" + findMatches.length);
+        codeArea.setFindHighlights(findMatches, query.length(), findActiveIndex);
+        if(jumpToFirst){
+            jumpToFindMatch(findActiveIndex, query.length());
+        }
+    }
+
+    private void navigateFind(int delta){
+        String q = findField.getText();
+        if(q == null || q.isEmpty()) return;
+        if(findMatches.length == 0){ runFind(q, true); return; }
+        findActiveIndex = (findActiveIndex + delta + findMatches.length) % findMatches.length;
+        findCountLabel.setText((findActiveIndex + 1) + "/" + findMatches.length);
+        codeArea.setFindHighlights(findMatches, q.length(), findActiveIndex);
+        jumpToFindMatch(findActiveIndex, q.length());
+    }
+
+    private void jumpToFindMatch(int idx, int len){
+        if(idx < 0 || idx >= findMatches.length) return;
+        int start = findMatches[idx];
+        int end = Math.min(start + len, codeArea.getText().length());
+        codeArea.setSelection(start, end);
+        codeArea.scrollToLine(codeArea.getHighlightTokens().lineOf(start));
+        codeArea.ensureCursorVisible();
+        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+    }
+
+    public void toggleGuidePanel(){
+        if(guidePanel.isOpen()){
+            guidePanel.closePanel();
+        }else{
+            openGuideAt(codeArea.getCursorPosition());
+        }
+    }
+
+    private void insertGuideExample(String example){
+        if(example == null || example.isEmpty()) return;
+        String cur = codeArea.getText();
+        int pos = Math.max(0, Math.min(codeArea.getCursorPosition(), cur.length()));
+        String prefix = (pos > 0 && cur.charAt(pos - 1) != '\n') ? "\n" : "";
+        String suffix = (pos < cur.length() && cur.charAt(pos) != '\n') ? "\n" : "";
+        String next = cur.substring(0, pos) + prefix + example + suffix + cur.substring(pos);
+        codeArea.setCodeText(next);
+        codeArea.setCursorPosition(pos + prefix.length() + example.length());
+        history.record(next);
+        setDirty(true);
+        scheduler.onDocumentEdited(next, Time.millis());
+        if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
     }
 
     public void bindContexts(Prov<TsDiagnosticsEngine.AnalysisContext> aProv,
@@ -123,6 +314,7 @@ public class TsCodeEditorView extends Table{
 
     public void setLanguage(CodeLanguage lang){
         codeArea.setLanguage(lang);
+        if(guidePanel != null) guidePanel.refreshLanguage(lang);
     }
 
     public void loadCode(String tsCode, boolean markDirty){
@@ -197,6 +389,10 @@ public class TsCodeEditorView extends Table{
         try{
             codeArea.setCodeText(prev);
             history.applied(prev);
+        redoCarets.push(codeArea.getCursorPosition());
+        if(!undoCarets.isEmpty()) codeArea.setCursorPosition(Math.max(0, Math.min(undoCarets.pop(), prev.length())));
+        codeArea.ensureCursorVisible();
+        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
             setDirty(true);
             scheduler.onDocumentEdited(prev, Time.millis());
         }finally{
@@ -212,6 +408,10 @@ public class TsCodeEditorView extends Table{
         try{
             codeArea.setCodeText(next);
             history.applied(next);
+        undoCarets.push(codeArea.getCursorPosition());
+        if(!redoCarets.isEmpty()) codeArea.setCursorPosition(Math.max(0, Math.min(redoCarets.pop(), next.length())));
+        codeArea.ensureCursorVisible();
+        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
             setDirty(true);
             scheduler.onDocumentEdited(next, Time.millis());
         }finally{
