@@ -116,6 +116,19 @@ public final class TsEditorSelfTest{
             assertTrue(rt.sugarCode.contains("await calc ans"), "await round-trip failed in " + lang + ":\n" + rt.sugarCode);
         }
 
+
+        // Test TsCodeGuideCatalog for TS, C++, and Python Ctrl+Click right-side guide
+        assertTrue("ucontrol.approach".equals(TsCodeGuideCatalog.extractSymbolAt("  ucontrol.approach(ox, oy, 6);", 14)),
+            "extractSymbolAt should extract dotted ucontrol.approach");
+        TsCodeGuideCatalog.GuideDoc cppPfor = TsCodeGuideCatalog.resolve("pfor", CodeLanguage.CPP);
+        assertTrue(cppPfor.syntax.contains("for (auto k : pfor("), "C++ pfor guide must show C++ syntax: " + cppPfor.syntax);
+        TsCodeGuideCatalog.GuideDoc pyPfor = TsCodeGuideCatalog.resolve("pfor", CodeLanguage.PYTHON);
+        assertTrue(pyPfor.syntax.contains("for k in pfor("), "Python pfor guide must show Python syntax: " + pyPfor.syntax);
+        TsCodeGuideCatalog.GuideDoc cppOverview = TsCodeGuideCatalog.resolve("", CodeLanguage.CPP);
+        assertTrue(cppOverview.syntax.contains("constexpr"), "C++ fallback overview must show C++ syntax");
+        TsCodeGuideCatalog.GuideDoc pyOverview = TsCodeGuideCatalog.resolve("", CodeLanguage.PYTHON);
+        assertTrue(pyOverview.syntax.contains("Final") && pyOverview.syntax.contains("def "), "Python fallback overview must show Python syntax");
+
         System.out.println("TsEditorSelfTest passed.");
     }
 

@@ -215,6 +215,8 @@ public class SugarLogicDialog extends LogicDialog{
             @Override public void onFormatCode(){ tsCodeView.formatCurrentCode(); }
             @Override public void onPreviewMlog(){ openMlogPreview(); }
             @Override public void onCycleLanguage(){ cycleCodeLanguage(); }
+            @Override public void onToggleFind(){ if(tsCodeView != null) tsCodeView.openFindBar(); }
+            @Override public void onToggleGuide(){ if(tsCodeView != null) tsCodeView.toggleGuidePanel(); }
         });
         tsCodeView.bindContexts(this::buildTsAnalysisContext, this::buildTsCompileContext,
             new TsCodeEditorView.StatusListener(){
