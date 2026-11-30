@@ -322,10 +322,53 @@ public final class SugarToTs{
             writeLine("continue;", sugarIdx);
             return;
         }
-        if("workerbegin".equals(op) || "workerbeginc".equals(op) || "pforbegin".equals(op) || "pforbeginc".equals(op)
-            || "offloaddef".equals(op) || "offloaddefc".equals(op)){
-            writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
-            blockStack.push(BlockKind.RAW); pendingBlockTail.push("");
+        if("workerbegin".equals(op) || "workerbeginc".equals(op)){
+            String target = get(tok, 1, "processor1");
+            if(lang == CodeLanguage.PYTHON){
+                writeLine("with worker(" + target + "):", sugarIdx);
+            }else{
+                writeLine("worker (" + target + ") {", sugarIdx);
+            }
+            indent++;
+            blockStack.push(BlockKind.NORMAL); pendingBlockTail.push("");
+            return;
+        }
+        if("pforbegin".equals(op) || "pforbeginc".equals(op)){
+            String var = get(tok, 1, "k");
+            String start = get(tok, 2, "0");
+            String end = get(tok, 3, "8");
+            String pool = get(tok, 4, "pool");
+            declaredVars.add(var);
+            if(lang == CodeLanguage.PYTHON){
+                writeLine("for " + var + " in pfor(" + start + ", " + end + ", " + pool + "):", sugarIdx);
+            }else if(lang == CodeLanguage.CPP){
+                writeLine("for (auto " + var + " : pfor(" + start + ", " + end + ", " + pool + ")) {", sugarIdx);
+            }else{
+                writeLine("for (let " + var + " of pfor(" + start + ", " + end + ", " + pool + ")) {", sugarIdx);
+            }
+            indent++;
+            blockStack.push(BlockKind.NORMAL); pendingBlockTail.push("");
+            return;
+        }
+        if("offloaddef".equals(op) || "offloaddefc".equals(op)){
+            String name = get(tok, 1, "fn");
+            String paramsRaw = get(tok, 2, "~");
+            String ret = get(tok, 3, "void");
+            String worker = get(tok, 4, "processor1");
+            String params = "~".equals(paramsRaw) ? "" : unquote(paramsRaw).replace(",", ", ");
+            if(lang == CodeLanguage.PYTHON){
+                writeLine("@offload(" + worker + ")", sugarIdx);
+                writeLine("def " + name + "(" + params + "):", sugarIdx);
+            }else if(lang == CodeLanguage.CPP){
+                String cppParams = formatCppParams(params);
+                String cppRet = "void".equals(ret) ? "void" : "auto";
+                writeLine("offload(" + worker + ") " + cppRet + " " + name + "(" + cppParams + ") {", sugarIdx);
+            }else{
+                String tsRet = "void".equals(ret) ? "void" : "any";
+                writeLine("offload(" + worker + ") function " + name + "(" + params + "): " + tsRet + " {", sugarIdx);
+            }
+            indent++;
+            blockStack.push(BlockKind.FUNC); pendingBlockTail.push("");
             return;
         }
         if("blockend".equals(op) || "forend".equals(op) || "whileend".equals(op) || "switchend".equals(op)){
@@ -343,6 +386,133 @@ public final class SugarToTs{
             case "comment": {
                 String cmt = unquote(get(tok, 1, ""));
                 writeLine((lang == CodeLanguage.PYTHON ? "# " : "// ") + cmt, sugarIdx);
+                return;
+            }
+            case "const": {
+                String cname = get(tok, 1, "CONST");
+                String cval = get(tok, 2, "0");
+                declaredVars.add(cname);
+                if(lang == CodeLanguage.PYTHON){
+                    writeLine(cname + ": Final = " + pyBool(cval), sugarIdx);
+                }else if(lang == CodeLanguage.CPP){
+                    writeLine("constexpr auto " + cname + " = " + cval + ";", sugarIdx);
+                }else{
+                    writeLine("const " + cname + " = " + cval + ";", sugarIdx);
+                }
+                return;
+            }
+            case "select": {
+                String dst = get(tok, 1, "res");
+                String cmpOp = get(tok, 2, "equal");
+                String lhs = get(tok, 3, "a");
+                String rhs = get(tok, 4, "b");
+                String tVal = get(tok, 5, "1");
+                String fVal = get(tok, 6, "0");
+                String condStr = lhs + " " + TsExprBridge.fromConditionOp(cmpOp) + " " + rhs;
+                if(lang == CodeLanguage.PYTHON){
+                    declaredVars.add(dst);
+                    writeLine(dst + " = " + pyBool(tVal) + " if (" + pyCond(condStr) + ") else " + pyBool(fVal), sugarIdx);
+                }else{
+                    writeLine(assignPrefix(dst) + "(" + condStr + ") ? " + tVal + " : " + fVal + ";", sugarIdx);
+                }
+                return;
+            }
+            case "array":
+            case "stack":
+            case "queue":
+            case "deque":
+            case "bitset":
+            case "map":
+            case "uset":
+            case "list":
+            case "heap":
+            case "chain": {
+                String dname = get(tok, 1, "buf");
+                String mem = get(tok, 2, "cell1");
+                String base = get(tok, 3, "0");
+                String sz = get(tok, 4, "16");
+                if(lang == CodeLanguage.PYTHON){
+                    declaredVars.add(dname);
+                    writeLine(dname + " = " + op + "(" + mem + ", " + base + ", " + sz + ")", sugarIdx);
+                }else{
+                    writeLine(assignPrefix(dname) + op + "<" + mem + ">(" + base + ", " + sz + ");", sugarIdx);
+                }
+                return;
+            }
+            case "matrix": {
+                String dname = get(tok, 1, "mat");
+                String mem = get(tok, 2, "cell1");
+                String base = get(tok, 3, "0");
+                String rows = get(tok, 4, "4");
+                String cols = get(tok, 5, "4");
+                if(lang == CodeLanguage.PYTHON){
+                    declaredVars.add(dname);
+                    writeLine(dname + " = matrix(" + mem + ", " + base + ", " + rows + ", " + cols + ")", sugarIdx);
+                }else{
+                    writeLine(assignPrefix(dname) + "matrix<" + mem + ">(" + base + ", " + rows + ", " + cols + ");", sugarIdx);
+                }
+                return;
+            }
+            case "span": {
+                String dname = get(tok, 1, "big");
+                String expr = get(tok, 2, "\"cell1 + cell2\"");
+                if(!expr.startsWith("\"")) expr = TsExprBridge.quoteMlog(expr);
+                writeLine(assignPrefix(dname) + "span(" + expr + ");", sugarIdx);
+                return;
+            }
+            case "record": {
+                String dname = get(tok, 1, "rec");
+                String fields = get(tok, 2, "\"x, y\"");
+                if(!fields.startsWith("\"")) fields = TsExprBridge.quoteMlog(fields);
+                writeLine(assignPrefix(dname) + "record(" + fields + ");", sugarIdx);
+                return;
+            }
+            case "arrayinit": {
+                String aname = get(tok, 1, "arr");
+                String vals = get(tok, 2, "\"0\"");
+                if(!vals.startsWith("\"")) vals = TsExprBridge.quoteMlog(vals);
+                writeLine("arrayinit(" + aname + ", " + vals + ");", sugarIdx);
+                return;
+            }
+            case "workers": {
+                String pname = get(tok, 1, "pool");
+                String expr = get(tok, 2, "\"processor1\"");
+                if(!expr.startsWith("\"")) expr = TsExprBridge.quoteMlog(expr);
+                String comm = get(tok, 3, "~");
+                String args = ("~".equals(comm) || comm.isEmpty()) ? expr : (expr + ", " + comm);
+                writeLine(assignPrefix(pname) + "workers(" + args + ");", sugarIdx);
+                return;
+            }
+            case "shared": {
+                String sname = get(tok, 1, "s");
+                String mem = get(tok, 2, "~");
+                String slot = get(tok, 3, "~");
+                if("~".equals(mem) || mem.isEmpty()){
+                    writeLine(assignPrefix(sname) + "shared();", sugarIdx);
+                }else if(lang == CodeLanguage.PYTHON){
+                    declaredVars.add(sname);
+                    writeLine(sname + " = shared(" + mem + ", " + slot + ")", sugarIdx);
+                }else{
+                    writeLine(assignPrefix(sname) + "shared<" + mem + ">(" + slot + ");", sugarIdx);
+                }
+                return;
+            }
+            case "asynccall": {
+                String fn = get(tok, 1, "fn");
+                String rawArgs = get(tok, 2, "~");
+                String aList = ("~".equals(rawArgs) || rawArgs.isEmpty()) ? "" : (", " + unquote(rawArgs));
+                writeLine("asynccall(" + fn + aList + ");", sugarIdx);
+                return;
+            }
+            case "await": {
+                String fn = get(tok, 1, "fn");
+                String dst = get(tok, 2, "~");
+                String kwAw = lang == CodeLanguage.CPP ? "co_await " : "await ";
+                if("~".equals(dst) || dst.isEmpty()){
+                    writeLine(kwAw + fn + "();", sugarIdx);
+                }else{
+                    writeLine(assignPrefix(dst) + kwAw + fn + "();", sugarIdx);
+                }
                 return;
             }
             case "set": {
@@ -876,4 +1046,17 @@ public final class SugarToTs{
         return sb.toString();
     }
 
+
+    private static String formatCppParams(String params){
+        if(params == null || params.trim().isEmpty()) return "";
+        String[] parts = params.split(",");
+        StringBuilder sb = new StringBuilder();
+        for(int i = 0; i < parts.length; i++){
+            String p = parts[i].trim();
+            if(p.isEmpty()) continue;
+            if(sb.length() > 0) sb.append(", ");
+            sb.append("auto ").append(p);
+        }
+        return sb.toString();
+    }
 }

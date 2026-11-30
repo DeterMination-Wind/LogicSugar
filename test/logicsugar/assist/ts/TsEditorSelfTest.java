@@ -77,6 +77,45 @@ public final class TsEditorSelfTest{
         TsToSugar.Result cmtBackPy = TsBridge.tsToSugar(cmtPy.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON));
         assertTrue(cmtBackPy.sugarCode.contains("comment \"初始化计数器\""), "Python # comment must round-trip to CommentStatement: " + cmtBackPy.sugarCode);
 
+
+        // Verify ZERO __raw() for const, array, matrix, workers, shared, pfor, select, worker, offloaddef, asynccall, await across TS / C++ / Python!
+        String fullNativeSugar = ""
+            + "const MAX_HP 500\n"
+            + "array scores cell1 0 16\n"
+            + "matrix grid cell1 16 4 4\n"
+            + "workers pool \"processor1 + processor2\" ~\n"
+            + "shared total cell1 32\n"
+            + "pforbegin k 0 8 pool 6\n"
+            + "op add total total k\n"
+            + "blockend\n"
+            + "select tier greaterThanEq hp 500 3 1\n"
+            + "workerbegin processor3 10\n"
+            + "print 1\n"
+            + "blockend\n"
+            + "offloaddef calc a,b value processor4 13\n"
+            + "op add _r a b\n"
+            + "return \"_r\"\n"
+            + "blockend\n"
+            + "asynccall calc \"1, 2\"\n"
+            + "await calc ans\n";
+        for(CodeLanguage lang : CodeLanguage.values()){
+            SugarToTs.EmitResult em = TsBridge.sugarToCode(fullNativeSugar, false, lang);
+            assertTrue(!em.tsCode.contains("__raw("), "Native syntax should not fall back to __raw in " + lang + ":\n" + em.tsCode);
+            TsToSugar.Result rt = TsBridge.tsToSugar(em.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(rt.sugarCode != null, "rt.sugarCode null in " + lang + " diags=" + rt.diagnostics + "\nCODE:\n" + em.tsCode);
+            assertTrue(rt.sugarCode.contains("const MAX_HP 500"), "const round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("array scores cell1 0 16"), "array round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("matrix grid cell1 16 4 4"), "matrix round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("workers pool \"processor1 + processor2\""), "workers round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("shared total cell1 32"), "shared round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("pforbegin k 0 8 pool "), "pfor round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("select tier greaterThanEq hp 500 3 1"), "select round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("workerbegin processor3 "), "workerbegin round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("offloaddef calc a,b value processor4 "), "offloaddef round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("asynccall calc \"1, 2\""), "asynccall round-trip failed in " + lang + ":\n" + rt.sugarCode);
+            assertTrue(rt.sugarCode.contains("await calc ans"), "await round-trip failed in " + lang + ":\n" + rt.sugarCode);
+        }
+
         System.out.println("TsEditorSelfTest passed.");
     }
 

@@ -133,6 +133,23 @@ public final class TsTypeChecker{
             return;
         }
 
+        if(st instanceof TsAst.PForStmt pf){
+            checkExpr(pf.startExpr);
+            checkExpr(pf.endExpr);
+            checkExpr(pf.poolExpr);
+            loopDepth++;
+            checkStmt(pf.body);
+            loopDepth--;
+            return;
+        }
+        if(st instanceof TsAst.WorkerBlockStmt wb){
+            checkStmt(wb.body);
+            return;
+        }
+        if(st instanceof TsAst.OffloadFuncStmt of){
+            checkStmt(of.func);
+            return;
+        }
         if(st instanceof TsAst.UnitForStmt ufs){
             checkReservedName(ufs.varName, ufs.line, ufs.column, ufs.endColumn);
             checkExpr(ufs.count);
@@ -335,7 +352,7 @@ public final class TsTypeChecker{
                         "ts.sem.privileged-only", "logicsugar.ts.diag.privileged_only",
                         "''{0}'' requires a World Processor", fnName));
                 }
-                if(!call.incomplete){
+                if(!call.incomplete && !"shared".equals(fnName) && !"workers".equals(fnName) && !"asynccall".equals(fnName) && !"__await".equals(fnName)){
                     int expected = builtin.inParams.length;
                     if(call.args.size() != expected){
                         diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,

@@ -54,15 +54,15 @@ public class TsAutocompletePopup extends Table{
         listPane.setScrollingDisabled(true, false);
         add(listPane).growX().maxHeight(Vars.mobile ? 140f : 196f).row();
 
-        // Bottom signature footer
+        // Bottom signature & wrapped detail footer
         footerLabel = new Label("", Styles.outlineLabel);
         footerLabel.setFontScale(0.78f);
         footerLabel.setColor(Pal.lightishGray);
-        footerLabel.setEllipsis(true);
+        footerLabel.setWrap(true);
         table(Styles.black9, f -> {
-            f.left().margin(3f, 6f, 3f, 6f);
+            f.left().margin(4f, 6f, 4f, 6f);
             f.add(footerLabel).left().growX().minWidth(0f);
-        }).growX().height(24f);
+        }).growX().minHeight(24f);
 
         // Prevent scroll/touch bleed-through to editor behind popup
         addListener(new InputListener(){
@@ -231,10 +231,12 @@ public class TsAutocompletePopup extends Table{
         }
         TsCompletionItem sel = items.get(Mathf.clamp(selectedIndex, 0, items.size() - 1));
         String text = sel.signature.isEmpty() ? sel.label : sel.signature;
-        if(!sel.detail.isEmpty()){
-            text = text + " — " + sel.detail;
+        String desc = isChineseLocale() ? TsZhGloss.detail(sel) : sel.detail;
+        if(desc != null && !desc.isEmpty()){
+            text = text + " — " + desc;
         }
         footerLabel.setText(escapeMarkup(text));
+        invalidateHierarchy();
     }
 
     private static Color colorForKind(TsCompletionItem.Kind kind){
