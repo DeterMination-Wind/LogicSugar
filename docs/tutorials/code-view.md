@@ -1,0 +1,139 @@
+# 代码视图
+
+你有没有过这种体验：在 Mindustry 里写到三四十行逻辑的时候，光是用鼠标在积木之间上下拖拉、点开输入框改个变量名，手腕就开始抗议了？V6.0.0 新增的**代码视图**（Code View）就是为了解决这个痛点而生的——它让你在原版 `SugarLogicDialog` 里一键从**积木模式**（Blocks Mode）切到纯文本代码编辑器，而且还贴心地准备了 **TypeScript**、**C++**、**Python** 三种语言风格任你挑。本节我们将带你走完代码视图的开启与切换、三种语言风格的写法对照、补全与诊断排错，以及高级积木和 MDT 调试行如何无损往返。
+
+> English version: [en/code-view.md](en/code-view.md)。如果你还没接触过 LogicSugar 的基础积木，推荐先看 [README.md](README.md) 了解声明卡与指令预算，再回来用代码视图起飞。
+
+## 切换入口与语言风格
+
+先建立一个最核心的直觉：**代码视图不是另一门独立的新语言，而是同一份 LogicSugar 程序的“文本皮肤”**。无论你在积木模式拖卡片，还是在代码视图里敲 TS / C++ / Python，点下保存或切回积木时，底层都会经由 `TsBridge` 双向无损转换成同一套 Sugar 源码，最后编译成 100% 原版兼容的 `mlog`（指令数依然严格受 `1000` 条原版上限约束）。
+
+![积木模式与顶部代码视图切换栏](../images/v6.0.0/zh/01_blocks_mode.png)
+
+打开任意逻辑处理器，你在顶部状态栏最左侧就能看到 `[积木模式 | 代码视图]` 分段按钮：
+
+- **临时切换语言风格**：切进代码视图后，点一下旁边的语言按钮（默认显示 `TS`），它会在 `TS` → `C++` → `Python` 之间循环切换，并**实时把当前编辑器里的代码翻译成对应风格**，不用手动重写。
+- **固定默认模式与风格**：打开游戏「设置 → 逻辑语法糖」，把**默认逻辑编辑器模式**（`logicsugar.editorDefaultMode`）设为「代码视图」，把**代码视图语言风格**（`logicsugar.codeStyle`）改成你最顺手的 `TypeScript`、`C++` 或 `Python`（Neon 模组聚合设置页里也有完全一致的选项）。
+
+![LogicSugar V6.0.0 代码视图设置项](../images/v6.0.0/zh/09_settings_v6.png)
+
+> 推荐：平时写超过 20 行逻辑、或者需要大量改公式时，**优先**切进代码视图批量敲完，再切回积木模式扫一眼结构；刚接触某个新卡片（比如数据结构声明卡）时，先在积木模式拖一张出来，再切进代码视图看它长什么样，学习成本最低。
+
+## 三种语言风格对照
+
+为了让你一眼看清“同一段逻辑在三种风格下分别怎么写”，我们把下面这段包含函数、循环、三元判断、`printfmt`、单位控制和绘图的最小可运行程序分别展开来看。
+
+### 1. TypeScript 风格（默认）
+
+![TypeScript 代码视图](../images/v6.0.0/zh/02_code_ts.png)
+
+```ts
+__raw("const LIMIT 10");
+function add(a, b): any {
+  let _r = a + b;
+  return _r;
+}
+let sum = 0;
+for (let i = 0; i < 5; i++) {
+  sum = add(sum, i);
+}
+if (sum > LIMIT ? 1 : 0) {
+  printfmt("sum={sum}");
+  printflush(message1);
+}
+ubind(@poly);
+ucontrol.approach(@thisx, @thisy, 8);
+```
+
+### 2. C++ 风格
+
+![C++ 代码视图](../images/v6.0.0/zh/03_code_cpp.png)
+
+```cpp
+__raw("const LIMIT 10");
+auto add(auto a, auto b) {
+  auto _r = a + b;
+  return _r;
+}
+auto sum = 0;
+for (int i = 0; i < 5; i++) {
+  sum = add(sum, i);
+}
+if (sum > LIMIT ? 1 : 0) {
+  printfmt("sum={sum}");
+  printflush(message1);
+}
+ubind(@poly);
+ucontrol.approach(@thisx, @thisy, 8);
+```
+
+### 3. Python 风格
+
+![Python 代码视图](../images/v6.0.0/zh/04_code_python.png)
+
+```python
+__raw("const LIMIT 10")
+def add(a, b):
+  _r = a + b
+  return _r
+sum = 0
+for i in range(0, 5):
+  sum = add(sum, i)
+if sum > LIMIT ? 1 : 0:
+  printfmt("sum={sum}")
+  printflush(message1)
+ubind(@poly)
+ucontrol.approach(@thisx, @thisy, 8)
+```
+
+### 三种风格核心差异速查
+
+概念看着多，其实落到日常写法上就这几个固定对应关系，我们直接做成对照表帮你划清边界：
+
+| 语法元素 | TypeScript (`TS`) | C++ (`C++`) | Python (`Python`) |
+| --- | --- | --- | --- |
+| 注释 | `// 单行` | `// 单行` | `# 单行` |
+| 函数定义 | `function f(a, b): any { ... }` | `auto f(auto a, auto b) { ... }` | `def f(a, b):` + 缩进 |
+| 变量赋值 | `let x = 0;` | `auto x = 0;` / `int x = 0;` | `x = 0` |
+| 布尔与空值 | `true` / `false` / `null` | `true` / `false` / `null` | `True` / `False` / `None` |
+| 逻辑与/或/非 | `&&` / `\|\|` / `!` | `&&` / `\|\|` / `!` | `and` / `or` / `not` |
+| 计数循环 | `for (let i = 0; i < 5; i++) { ... }` | `for (int i = 0; i < 5; i++) { ... }` | `for i in range(0, 5):` |
+| 多返回值解构 | `[x, y, found] = ulocate.ore(@copper);` | `auto [x, y, found] = ulocate.ore(@copper);` | `x, y, found = ulocate.ore(@copper)` |
+| 分支匹配 | `switch (v) { case 1: ... break; }` | `switch (v) { case 1: ... break; }` | `match v:` / `case 1:` |
+
+> 注意：**不要**把代码视图当成完整的 Node.js、GCC 或 CPython 解释器！这里没有类（`class`）、泛型、闭包、指针或标准库 `import`。你在代码视图里写的一切最终都要编译成 Mindustry 处理器指令，所以字段名、方法名、内置变量名（如 `@thisx`、`@poly`、`ucontrol.approach`、`draw.rect`）全都**严格沿用 Mindustry / LogicSugar 原版命名**。
+
+## 补全、实时诊断与 mlog 预览
+
+手敲代码最怕两件事：一是记不住子命令拼写，二是写错一个字母要等保存退出才爆雷。代码视图把 IDE 的三件套直接搬进了游戏里：
+
+1. **智能补全**（Autocomplete）：敲出 `ucontrol.`、`draw.`、`ulocate.`、`Math.` 或者按 `Ctrl + Space`，光标下方会弹出带类别色标与参数签名的补全菜单；上下键选择，`Tab` 或 `Enter` 上屏，`Esc` 关闭。
+2. **实时诊断与问题面板**（Diagnostics & Problems Panel）：写代码时后台会实时跑词法、语法与语义检查——比如试图给只读内置变量 `@thisx = 10` 赋值，或者把 `ucontrol.approach` 拼错成 `ucontrol.unknownCmd`，行号槽立刻亮红点、代码下方画红波浪线，点顶栏的「错误计数」按钮即可展开底部问题面板，点任意条目直接跳到出错行。
+3. **编译后原版 mlog 预览**：点顶栏最右侧的 `预览 mlog`，随时查看当前代码编译后的纯原版 `mlog` 与精确指令数（如 `29 / 1,000`），还能一键复制发给没装模组的联机队友。
+
+![代码视图智能补全弹窗](../images/v6.0.0/zh/05_autocomplete.png)
+
+![代码视图实时诊断与问题面板](../images/v6.0.0/zh/06_diagnostics.png)
+
+![编译后原版 mlog 预览弹窗](../images/v6.0.0/zh/07_mlog_preview.png)
+
+### 容易踩的坑（避坑清单）
+
+- **代码有红错时强行切回积木**：如果当前代码存在语法或语义错误，点击切回「积木模式」时编辑器会弹窗拦截，让你选择「留下来修复」或「放弃本次代码修改回到积木」——**不要慌，你的旧积木画布不会被静默覆盖或破坏**。
+- **使用中文变量名和颜色标签**：代码视图原生支持中文标识符（如 `let 血量 = 100;`），字符串里的 Mindustry 颜色标签（如 `print("[red]Alert![]")`）也会按字面安全渲染，不会吞字或闪退。
+- **Python 风格的缩进**：Python 风格靠 2 空格或 4 空格缩进划定代码块，空代码块记得写 `pass`；**不要**在同一文件里把 Tab 和空格混着敲。
+- **撤销 / 重做与快捷键**：支持 `Ctrl + Z` / `Ctrl + Y` 多步撤销重做、`Tab` 缩进与 `Enter` 自动对齐。
+
+## 进阶：`__raw(...)` 与 `__debug(...)` 无损透传
+
+看到前面示例第 1 行的 `__raw("const LIMIT 10");` 了吗？你可能会问：“为什么有些卡片会包在 `__raw(...)` 里？”
+
+答案很干脆：**宁可原样透传，也绝不悄悄丢数据**。像 `const` 声明卡、数据结构声明卡（`array`/`map`/`heap`）、多处理器并发块（`workers`/`pforbegin`/`workerbegin`）或第三方模组自定义语句，在代码视图里会以 `__raw("原始 Sugar 行")` 的形式成对保留；而 **Mlog Dev Tools（MDT）** 的调试语句（`assert`、`log`、`breakpoint`、`profile`、`watch` 等）则会以 `__debug("原始调试行")` 透传。无论你在 TS / C++ / Python 之间来回切多少次，它们都会 100% 原封不动地往返还原。
+
+## 小结与思考
+
+这一节我们把代码视图的切换逻辑、TS / C++ / Python 三种语言风格的对应写法、补全/诊断/mlog 预览三件套以及 `__raw`/`__debug` 无损透传都摸了一遍。笔者建议您挑一个自己以前写过的小型单位控制处理器，切进代码视图分别转成 TS、C++ 和 Python 看一遍，立刻就能建立肌肉记忆。
+
+> **思考题**：如果一段 Sugar 源码里写着 `forbegin i 0 2 lessThanEq 10`，切到 Python 风格时为什么会变成 `while i <= 10:` 并在循环末尾自动补上一句 `i += 2`，而不是直接写成 `for i in range(...)`？试着在游戏里切一下验证你的猜想！
+>
+> **下一节预告**：单台处理器跑 1000 条指令还嫌不够快？下一节我们直接上多核——进入 [多处理器并发与自动并行排序](multithread.md)，让多台处理器帮你一起干活。
