@@ -2,6 +2,8 @@ package logicsugar.assist.ts.ui;
 
 import arc.Core;
 import arc.func.Cons;
+import arc.func.Intc;
+import arc.util.Time;
 import arc.graphics.Color;
 import arc.graphics.g2d.Draw;
 import arc.graphics.g2d.Font;
@@ -72,6 +74,18 @@ public class CodeTextArea extends TextArea{
     private boolean internalTextChange;
     private long documentVersion = 0L;
     public Runnable onTouchDismissPopup;
+    public Intc onCtrlClick;
+    public Cons<Float> onFontScaleChanged;
+
+    private static final String PREF_FONT_SCALE = "logicsugar.codeFontScale";
+    private float codeFontScale = 1.0f;
+    private float savedScaleX = 1.0f;
+    private float savedScaleY = 1.0f;
+    private int dragAnchor = -1;
+    private boolean draggingSelection = false;
+    private long lastClickMillis = 0L;
+    private int clickStreak = 0;
+    private int lastClickIndex = -1;
 
     public Cons<String> onTextEdited;
     public Runnable onCaretMoved;
@@ -91,7 +105,124 @@ public class CodeTextArea extends TextArea{
         this.writeEnters = true;
         this.focusTraversal = false;
         this.onlyFontChars = false;
+        if(Core.settings != null){
+            this.codeFontScale = Mathf.clamp(Core.settings.getFloat(PREF_FONT_SCALE, 1.0f), 0.65f, 2.0f);
+        }
         relexNow(this.text);
+    }
+
+    public float getCodeFontScale(){
+        return codeFontScale;
+    }
+
+    public void setCodeFontScale(float scale){
+        float clamped = Math.round(Mathf.clamp(scale, 0.65f, 2.0f) * 20f) / 20f;
+        if(Math.abs(clamped - this.codeFontScale) < 0.001f) return;
+        this.codeFontScale = clamped;
+        if(Core.settings != null){
+            Core.settings.put(PREF_FONT_SCALE, clamped);
+        }
+        calculateOffsets();
+        relexNow(this.text);
+        invalidateHierarchy();
+        if(onFontScaleChanged != null) onFontScaleChanged.get(clamped);
+    }
+
+    public void adjustFontScale(float delta){
+        setCodeFontScale(this.codeFontScale + delta);
+    }
+
+    /** Temporarily applies codeFontScale to the shared font for drawing/metrics, always paired with endScaledFont(). */
+    public boolean beginScaledFont(){
+        Font f = (style != null && style.font != null) ? style.font : Fonts.def;
+        if(f == null) return false;
+        savedScaleX = f.getData().scaleX;
+        savedScaleY = f.getData().scaleY;
+        if(Math.abs(codeFontScale - 1.0f) > 0.001f){
+            f.getData().setScale(savedScaleX * codeFontScale, savedScaleY * codeFontScale);
+        }
+        return true;
+    }
+
+    public void endScaledFont(){
+        Font f = (style != null && style.font != null) ? style.font : Fonts.def;
+        if(f != null){
+            f.getData().setScale(savedScaleX, savedScaleY);
+        }
+    }
+
+    @Override
+    public void draw(){
+        boolean scaled = beginScaledFont();
+        try{
+            super.draw();
+        }finally{
+            if(scaled) endScaledFont();
+        }
+    }
+
+    /** Maps local (x, y) coordinates inside CodeTextArea to exact character offset in text. */
+    public int charIndexAt(float localX, float localY){
+        String t = this.text == null ? "" : this.text;
+        if(t.isEmpty()) return 0;
+        TsTokenBuffer tb = tokens();
+        float lh = getLineHeight();
+        Drawable bg = style != null ? style.background : null;
+        float topPad = bg != null ? bg.getTopHeight() : 4f;
+        float leftPad = bg != null ? bg.getLeftWidth() : 4f;
+
+        int line0 = (int)Math.floor((getHeight() - topPad - localY) / Math.max(1f, lh));
+        line0 = Mathf.clamp(line0, 0, Math.max(0, tb.lineCount - 1));
+        int lineStart = tb.lineStarts[line0];
+        int lineEnd = (line0 + 1 < tb.lineCount) ? Math.max(lineStart, tb.lineStarts[line0 + 1] - 1) : t.length();
+        while(lineEnd > lineStart && (t.charAt(lineEnd - 1) == '\n' || t.charAt(lineEnd - 1) == '\r')) lineEnd--;
+
+        float targetX = Math.max(0f, localX - leftPad);
+        if(glyphPositions != null && lineStart < glyphPositions.size){
+            float baseX = glyphPositions.get(lineStart);
+            int best = lineStart;
+            float bestDist = Math.abs(targetX);
+            int limit = Math.min(lineEnd, glyphPositions.size - 1);
+            for(int i = lineStart; i <= limit; i++){
+                float gx = glyphPositions.get(i) - baseX;
+                float dist = Math.abs(gx - targetX);
+                if(dist <= bestDist){
+                    bestDist = dist;
+                    best = i;
+                }
+            }
+            return Mathf.clamp(best, lineStart, lineEnd);
+        }
+        return lineStart;
+    }
+
+    private void selectWordAt(int idx){
+        String t = this.text == null ? "" : this.text;
+        if(t.isEmpty()) return;
+        int pos = Mathf.clamp(idx, 0, t.length() - 1);
+        if(!isWordChar(t.charAt(pos)) && pos > 0 && isWordChar(t.charAt(pos - 1))) pos--;
+        if(!isWordChar(t.charAt(pos))){
+            setSelection(pos, Math.min(t.length(), pos + 1));
+            return;
+        }
+        int s = pos, e = pos + 1;
+        while(s > 0 && isWordChar(t.charAt(s - 1))) s--;
+        while(e < t.length() && isWordChar(t.charAt(e))) e++;
+        setSelection(s, e);
+    }
+
+    private void selectLineAt(int idx){
+        String t = this.text == null ? "" : this.text;
+        if(t.isEmpty()) return;
+        TsTokenBuffer tb = tokens();
+        int line0 = Math.max(0, Math.min(tb.lineCount - 1, tb.lineOf(idx) - 1));
+        int s = tb.lineStarts[line0];
+        int e = (line0 + 1 < tb.lineCount) ? Math.max(s, tb.lineStarts[line0 + 1] - 1) : t.length();
+        setSelection(s, e);
+    }
+
+    private static boolean isWordChar(char c){
+        return Character.isLetterOrDigit(c) || c == '_' || c == '@';
     }
 
     private static TextFieldStyle createCodeStyle(){
@@ -533,6 +664,27 @@ public class CodeTextArea extends TextArea{
                     event.stop();
                     return true;
                 }
+                if(ctrl && keycode == KeyCode.a){
+                    selectAll();
+                    if(onCaretMoved != null) onCaretMoved.run();
+                    event.stop();
+                    return true;
+                }
+                if(ctrl && (keycode == KeyCode.equals || keycode == KeyCode.plus)){
+                    adjustFontScale(0.1f);
+                    event.stop();
+                    return true;
+                }
+                if(ctrl && keycode == KeyCode.minus){
+                    adjustFontScale(-0.1f);
+                    event.stop();
+                    return true;
+                }
+                if(ctrl && keycode == KeyCode.num0){
+                    setCodeFontScale(1.0f);
+                    event.stop();
+                    return true;
+                }
                 if(keycode == KeyCode.tab){
                     suppressNextTabTyped = true;
                     insertAtCursor("  ");
@@ -612,22 +764,90 @@ public class CodeTextArea extends TextArea{
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(onTouchDismissPopup != null) onTouchDismissPopup.run();
-                boolean res = base.touchDown(event, x, y, pointer, button);
+                boolean scaled = beginScaledFont();
+                boolean res;
+                try{
+                    res = base.touchDown(event, x, y, pointer, button);
+                }finally{
+                    if(scaled) endScaledFont();
+                }
+                if(button == KeyCode.mouseLeft){
+                    int idx = charIndexAt(x, y);
+                    if(Core.scene != null) Core.scene.setKeyboardFocus(CodeTextArea.this);
+                    if(Core.input.ctrl()){
+                        clearSelection();
+                        setCursorPosition(idx);
+                        draggingSelection = false;
+                        dragAnchor = -1;
+                        if(onCaretMoved != null) onCaretMoved.run();
+                        if(onCtrlClick != null) onCtrlClick.get(idx);
+                        return true;
+                    }
+                    if(Core.input.shift()){
+                        int anchor = hasSelection ? selectionStart : getCursorPosition();
+                        setSelection(anchor, idx);
+                        dragAnchor = anchor;
+                        draggingSelection = true;
+                        if(onCaretMoved != null) onCaretMoved.run();
+                        return true;
+                    }
+                    long now = Time.millis();
+                    if(now - lastClickMillis < 380L && Math.abs(idx - lastClickIndex) <= 2){
+                        clickStreak++;
+                    }else{
+                        clickStreak = 1;
+                    }
+                    lastClickMillis = now;
+                    lastClickIndex = idx;
+
+                    if(clickStreak == 2){
+                        selectWordAt(idx);
+                        draggingSelection = false;
+                        dragAnchor = -1;
+                    }else if(clickStreak >= 3){
+                        selectLineAt(idx);
+                        clickStreak = 0;
+                        draggingSelection = false;
+                        dragAnchor = -1;
+                    }else{
+                        clearSelection();
+                        setCursorPosition(idx);
+                        dragAnchor = idx;
+                        draggingSelection = true;
+                    }
+                    if(onCaretMoved != null) onCaretMoved.run();
+                    return true;
+                }
                 if(onCaretMoved != null) onCaretMoved.run();
                 return res;
             }
 
             @Override
             public void touchDragged(InputEvent event, float x, float y, int pointer){
-                base.touchDragged(event, x, y, pointer);
+                if(draggingSelection && dragAnchor >= 0){
+                    int curIdx = charIndexAt(x, y);
+                    if(curIdx != dragAnchor){
+                        setSelection(dragAnchor, curIdx);
+                    }else{
+                        clearSelection();
+                        setCursorPosition(curIdx);
+                    }
+                    ensureCursorVisible();
+                    if(onCaretMoved != null) onCaretMoved.run();
+                    return;
+                }
+                boolean scaled = beginScaledFont();
+                try{ base.touchDragged(event, x, y, pointer); }finally{ if(scaled) endScaledFont(); }
                 if(onCaretMoved != null) onCaretMoved.run();
             }
 
             @Override
             public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
+                draggingSelection = false;
                 base.touchUp(event, x, y, pointer, button);
-                if(onCaretMoved != null) onCaretMoved.run();
             }
+
+            
         };
     }
 

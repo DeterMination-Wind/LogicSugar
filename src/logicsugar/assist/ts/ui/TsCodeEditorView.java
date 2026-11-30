@@ -3,6 +3,9 @@ package logicsugar.assist.ts.ui;
 import arc.Core;
 import arc.func.Prov;
 import arc.math.geom.Vec2;
+import arc.input.KeyCode;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
 import arc.scene.ui.ScrollPane;
 import arc.scene.ui.layout.Table;
 import arc.util.Time;
@@ -12,6 +15,7 @@ import logicsugar.assist.ts.TsAssistScheduler;
 import logicsugar.assist.ts.TsBridge;
 import logicsugar.assist.ts.TsCompletionEngine;
 import logicsugar.assist.ts.TsCompletionItem;
+import logicsugar.assist.ts.TsCodeGuideCatalog;
 import logicsugar.assist.ts.TsDiagnostic;
 import logicsugar.assist.ts.TsDiagnosticsEngine;
 import mindustry.ui.Styles;
@@ -36,6 +40,8 @@ public class TsCodeEditorView extends Table{
     private final ScrollPane scrollPane;
     private final TsDiagnosticsPanel diagnosticsPanel;
     private final TsAutocompletePopup popup;
+    private final TsCodeGuidePanel guidePanel;
+    private final Table guideSlot = new Table();
     private final TsAssistScheduler scheduler = new TsAssistScheduler();
     private final EditHistory history = new EditHistory();
     private final Vec2 tmpCaretPos = new Vec2();
@@ -69,10 +75,31 @@ public class TsCodeEditorView extends Table{
             if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
         });
 
-        // Main horizontal split: gutter + scrollable code area
+        guidePanel = new TsCodeGuidePanel(this::insertGuideExample, () -> {
+            guideSlot.clearChildren();
+            invalidateHierarchy();
+        });
+
+        // Ctrl + Mouse Wheel font zoom on ScrollPane (intercepts before scrolling)
+        scrollPane.addCaptureListener(new InputListener(){
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                if(Core.input.ctrl()){
+                    float step = amountY < 0 ? 0.1f : -0.1f;
+                    codeArea.adjustFontScale(step);
+                    gutter.invalidateHierarchy();
+                    event.stop();
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        // Main horizontal split: gutter + scrollable code area + collapsible right-side quick guide
         table(main -> {
             main.add(gutter).growY();
             main.add(scrollPane).grow();
+            main.add(guideSlot).growY();
         }).grow().row();
 
         // Bottom collapsible Problems panel
@@ -111,6 +138,46 @@ public class TsCodeEditorView extends Table{
 
         codeArea.onUndoRequested = this::undo;
         codeArea.onRedoRequested = this::redo;
+        codeArea.onCtrlClick = this::openGuideAt;
+        codeArea.onFontScaleChanged = scale -> {
+            gutter.invalidateHierarchy();
+            if(mindustry.Vars.ui != null){
+                int pct = Math.round(scale * 100f);
+                mindustry.Vars.ui.showInfoFade((TsCodeGuideCatalog.isChinese() ? "代码字体缩放：" : "Code zoom: ") + pct + "%");
+            }
+        };
+    }
+
+    public void openGuideAt(int offset){
+        String sym = TsCodeGuideCatalog.extractSymbolAt(codeArea.getText(), offset);
+        guidePanel.showForSymbol(sym, codeArea.getLanguage());
+        if(!guideSlot.hasChildren()){
+            guideSlot.add(guidePanel).growY();
+        }
+        invalidateHierarchy();
+    }
+
+    public void toggleGuidePanel(){
+        if(guidePanel.isOpen()){
+            guidePanel.closePanel();
+        }else{
+            openGuideAt(codeArea.getCursorPosition());
+        }
+    }
+
+    private void insertGuideExample(String example){
+        if(example == null || example.isEmpty()) return;
+        String cur = codeArea.getText();
+        int pos = Math.max(0, Math.min(codeArea.getCursorPosition(), cur.length()));
+        String prefix = (pos > 0 && cur.charAt(pos - 1) != '\n') ? "\n" : "";
+        String suffix = (pos < cur.length() && cur.charAt(pos) != '\n') ? "\n" : "";
+        String next = cur.substring(0, pos) + prefix + example + suffix + cur.substring(pos);
+        codeArea.setCodeText(next);
+        codeArea.setCursorPosition(pos + prefix.length() + example.length());
+        history.record(next);
+        setDirty(true);
+        scheduler.onDocumentEdited(next, Time.millis());
+        if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
     }
 
     public void bindContexts(Prov<TsDiagnosticsEngine.AnalysisContext> aProv,
@@ -123,6 +190,7 @@ public class TsCodeEditorView extends Table{
 
     public void setLanguage(CodeLanguage lang){
         codeArea.setLanguage(lang);
+        if(guidePanel != null) guidePanel.refreshLanguage(lang);
     }
 
     public void loadCode(String tsCode, boolean markDirty){

@@ -33,7 +33,7 @@ public class CodeGutter extends Element{
     public float getPrefWidth(){
         int lines = codeArea.getLineCount();
         int digits = lines >= 1000 ? 4 : (lines >= 100 ? 3 : 2);
-        return Math.max(46f, 22f + digits * 10f);
+        return Math.max(46f, (22f + digits * 10f) * codeArea.getCodeFontScale());
     }
 
     @Override
@@ -54,6 +54,7 @@ public class CodeGutter extends Element{
             int lastVis = Math.min(totalLines - 1, (int)((scrollY + height) / lh) + 2);
             int activeLine = codeArea.getCurrentLineOneBased();
 
+            boolean scaled = codeArea.beginScaledFont();
             boolean prevMarkup = font.getData().markupEnabled;
             font.getData().markupEnabled = false;
             Color saved = Tmp.c1.set(font.getColor());
@@ -80,6 +81,7 @@ public class CodeGutter extends Element{
 
             font.setColor(saved);
             font.getData().markupEnabled = prevMarkup;
+            if(scaled) codeArea.endScaledFont();
             Draw.color();
         }finally{
             clipEnd();
