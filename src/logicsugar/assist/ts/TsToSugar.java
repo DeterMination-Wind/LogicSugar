@@ -93,7 +93,38 @@ public final class TsToSugar{
             return;
         }
 
+        if(st instanceof TsAst.PForStmt pf){
+            String sVal = operand(pf.startExpr, pf.line);
+            String eVal = operand(pf.endExpr, pf.line);
+            String pVal = operand(pf.poolExpr, pf.line);
+            int headerIdx = emitLine(pf.line, "pforbegin " + pf.varName + " " + sVal + " " + eVal + " " + pVal + " __DEST__");
+            emitStmt(pf.body);
+            int endIdx = emitLine(pf.line, "blockend");
+            patchDest(headerIdx, endIdx);
+            return;
+        }
+        if(st instanceof TsAst.WorkerBlockStmt wb){
+            int headerIdx = emitLine(wb.line, "workerbegin " + wb.target + " __DEST__");
+            emitStmt(wb.body);
+            int endIdx = emitLine(wb.line, "blockend");
+            patchDest(headerIdx, endIdx);
+            return;
+        }
+        if(st instanceof TsAst.OffloadFuncStmt of){
+            TsAst.FuncDeclStmt fn = of.func;
+            String params = fn.params.isEmpty() ? "~" : joinParams(fn.params);
+            String ret = "void".equals(fn.returnType) ? "void" : "value";
+            int headerIdx = emitLine(of.line, "offloaddef " + fn.name + " " + params + " " + ret + " " + of.worker + " __DEST__");
+            emitStmt(fn.body);
+            int endIdx = emitLine(of.line, "blockend");
+            patchDest(headerIdx, endIdx);
+            return;
+        }
         if(st instanceof TsAst.VarDeclStmt decl){
+            if(decl.isConst && decl.init != null && isCompileConstInit(decl.init)){
+                emitLine(decl.line, "const " + decl.name + " " + TsExprBridge.toMlogOperand(decl.init));
+                return;
+            }
             if(decl.init == null){
                 emitLine(decl.line, "set " + decl.name + " 0");
             }else{
@@ -408,7 +439,21 @@ public final class TsToSugar{
             return;
         }
         // Call expression returning a value
+        if(rhs instanceof TsAst.TernaryExpr ter && ter.condition instanceof TsAst.BinaryExpr cmp){
+            String condOp = TsExprBridge.toConditionOp(cmp.opKind);
+            String lhsOp = TsExprBridge.toMlogOperand(cmp.left);
+            String rhsOp = TsExprBridge.toMlogOperand(cmp.right);
+            String tOp = TsExprBridge.toMlogOperand(ter.thenExpr);
+            String fOp = TsExprBridge.toMlogOperand(ter.elseExpr);
+            if(condOp != null && lhsOp != null && rhsOp != null && tOp != null && fOp != null){
+                emitLine(tsLine, "select " + targetVar + " " + condOp + " " + lhsOp + " " + rhsOp + " " + tOp + " " + fOp);
+                return;
+            }
+        }
         if(rhs instanceof TsAst.CallExpr call){
+            if(call.callee instanceof TsAst.IdentExpr cid && emitSpecialAssignCall(targetVar, cid.name, call.args, tsLine)){
+                return;
+            }
             if(emitCall(targetVar, call, tsLine)){
                 return;
             }
@@ -587,6 +632,31 @@ public final class TsToSugar{
         if(call.callee instanceof TsAst.IdentExpr id){
             String fn = id.name;
             switch(fn){
+                case "arrayinit":
+                    if(call.args.size() >= 2){
+                        emitLine(tsLine, "arrayinit " + operand(call.args.get(0), tsLine) + " " + TsExprBridge.quoteMlog(extractStringOrRaw(call.args.get(1))));
+                    }
+                    return true;
+                case "asynccall":
+                    if(!call.args.isEmpty()){
+                        String fnName = operand(call.args.get(0), tsLine);
+                        if(call.args.size() == 1){
+                            emitLine(tsLine, "asynccall " + fnName + " ~");
+                        }else{
+                            StringBuilder ab = new StringBuilder();
+                            for(int i = 1; i < call.args.size(); i++){
+                                if(i > 1) ab.append(", ");
+                                ab.append(operand(call.args.get(i), tsLine));
+                            }
+                            emitLine(tsLine, "asynccall " + fnName + " " + TsExprBridge.quoteMlog(ab.toString()));
+                        }
+                    }
+                    return true;
+                case "__await":
+                    if(!call.args.isEmpty()){
+                        emitLine(tsLine, "await " + operand(call.args.get(0), tsLine) + " ~");
+                    }
+                    return true;
                 case "__debug":
                 case "__raw":
                     if(!call.args.isEmpty() && call.args.get(0) instanceof TsAst.StringLit sl){
@@ -883,4 +953,86 @@ public final class TsToSugar{
         return (v == null || v.isEmpty() || "_".equals(v)) ? "0" : v;
     }
 
+
+    private static boolean isCompileConstInit(TsAst.Expr e){
+        if(e instanceof TsAst.NumberLit || e instanceof TsAst.StringLit || e instanceof TsAst.BoolLit || e instanceof TsAst.AtIdentExpr) return true;
+        if(e instanceof TsAst.UnaryExpr u && u.opKind == TsTokenBuffer.MINUS && u.operand instanceof TsAst.NumberLit) return true;
+        return false;
+    }
+
+    private static String joinParams(List<TsAst.Param> params){
+        StringBuilder sb = new StringBuilder();
+        for(int i = 0; i < params.size(); i++){
+            if(i > 0) sb.append(',');
+            sb.append(params.get(i).name);
+        }
+        return sb.toString();
+    }
+
+    private boolean emitSpecialAssignCall(String target, String name, List<TsAst.Expr> args, int tsLine){
+        switch(name){
+            case "array":
+            case "stack":
+            case "queue":
+            case "deque":
+            case "bitset":
+            case "map":
+            case "uset":
+            case "list":
+            case "heap":
+            case "chain":
+                if(args.size() >= 3){
+                    emitLine(tsLine, name + " " + target + " " + operand(args.get(0), tsLine) + " "
+                        + operand(args.get(1), tsLine) + " " + operand(args.get(2), tsLine));
+                    return true;
+                }
+                return false;
+            case "matrix":
+                if(args.size() >= 4){
+                    emitLine(tsLine, "matrix " + target + " " + operand(args.get(0), tsLine) + " "
+                        + operand(args.get(1), tsLine) + " " + operand(args.get(2), tsLine) + " " + operand(args.get(3), tsLine));
+                    return true;
+                }
+                return false;
+            case "span":
+            case "record":
+                if(!args.isEmpty()){
+                    emitLine(tsLine, name + " " + target + " " + TsExprBridge.quoteMlog(extractStringOrRaw(args.get(0))));
+                    return true;
+                }
+                return false;
+            case "workers":
+                if(!args.isEmpty()){
+                    String expr = TsExprBridge.quoteMlog(extractStringOrRaw(args.get(0)));
+                    String comm = args.size() >= 2 ? operand(args.get(1), tsLine) : "~";
+                    emitLine(tsLine, "workers " + target + " " + expr + " " + comm);
+                    return true;
+                }
+                return false;
+            case "shared":
+                if(args.isEmpty()){
+                    emitLine(tsLine, "shared " + target + " ~ ~");
+                    return true;
+                }else if(args.size() >= 2){
+                    emitLine(tsLine, "shared " + target + " " + operand(args.get(0), tsLine) + " " + operand(args.get(1), tsLine));
+                    return true;
+                }
+                return false;
+            case "__await":
+                if(!args.isEmpty()){
+                    emitLine(tsLine, "await " + operand(args.get(0), tsLine) + " " + target);
+                    return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+
+    private String extractStringOrRaw(TsAst.Expr e){
+        if(e instanceof TsAst.StringLit sl) return sl.value;
+        String op = TsExprBridge.toMlogOperand(e);
+        return op == null ? "" : op;
+    }
 }
