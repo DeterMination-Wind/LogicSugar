@@ -20,6 +20,8 @@ import mindustry.ui.Styles;
  * and Python styles and refreshes live when the user cycles languages.
  */
 public class TsCodeGuidePanel extends Table{
+    /** Default font scale multiplier for the right-side code guide panel (115%). */
+    public static final float DEFAULT_GUIDE_SCALE = 1.15f;
     private final Cons<String> onInsertExample;
     private final Runnable onClosed;
 
@@ -64,7 +66,7 @@ public class TsCodeGuidePanel extends Table{
         if(Core.scene != null){
             float sw = Core.scene.getWidth();
             if(Vars.mobile) return Math.min(320f, sw * 0.44f);
-            return Math.min(380f, Math.max(300f, sw * 0.28f));
+            return Math.min(430f, Math.max(330f, sw * 0.30f));
         }
         return 350f;
     }
@@ -86,12 +88,12 @@ public class TsCodeGuidePanel extends Table{
             body.table(hdr -> {
                 hdr.left();
                 Label badge = new Label("[" + escape(doc.badge) + "]", Styles.defaultLabel);
-                badge.setFontScale(0.78f);
+                badge.setFontScale(0.78f * DEFAULT_GUIDE_SCALE);
                 badge.setColor(Pal.accent);
                 hdr.add(badge).padRight(6f).left();
 
                 Label title = new Label(escape(doc.title), Styles.defaultLabel);
-                title.setFontScale(0.92f);
+                title.setFontScale(0.92f * DEFAULT_GUIDE_SCALE);
                 title.setColor(Pal.accent);
                 title.setWrap(true);
                 hdr.add(title).growX().left();
@@ -110,7 +112,7 @@ public class TsCodeGuidePanel extends Table{
                 zh ? "提示：按住 Ctrl+左键点击任意关键字、指令或容器名可即时查阅"
                    : "Tip: Ctrl+Left-Click any keyword, command, or container to inspect",
                 Styles.defaultLabel);
-            hint.setFontScale(0.74f);
+            hint.setFontScale(0.74f * DEFAULT_GUIDE_SCALE);
             hint.setColor(Pal.gray);
             hint.setWrap(true);
             content.add(hint).width(innerW).left().padBottom(8f).row();
@@ -118,7 +120,7 @@ public class TsCodeGuidePanel extends Table{
             // Summary section
             addSectionTitle(content, zh ? "用法说明" : "Usage");
             Label sum = new Label(escape(doc.summary), Styles.defaultLabel);
-            sum.setFontScale(0.84f);
+            sum.setFontScale(0.84f * DEFAULT_GUIDE_SCALE);
             sum.setWrap(true);
             content.add(sum).width(innerW).left().padBottom(10f).row();
 
@@ -138,12 +140,12 @@ public class TsCodeGuidePanel extends Table{
                     acts.left();
                     if(onInsertExample != null){
                         acts.button(zh ? "+ 插入示例" : "+ Insert", Styles.flatBordert, () -> onInsertExample.get(doc.example))
-                            .height(32f).padLeft(4f).padRight(8f);
+                            .height(36f).padLeft(4f).padRight(8f);
                     }
                     acts.button(zh ? "复制" : "Copy", Styles.flatBordert, () -> {
                         if(Core.app != null) Core.app.setClipboardText(doc.example);
                         if(Vars.ui != null) Vars.ui.showInfoFade(zh ? "已复制示例代码" : "Example copied");
-                    }).height(32f).padLeft(4f).padRight(8f);
+                    }).height(36f).padLeft(4f).padRight(8f);
                 }).left().padTop(4f).padBottom(10f).row();
             }
 
@@ -151,7 +153,7 @@ public class TsCodeGuidePanel extends Table{
             if(doc.pitfall != null && !doc.pitfall.isEmpty()){
                 addSectionTitle(content, zh ? "注意事项" : "Notes & Pitfalls");
                 Label pit = new Label(escape(doc.pitfall), Styles.defaultLabel);
-                pit.setFontScale(0.82f);
+                pit.setFontScale(0.82f * DEFAULT_GUIDE_SCALE);
                 pit.setColor(Pal.lightishGray);
                 pit.setWrap(true);
                 content.add(pit).width(innerW).left().padBottom(10f).row();
@@ -165,7 +167,7 @@ public class TsCodeGuidePanel extends Table{
                     if(url != null && !url.isEmpty()){
                         content.button(zh ? "查看在线完整教程" : "Open Full Online Guide", Styles.flatBordert, () -> {
                             if(Core.app != null) Core.app.openURI(url);
-                        }).growX().height(34f).padTop(4f).row();
+                        }).growX().height(38f).padTop(4f).row();
                     }
                 }
             }
@@ -181,7 +183,7 @@ public class TsCodeGuidePanel extends Table{
 
     private void addSectionTitle(Table parent, String text){
         Label l = new Label(text, Styles.defaultLabel);
-        l.setFontScale(0.84f);
+        l.setFontScale(0.84f * DEFAULT_GUIDE_SCALE);
         l.setColor(Pal.accent);
         l.setAlignment(Align.left);
         parent.add(l).left().padBottom(3f).row();
@@ -191,7 +193,7 @@ public class TsCodeGuidePanel extends Table{
         parent.table(Styles.black8, box -> {
             box.left().margin(6f);
             Label cl = new Label(escape(code), Styles.defaultLabel);
-            cl.setFontScale(0.80f);
+            cl.setFontScale(0.80f * DEFAULT_GUIDE_SCALE);
             cl.setWrap(true);
             box.add(cl).width(Math.max(180f, innerW - 14f)).left();
         }).width(innerW).left().padBottom(6f).row();
