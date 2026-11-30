@@ -1454,7 +1454,7 @@ public class SugarLogicDialog extends LogicDialog{
                 ? "logicsugar.open.draftDropped" : "logicsugar.open.fallback", reason)));
         }else if(announceMode == SugarDecompiler.OpeningMode.inferred){
             Core.app.post(() -> Vars.ui.showInfoFade("@logicsugar.recovered"));
-        }else if(announceMode == SugarDecompiler.OpeningMode.raw){
+        }else if(announceMode == SugarDecompiler.OpeningMode.raw && !SugarDecompiler.isBlankCode(code)){
             Core.app.post(() -> Vars.ui.showInfoFade("@logicsugar.external.edit"));
         }
 
@@ -1913,6 +1913,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     public void switchToBlockMode(){
         if(editorMode == EditorMode.BLOCK) return;
+        tsCodeView.endMobileIme();
         tsCodeView.hidePopup();
         if(!tsCodeView.isDirty()){
             setEditorModeVisual(EditorMode.BLOCK);
@@ -1949,6 +1950,7 @@ public class SugarLogicDialog extends LogicDialog{
         dlg.buttons.button(L10n.text("logicsugar.ts.switch.fix", "Fix Errors"), Icon.edit, dlg::hide);
         dlg.buttons.button(L10n.text("logicsugar.ts.switch.discard", "Discard & Switch"), Icon.cancel, () -> {
             dlg.hide();
+            tsCodeView.endMobileIme();
             tsCodeView.setDirty(false);
             tsDrafts.remove(tsDraftKey());
             setEditorModeVisual(EditorMode.BLOCK);

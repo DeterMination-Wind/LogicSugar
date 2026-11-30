@@ -32,6 +32,7 @@ public final class TsEditorSelfTest{
         testReviewRegressions();
         testCppAndPythonStyles();
         testReleaseAuditRegressions();
+        testMobileImeBridgeDecisions();
 
 
         // Real-compiler Python assertions: and/or -> &&/||, True -> true (NOT false), for<= -> while with step, pyCond word-boundary
@@ -384,6 +385,33 @@ public final class TsEditorSelfTest{
             if(label.equals(it.label)) return it;
         }
         return null;
+    }
+
+    private static void testMobileImeBridgeDecisions(){
+        logicsugar.assist.ts.ui.MobileImeBridge bridge = logicsugar.assist.ts.ui.MobileImeBridge.get();
+        assertTrue(!bridge.isAvailable(), "MobileImeBridge must be no-op in headless desktop tests");
+        assertTrue(bridge.getKeyboardHeightPx() == 0, "headless keyboard height must be 0");
+
+        // Enter ACTION_DOWN (repeat=0) consumes & fires once; ACTION_UP consumes without double-firing.
+        logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision down =
+            logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision.of(0, 66, 0, 0);
+        assertTrue(down.consume && down.fire, "Enter ACTION_DOWN must consume and fire");
+
+        logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision up =
+            logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision.of(0, 66, 1, 0);
+        assertTrue(up.consume && !up.fire, "Enter ACTION_UP must consume without firing a second newline");
+
+        logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision repeat =
+            logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision.of(0, 66, 0, 1);
+        assertTrue(repeat.consume && !repeat.fire, "Enter repeat must not double-fire");
+
+        logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision imeDone =
+            logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision.of(6, null, null, 0);
+        assertTrue(imeDone.consume && imeDone.fire, "IME_ACTION_DONE without KeyEvent must consume and fire");
+
+        logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision imeNone =
+            logicsugar.assist.ts.ui.MobileImeBridge.EnterDecision.of(1, null, null, 0);
+        assertTrue(!imeNone.consume && !imeNone.fire, "IME_ACTION_NONE without KeyEvent must not consume or fire");
     }
 
     private static void assertTrue(boolean cond, String msg){

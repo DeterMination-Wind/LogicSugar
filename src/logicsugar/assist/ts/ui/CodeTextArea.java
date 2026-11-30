@@ -10,6 +10,7 @@ import arc.graphics.g2d.Font;
 import arc.input.KeyCode;
 import arc.math.Mathf;
 import arc.math.geom.Vec2;
+import arc.scene.event.FocusListener;
 import arc.scene.event.InputEvent;
 import arc.scene.event.InputListener;
 import arc.scene.style.Drawable;
@@ -46,7 +47,7 @@ import java.util.Map;
  *       brackets like {@code arr[0]} never trigger Arc color tag parsing or cursor drift.</li>
  * </ul>
  */
-public class CodeTextArea extends TextArea{
+public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     // Mindustry-harmonized syntax highlighting palette (derived from Pal.* / LCategory colors)
     private static final Color COL_TEXT = Color.white;
     private static final Color COL_KEYWORD = Color.valueOf("d4816b");     // Pal.logicControl
@@ -73,6 +74,7 @@ public class CodeTextArea extends TextArea{
     private boolean suppressNextNewlineTyped;
     private boolean suppressNextTabTyped;
     private boolean internalTextChange;
+    private boolean syncingFromIme;
     private long documentVersion = 0L;
     public Runnable onTouchDismissPopup;
     public Intc onCtrlClick;
@@ -120,6 +122,116 @@ public class CodeTextArea extends TextArea{
         updateDisplayText();
         calculateOffsets();
         relexNow(this.text);
+        addListener(new FocusListener(){
+            @Override
+            public void keyboardFocusChanged(FocusEvent event, arc.scene.Element actor, boolean focused){
+                if(!focused){
+                    endMobileIme();
+                }
+            }
+        });
+    }
+
+    @Override
+    public void addInputDialog(){
+        // Disable Arc's modal mobile AlertDialog; use MobileImeBridge / soft keyboard directly.
+    }
+
+    private boolean hasKeyboardFocus(){
+        return Core.scene != null && Core.scene.getKeyboardFocus() == this;
+    }
+
+    private void beginMobileIme(){
+        if(MobileImeBridge.get().isAvailable()){
+            MobileImeBridge.get().begin(this);
+        }else if(Core.app != null && Core.app.isMobile() && Core.input != null){
+            Core.input.setOnscreenKeyboardVisible(true);
+        }
+    }
+
+    private void syncMobileIme(){
+        if(!syncingFromIme && hasKeyboardFocus() && MobileImeBridge.get().isAvailable()){
+            MobileImeBridge.get().sync(this);
+        }
+    }
+
+    public void endMobileIme(){
+        if(MobileImeBridge.get().isAvailable()){
+            MobileImeBridge.get().end(this);
+        }else if(Core.app != null && Core.app.isMobile() && Core.input != null){
+            Core.input.setOnscreenKeyboardVisible(false);
+        }
+    }
+
+    @Override
+    public String imeText(){
+        return getText();
+    }
+
+    @Override
+    public int imeSelectionStart(){
+        String cur = getText();
+        int len = cur == null ? 0 : cur.length();
+        int c = Math.max(0, Math.min(getCursorPosition(), len));
+        return hasSel() ? Math.max(0, Math.min(selStart(), len)) : c;
+    }
+
+    @Override
+    public int imeSelectionEnd(){
+        String cur = getText();
+        int len = cur == null ? 0 : cur.length();
+        return Math.max(0, Math.min(getCursorPosition(), len));
+    }
+
+    @Override
+    public boolean imeMultiline(){
+        return true;
+    }
+
+    @Override
+    public void imeUpdate(String newText, int selStart, int selEnd, int compStart, int compEnd){
+        String safe = newText == null ? "" : newText.replace("\r\n", "\n").replace("\r", "\n");
+        String before = getText();
+        int len = safe.length();
+        int s0 = Math.max(0, Math.min(selStart, len));
+        int s1 = Math.max(0, Math.min(selEnd, len));
+        syncingFromIme = true;
+        boolean pm = disableFontMarkup();
+        try{
+            if(!before.equals(safe)){
+                CodeTextArea.super.setText(safe);
+            }
+            if(s0 != s1){
+                setSelection(s0, s1);
+            }else{
+                clearSelection();
+                setCursorPosition(s1);
+            }
+        }finally{
+            restoreFontMarkup(pm);
+            syncingFromIme = false;
+        }
+        if(!before.equals(safe)){
+            relexNow(safe);
+            invalidateHierarchy();
+            if(onTextEdited != null) onTextEdited.get(safe);
+            boolean composing = compStart >= 0 && compEnd > compStart;
+            if(!composing && onCharTyped != null && safe.length() == before.length() + 1 && s1 > 0 && s1 <= safe.length()){
+                onCharTyped.get(safe.charAt(s1 - 1));
+            }
+        }
+        ensureCursorVisible();
+        if(onCaretMoved != null) onCaretMoved.run();
+    }
+
+    @Override
+    public void imeAction(){
+        if(externalKeyHandler != null && externalKeyHandler.handleKeyDown(KeyCode.enter)){
+            syncMobileIme();
+            return;
+        }
+        insertAutoIndentedNewline();
+        syncMobileIme();
     }
 
     public float getCodeFontScale(){
@@ -335,6 +447,7 @@ public class CodeTextArea extends TextArea{
         }
         relexNow(safe);
         invalidateHierarchy();
+        syncMobileIme();
     }
 
     @Override
@@ -489,8 +602,9 @@ public class CodeTextArea extends TextArea{
         int cur = getCursorPosition();
         TsCompletionItem.ApplyResult res = item.apply(getText(), cur);
         setCodeText(res.text);
-        setCursorPosition(res.caret);
         clearSelection();
+        setCursorPosition(res.caret);
+        syncMobileIme();
         if(onTextEdited != null) onTextEdited.get(res.text);
         if(onCaretMoved != null) onCaretMoved.run();
     }
@@ -951,6 +1065,7 @@ public class CodeTextArea extends TextArea{
                         dragAnchor = idx;
                         draggingSelection = !mindustry.Vars.mobile;
                     }
+                    beginMobileIme();
                     if(onCaretMoved != null) onCaretMoved.run();
                     return true;
                 }
@@ -981,6 +1096,7 @@ public class CodeTextArea extends TextArea{
             public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
                 draggingSelection = false;
                 base.touchUp(event, x, y, pointer, button);
+                syncMobileIme();
             }
 
             
@@ -1112,6 +1228,7 @@ public class CodeTextArea extends TextArea{
         relexNow(next);
         invalidateHierarchy();
         ensureCursorVisible();
+        syncMobileIme();
         if(onTextEdited != null) onTextEdited.get(next);
         if(onCaretMoved != null) onCaretMoved.run();
     }
@@ -1126,6 +1243,7 @@ public class CodeTextArea extends TextArea{
         clearSelection();
         setCursorPosition(start + snippet.length());
         ensureCursorVisible();
+        syncMobileIme();
         if(onTextEdited != null) onTextEdited.get(next);
         if(onCaretMoved != null) onCaretMoved.run();
     }
