@@ -52,23 +52,33 @@ public final class TsCodeGuideCatalog{
         if(text == null || text.isEmpty()) return "";
         int len = text.length();
         int pos = Math.max(0, Math.min(offset, len - 1));
-        if(!isSymChar(text.charAt(pos)) && pos > 0 && isSymChar(text.charAt(pos - 1))){
+        if(!isSymChar(text, pos) && pos > 0 && isSymChar(text, pos - 1)){
             pos--;
         }
-        if(!isSymChar(text.charAt(pos))) return "";
+        if(!isSymChar(text, pos)) return "";
         int start = pos;
-        while(start > 0 && isSymChar(text.charAt(start - 1))) start--;
+        while(start > 0 && isSymChar(text, start - 1)) start--;
         int end = pos + 1;
-        while(end < len && isSymChar(text.charAt(end))) end++;
+        while(end < len && isSymChar(text, end)) end++;
         String sym = text.substring(start, end);
-        // Trim leading/trailing dots
-        while(sym.startsWith(".")) sym = sym.substring(1);
-        while(sym.endsWith(".")) sym = sym.substring(0, sym.length() - 1);
+        while(sym.startsWith(".") || sym.startsWith(":")) sym = sym.substring(1);
+        while(sym.endsWith(".") || sym.endsWith(":")) sym = sym.substring(0, sym.length() - 1);
         return sym;
     }
 
-    private static boolean isSymChar(char c){
-        return Character.isLetterOrDigit(c) || c == '_' || c == '@' || c == '.' || c == ':';
+    private static boolean isSymChar(String text, int idx){
+        char c = text.charAt(idx);
+        if(Character.isLetterOrDigit(c) || c == '_' || c == '.' || c == '@') return true;
+        if(c == ':'){
+            return (idx + 1 < text.length() && text.charAt(idx + 1) == ':')
+                || (idx > 0 && text.charAt(idx - 1) == ':');
+        }
+        if(c == '-'){
+            int k = idx - 1;
+            while(k >= 0 && (Character.isLetterOrDigit(text.charAt(k)) || text.charAt(k) == '_' || text.charAt(k) == '-')) k--;
+            return k >= 0 && text.charAt(k) == '@';
+        }
+        return false;
     }
 
     /** Resolves a language-aware right-side guide doc for the clicked symbol. */
@@ -186,11 +196,24 @@ public final class TsCodeGuideCatalog{
             summary = zh ? "建筑控制命名空间：开关建筑、设置炮台瞄准、修改配置与颜色。" : "Building control namespace: enabled, shoot, shootp, config, and color.";
             ex = "control.enabled(conveyor1, 1)" + semi;
             pit = zh ? "目标建筑必须已链接到当前处理器。" : "Target building must be linked to this processor.";
-        }else{
+        }else if("Math".equals(ns) || "std".equals(ns)){
             summary = zh ? "数学函数命名空间：floor、ceil、abs、sqrt、sin、cos、min、max、len、angle 等。" : "Math functions: floor, ceil, abs, sqrt, sin, cos, min, max, len, angle, etc.";
             ex = l == CodeLanguage.PYTHON ? "d = Math.floor(Math.len(dx, dy))"
-                : (l == CodeLanguage.CPP ? "auto d = Math.floor(Math.len(dx, dy));" : "let d = Math.floor(Math.len(dx, dy));");
+                : (l == CodeLanguage.CPP ? "auto d = std::floor(Math.len(dx, dy));" : "let d = Math.floor(Math.len(dx, dy));");
             pit = zh ? "角度函数（sin/cos/angle）沿用 Mindustry 原版角度制（0..360°）。" : "Trigonometric ops use degrees (0..360), matching vanilla Mindustry.";
+        }else{
+            java.util.List<TsCatalog.SubcommandSpec> subs = new java.util.ArrayList<>(TsCatalog.subcommandsOf(ns).values());
+            StringBuilder subNames = new StringBuilder();
+            for(int i = 0; i < Math.min(subs.size(), 8); i++){
+                if(i > 0) subNames.append(", ");
+                subNames.append(subs.get(i).name);
+            }
+            if(subs.size() > 8) subNames.append("...");
+            String firstSub = subs.isEmpty() ? "op" : subs.get(0).name;
+            summary = (zh ? "提供 " + ns + " 相关的逻辑子命令：" : "Subcommands under " + ns + ": ") + subNames;
+            ex = ns + "." + firstSub + "()" + semi;
+            pit = zh ? "输入 " + ns + ". 可触发补全查看全部子命令；部分世界处理器指令需特权处理器。"
+                : "Type " + ns + ". for autocomplete; world-processor ops require a privileged processor.";
         }
         return new GuideDoc(ns, title, l.displayName + " · ns", ns + ".<subcommand>(...)", summary, ex, pit, "codeview");
     }
@@ -329,7 +352,49 @@ public final class TsCodeGuideCatalog{
                 zh ? "若条件不是 `<`（如 `<=`），Python 风格会自动转为 `while` 并保留末尾步进。" : "Non-`<` conditions in Python lower to `while` with an explicit trailing step.",
                 "for");
         }
-        if("switch".equals(sym) || "match".equals(sym) || "case".equals(sym)){
+        if("if".equals(sym) || "elif".equals(sym) || "else".equals(sym)){
+            return new GuideDoc(sym,
+                zh ? "条件分支 (if / else if / else)" : "Conditional Branch (if / else if / else)",
+                l.displayName + " · flow",
+                l == CodeLanguage.PYTHON ? "if cond:\n  ...\nelif cond2:\n  ...\nelse:\n  ..." : "if (cond) { ... } else if (cond2) { ... } else { ... }",
+                zh ? "根据条件表达式决定执行路径，支持多层 else if（Python 为 elif）与 else 兜底。" : "Branches execution based on conditions; supports else if (elif in Python) and else.",
+                l == CodeLanguage.PYTHON ? "if hp > 100:\n  print(\"ok\")\nelif hp > 0:\n  print(\"low\")\nelse:\n  print(\"dead\")"
+                    : "if (hp > 100) {\n  print(\"ok\");\n} else if (hp > 0) {\n  print(\"low\");\n} else {\n  print(\"dead\");\n}",
+                zh ? "Python 使用 elif 与缩进块；逻辑运算用 and / or / not。" : "Python uses elif + indentation and and/or/not.",
+                "codeview");
+        }
+        if("while".equals(sym) || "break".equals(sym) || "continue".equals(sym) || "pass".equals(sym)){
+            return new GuideDoc(sym,
+                zh ? "循环与流程控制 (while / break / continue)" : "Loops & Flow Control (while / break / continue)",
+                l.displayName + " · flow",
+                l == CodeLanguage.PYTHON ? "while cond:\n  if done: break" : "while (cond) {\n  if (done) break;\n}",
+                zh ? "while 在条件为真时反复执行；break 跳出循环，continue 进入下一轮；Python 空块写 pass。" : "while repeats while true; break exits; continue skips to next iteration; pass marks empty Python blocks.",
+                l == CodeLanguage.PYTHON ? "retry = 3\nwhile retry > 0:\n  retry = retry - 1" : "let retry = 3;\nwhile (retry > 0) {\n  retry = retry - 1;\n}",
+                zh ? "确保循环条件可终止，避免死循环占用处理器。" : "Ensure loop conditions terminate.",
+                "codeview");
+        }
+        if("let".equals(sym) || "var".equals(sym) || "auto".equals(sym) || "int".equals(sym) || "double".equals(sym) || "return".equals(sym)){
+            return new GuideDoc(sym,
+                zh ? "变量声明与函数返回" : "Variables & Return",
+                l.displayName + " · basic",
+                l == CodeLanguage.PYTHON ? "x = 10\nreturn x" : (l == CodeLanguage.CPP ? "auto x = 10;\nreturn x;" : "let x = 10;\nreturn x;"),
+                zh ? "Mindustry 逻辑变量为动态标量（数字/字符串/对象）；return 将结果返回给调用方。" : "Variables hold dynamic scalars (numbers/strings/objects); return hands a value back to the caller.",
+                l == CodeLanguage.PYTHON ? "total = 0\ntotal = total + 1" : (l == CodeLanguage.CPP ? "auto total = 0;\ntotal = total + 1;" : "let total = 0;\ntotal = total + 1;"),
+                zh ? "不要使用 __ls_ 前缀命名变量（保留给编译器内部状态）。" : "Avoid the __ls_ prefix (reserved for compiler internals).",
+                "codeview");
+        }
+        if("true".equals(sym) || "false".equals(sym) || "null".equals(sym) || "True".equals(sym) || "False".equals(sym) || "None".equals(sym)
+            || "and".equals(sym) || "or".equals(sym) || "not".equals(sym)){
+            return new GuideDoc(sym,
+                zh ? "布尔字面量与逻辑运算符" : "Boolean Literals & Logical Operators",
+                l.displayName + " · expr",
+                l == CodeLanguage.PYTHON ? "flag = True\nif flag and not dead:" : "let flag = true;\nif (flag && !dead) { ... }",
+                zh ? "TS / C++ 用 true/false/null 与 &&/||/!；Python 用 True/False/None 与 and/or/not。" : "TS/C++ use true/false/null and &&/||/!; Python uses True/False/None and and/or/not.",
+                l == CodeLanguage.PYTHON ? "ok = True\nif ok and hp > 0:\n  print(\"ready\")" : "let ok = true;\nif (ok && hp > 0) {\n  print(\"ready\");\n}",
+                zh ? "Mindustry v160+ 内存越界 read 返回 null（Python 视图为 None）。" : "Out-of-bounds memory reads return null (None in Python).",
+                "codeview");
+        }
+        if("switch".equals(sym) || "match".equals(sym) || "case".equals(sym) || "default".equals(sym)){
             String syn = l == CodeLanguage.PYTHON ? "match tier:\n  case 3:\n    print(\"High\")\n  case _:\n    print(\"Low\")"
                 : "switch (tier) {\n  case 3:\n    print(\"High\");\n    break;\n  default:\n    print(\"Low\");\n}";
             return new GuideDoc(sym, zh ? "多分支匹配 (" + (l == CodeLanguage.PYTHON ? "match" : "switch") + ")" : "Multi-Branch (" + (l == CodeLanguage.PYTHON ? "match" : "switch") + ")",

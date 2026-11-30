@@ -81,6 +81,13 @@ public class CodeTextArea extends TextArea{
     private float codeFontScale = 1.0f;
     private float savedScaleX = 1.0f;
     private float savedScaleY = 1.0f;
+    private int fontScaleDepth = 0;
+    public Runnable onOpenFind;
+    private int[] findMatchStarts = new int[0];
+    private int findMatchLen = 0;
+    private int findActiveIdx = -1;
+    private static final Color COL_FIND_MATCH = Color.valueOf("ffd37f").a(0.22f);
+    private static final Color COL_FIND_ACTIVE = Color.valueOf("ffd37f").a(0.48f);
     private int dragAnchor = -1;
     private boolean draggingSelection = false;
     private long lastClickMillis = 0L;
@@ -122,6 +129,7 @@ public class CodeTextArea extends TextArea{
         if(Core.settings != null){
             Core.settings.put(PREF_FONT_SCALE, clamped);
         }
+        updateDisplayText();
         calculateOffsets();
         relexNow(this.text);
         invalidateHierarchy();
@@ -135,21 +143,33 @@ public class CodeTextArea extends TextArea{
     /** Temporarily applies codeFontScale to the shared font for drawing/metrics, always paired with endScaledFont(). */
     public boolean beginScaledFont(){
         Font f = (style != null && style.font != null) ? style.font : Fonts.def;
-        if(f == null) return false;
-        savedScaleX = f.getData().scaleX;
-        savedScaleY = f.getData().scaleY;
-        if(Math.abs(codeFontScale - 1.0f) > 0.001f){
+        if(f == null || Math.abs(codeFontScale - 1.0f) < 0.001f) return false;
+        if(fontScaleDepth == 0){
+            savedScaleX = f.getData().scaleX;
+            savedScaleY = f.getData().scaleY;
             f.getData().setScale(savedScaleX * codeFontScale, savedScaleY * codeFontScale);
         }
+        fontScaleDepth++;
         return true;
     }
 
     public void endScaledFont(){
-        Font f = (style != null && style.font != null) ? style.font : Fonts.def;
-        if(f != null){
-            f.getData().setScale(savedScaleX, savedScaleY);
+        if(fontScaleDepth <= 0) return;
+        fontScaleDepth--;
+        if(fontScaleDepth == 0){
+            Font f = (style != null && style.font != null) ? style.font : Fonts.def;
+            if(f != null) f.getData().setScale(savedScaleX, savedScaleY);
         }
     }
+
+    public void setFindHighlights(int[] starts, int matchLen, int activeIdx){
+        this.findMatchStarts = starts == null ? new int[0] : starts;
+        this.findMatchLen = Math.max(0, matchLen);
+        this.findActiveIdx = activeIdx;
+    }
+
+    public boolean hasSel(){ return hasSelection; }
+    public int selStart(){ return selectionStart; }
 
     @Override
     public void draw(){
@@ -274,7 +294,8 @@ public class CodeTextArea extends TextArea{
     }
 
     public float getLineHeight(){
-        return (style != null && style.font != null) ? style.font.getLineHeight() : 20f;
+        float raw = (style != null && style.font != null) ? style.font.getLineHeight() : 20f;
+        return fontScaleDepth > 0 ? raw : raw * codeFontScale;
     }
 
     public void setDiagnostics(List<TsDiagnostic> diags){
@@ -359,14 +380,22 @@ public class CodeTextArea extends TextArea{
             }
             if(w > maxChars) maxChars = w;
         }
-        float avgCharW = Math.max(8f, style != null && style.font != null ? style.font.getSpaceXadvance() * 1.45f : 11f);
+        float avgCharW = Math.max(8f, style != null && style.font != null ? style.font.getSpaceXadvance() * 1.45f * (fontScaleDepth > 0 ? 1f : codeFontScale) : 11f * codeFontScale);
         this.maxLineWidth = maxChars * avgCharW + 64f;
     }
 
     @Override
+    protected void updateDisplayText(){
+        boolean scaled = beginScaledFont();
+        boolean pm = disableFontMarkup();
+        try{ super.updateDisplayText(); }finally{ restoreFontMarkup(pm); if(scaled) endScaledFont(); }
+    }
+
+    @Override
     protected void calculateOffsets(){
+        boolean scaled = beginScaledFont();
         boolean prevMarkup = disableFontMarkup();
-        try{ super.calculateOffsets(); }finally{ restoreFontMarkup(prevMarkup); }
+        try{ super.calculateOffsets(); }finally{ restoreFontMarkup(prevMarkup); if(scaled) endScaledFont(); }
         TsTokenBuffer tok = tokens();
         if(text != null && !text.equals(tok.source)){
             relexNow(text);
@@ -410,6 +439,18 @@ public class CodeTextArea extends TextArea{
             hostScrollPane.setScrollY(Math.max(0f, lineTop - lh));
         }else if(lineBottom > scrollY + viewH){
             hostScrollPane.setScrollY(Math.max(0f, lineBottom - viewH + lh));
+        }
+        int cur = Math.max(0, Math.min(getCursorPosition(), text.length()));
+        int ls = tokens().lineStarts[Math.max(0, Math.min(curLine0, tokens().lineCount - 1))];
+        if(glyphPositions != null && cur < glyphPositions.size && ls < glyphPositions.size){
+            float cx = Math.max(0f, glyphPositions.get(cur) - glyphPositions.get(ls));
+            float sx = hostScrollPane.getScrollX();
+            float vw = hostScrollPane.getWidth();
+            if(cx < sx + 24f){
+                hostScrollPane.setScrollX(Math.max(0f, cx - 40f));
+            }else if(cx > sx + vw - 48f){
+                hostScrollPane.setScrollX(Math.max(0f, cx - vw + 80f));
+            }
         }
     }
 
@@ -539,6 +580,22 @@ public class CodeTextArea extends TextArea{
             }else if(line1 == activeLine){
                 Draw.color(COL_ACTIVE_LINE);
                 Tex.whiteui.draw(this.x, lineBottomY, this.width, lh);
+            }
+            if(findMatchLen > 0 && findMatchStarts.length > 0){
+                int ls = tokens().lineStarts[line0];
+                int le = (line0 + 1 < totalLines) ? tokens().lineStarts[line0 + 1] : text.length();
+                float baseGx = (glyphPositions != null && ls < glyphPositions.size) ? glyphPositions.get(ls) : 0f;
+                for(int mi = 0; mi < findMatchStarts.length; mi++){
+                    int ms = findMatchStarts[mi];
+                    if(ms >= le) break;
+                    int me = Math.min(ms + findMatchLen, le);
+                    if(me <= ls) continue;
+                    int clampedS = Math.max(ms, ls);
+                    float gx1 = (glyphPositions != null && clampedS < glyphPositions.size) ? glyphPositions.get(clampedS) - baseGx : 0f;
+                    float gx2 = (glyphPositions != null && me < glyphPositions.size) ? glyphPositions.get(me) - baseGx : gx1 + 12f;
+                    Draw.color(mi == findActiveIdx ? COL_FIND_ACTIVE : COL_FIND_MATCH);
+                    Tex.whiteui.draw(x + gx1, lineBottomY, Math.max(4f, gx2 - gx1), lh);
+                }
             }
         }
 
@@ -680,14 +737,44 @@ public class CodeTextArea extends TextArea{
                     event.stop();
                     return true;
                 }
-                if(ctrl && keycode == KeyCode.num0){
+                if(ctrl && (keycode == KeyCode.num0 || keycode == KeyCode.numpad0)){
                     setCodeFontScale(1.0f);
+                    event.stop();
+                    return true;
+                }
+                if(ctrl && keycode == KeyCode.f){
+                    if(onOpenFind != null) onOpenFind.run();
+                    event.stop();
+                    return true;
+                }
+                if(ctrl && keycode == KeyCode.slash){
+                    toggleLineComment();
+                    event.stop();
+                    return true;
+                }
+                if(ctrl && keycode == KeyCode.d){
+                    duplicateLineOrSelection();
+                    event.stop();
+                    return true;
+                }
+                if(ctrl && (keycode == KeyCode.home || keycode == KeyCode.end)){
+                    int target = keycode == KeyCode.home ? 0 : getText().length();
+                    boolean shift = Core.input.shift();
+                    if(shift){
+                        int anchor = hasSel() ? selStart() : getCursorPosition();
+                        setSelection(anchor, target);
+                    }else{
+                        clearSelection();
+                        setCursorPosition(target);
+                    }
+                    ensureCursorVisible();
+                    if(onCaretMoved != null) onCaretMoved.run();
                     event.stop();
                     return true;
                 }
                 if(keycode == KeyCode.tab){
                     suppressNextTabTyped = true;
-                    insertAtCursor("  ");
+                    indentOrUnindentSelection(Core.input.shift());
                     event.stop();
                     return true;
                 }
@@ -718,10 +805,13 @@ public class CodeTextArea extends TextArea{
                 if(!before.equals(after)){
                     if(after.indexOf('\r') >= 0){
                         int cur = getCursorPosition();
+                        int crBefore = 0;
+                        int scanEnd = Math.min(cur, after.length());
+                        for(int ci = 0; ci < scanEnd; ci++) if(after.charAt(ci) == '\r') crBefore++;
                         after = after.replace("\r\n", "\n").replace("\r", "\n");
                         boolean pmCr = disableFontMarkup();
                         try{ CodeTextArea.super.setText(after); }finally{ restoreFontMarkup(pmCr); }
-                        setCursorPosition(Math.min(cur, after.length()));
+                        setCursorPosition(Math.max(0, Math.min(cur - crBefore, after.length())));
                     }
                     relexNow(after);
                     invalidateHierarchy();
@@ -763,7 +853,11 @@ public class CodeTextArea extends TextArea{
 
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                if(pointer > 0) return false;
                 if(onTouchDismissPopup != null) onTouchDismissPopup.run();
+                boolean prevHasSel = hasSel();
+                int prevSelStart = selStart();
+                int prevCursor = getCursorPosition();
                 boolean scaled = beginScaledFont();
                 boolean res;
                 try{
@@ -784,10 +878,10 @@ public class CodeTextArea extends TextArea{
                         return true;
                     }
                     if(Core.input.shift()){
-                        int anchor = hasSelection ? selectionStart : getCursorPosition();
+                        int anchor = prevHasSel ? prevSelStart : prevCursor;
                         setSelection(anchor, idx);
                         dragAnchor = anchor;
-                        draggingSelection = true;
+                        draggingSelection = !mindustry.Vars.mobile;
                         if(onCaretMoved != null) onCaretMoved.run();
                         return true;
                     }
@@ -813,7 +907,7 @@ public class CodeTextArea extends TextArea{
                         clearSelection();
                         setCursorPosition(idx);
                         dragAnchor = idx;
-                        draggingSelection = true;
+                        draggingSelection = !mindustry.Vars.mobile;
                     }
                     if(onCaretMoved != null) onCaretMoved.run();
                     return true;
@@ -849,6 +943,135 @@ public class CodeTextArea extends TextArea{
 
             
         };
+    }
+
+    private void indentOrUnindentSelection(boolean unindent){
+        String cur = getText();
+        int len = cur.length();
+        int cPos = Math.max(0, Math.min(getCursorPosition(), len));
+        int sStart = hasSel() ? Math.max(0, Math.min(selStart(), len)) : cPos;
+        int selMin = Math.min(sStart, cPos);
+        int selMax = Math.max(sStart, cPos);
+
+        if(!unindent && selMin == selMax){
+            insertAtCursor("  ");
+            return;
+        }
+
+        int blockStart = selMin;
+        while(blockStart > 0 && cur.charAt(blockStart - 1) != '\n') blockStart--;
+        int blockEnd = selMax;
+        if(blockEnd > selMin && blockEnd > 0 && cur.charAt(blockEnd - 1) == '\n') blockEnd--;
+        while(blockEnd < len && cur.charAt(blockEnd) != '\n') blockEnd++;
+
+        String segment = cur.substring(blockStart, blockEnd);
+        String[] lines = segment.split("\n", -1);
+        StringBuilder replaced = new StringBuilder(segment.length() + lines.length * 2);
+        int firstLineDelta = 0;
+        for(int i = 0; i < lines.length; i++){
+            if(i > 0) replaced.append('\n');
+            String l = lines[i];
+            if(!unindent){
+                replaced.append("  ").append(l);
+                if(i == 0) firstLineDelta = 2;
+            }else{
+                if(l.startsWith("  ")){ replaced.append(l.substring(2)); if(i == 0) firstLineDelta = -2; }
+                else if(l.startsWith(" ") || l.startsWith("\t")){ replaced.append(l.substring(1)); if(i == 0) firstLineDelta = -1; }
+                else replaced.append(l);
+            }
+        }
+        String next = cur.substring(0, blockStart) + replaced + cur.substring(blockEnd);
+        if(next.equals(cur)) return;
+        applyProgrammaticEdit(next, blockStart, blockStart + replaced.length(), selMin != selMax, Math.max(blockStart, cPos + firstLineDelta));
+    }
+
+    private void toggleLineComment(){
+        String cur = getText();
+        int len = cur.length();
+        int cPos = Math.max(0, Math.min(getCursorPosition(), len));
+        int sStart = hasSel() ? Math.max(0, Math.min(selStart(), len)) : cPos;
+        int selMin = Math.min(sStart, cPos);
+        int selMax = Math.max(sStart, cPos);
+        String prefix = language == CodeLanguage.PYTHON ? "# " : "// ";
+        String prefixTrim = language == CodeLanguage.PYTHON ? "#" : "//";
+
+        int blockStart = selMin;
+        while(blockStart > 0 && cur.charAt(blockStart - 1) != '\n') blockStart--;
+        int blockEnd = selMax;
+        if(blockEnd > selMin && blockEnd > 0 && cur.charAt(blockEnd - 1) == '\n') blockEnd--;
+        while(blockEnd < len && cur.charAt(blockEnd) != '\n') blockEnd++;
+
+        String segment = cur.substring(blockStart, blockEnd);
+        String[] lines = segment.split("\n", -1);
+        boolean allCommented = true;
+        for(String l : lines){
+            String t = l.trim();
+            if(t.isEmpty()) continue;
+            if(!t.startsWith(prefixTrim)){ allCommented = false; break; }
+        }
+        StringBuilder replaced = new StringBuilder(segment.length() + lines.length * 3);
+        int firstDelta = 0;
+        for(int i = 0; i < lines.length; i++){
+            if(i > 0) replaced.append('\n');
+            String l = lines[i];
+            int ws = 0;
+            while(ws < l.length() && (l.charAt(ws) == ' ' || l.charAt(ws) == '\t')) ws++;
+            if(allCommented){
+                if(l.startsWith(prefix, ws)){
+                    replaced.append(l, 0, ws).append(l.substring(ws + prefix.length()));
+                    if(i == 0) firstDelta = -prefix.length();
+                }else if(l.startsWith(prefixTrim, ws)){
+                    replaced.append(l, 0, ws).append(l.substring(ws + prefixTrim.length()));
+                    if(i == 0) firstDelta = -prefixTrim.length();
+                }else{
+                    replaced.append(l);
+                }
+            }else{
+                replaced.append(l, 0, ws).append(prefix).append(l.substring(ws));
+                if(i == 0) firstDelta = prefix.length();
+            }
+        }
+        String next = cur.substring(0, blockStart) + replaced + cur.substring(blockEnd);
+        applyProgrammaticEdit(next, blockStart, blockStart + replaced.length(), selMin != selMax, Math.max(blockStart, cPos + firstDelta));
+    }
+
+    private void duplicateLineOrSelection(){
+        String cur = getText();
+        int len = cur.length();
+        int cPos = Math.max(0, Math.min(getCursorPosition(), len));
+        int sStart = hasSel() ? Math.max(0, Math.min(selStart(), len)) : cPos;
+        int selMin = Math.min(sStart, cPos);
+        int selMax = Math.max(sStart, cPos);
+        if(selMin != selMax){
+            String chunk = cur.substring(selMin, selMax);
+            String next = cur.substring(0, selMax) + chunk + cur.substring(selMax);
+            applyProgrammaticEdit(next, selMax, selMax + chunk.length(), true, selMax + chunk.length());
+        }else{
+            int ls = cPos;
+            while(ls > 0 && cur.charAt(ls - 1) != '\n') ls--;
+            int le = cPos;
+            while(le < len && cur.charAt(le) != '\n') le++;
+            String lineText = cur.substring(ls, le);
+            String next = cur.substring(0, le) + "\n" + lineText + cur.substring(le);
+            int newPos = le + 1 + (cPos - ls);
+            applyProgrammaticEdit(next, newPos, newPos, false, newPos);
+        }
+    }
+
+    private void applyProgrammaticEdit(String next, int selA, int selB, boolean keepSelection, int caretPos){
+        boolean pm = disableFontMarkup();
+        try{ CodeTextArea.super.setText(next); }finally{ restoreFontMarkup(pm); }
+        if(keepSelection && selA != selB){
+            setSelection(Math.max(0, Math.min(selA, next.length())), Math.max(0, Math.min(selB, next.length())));
+        }else{
+            clearSelection();
+            setCursorPosition(Math.max(0, Math.min(caretPos, next.length())));
+        }
+        relexNow(next);
+        invalidateHierarchy();
+        ensureCursorVisible();
+        if(onTextEdited != null) onTextEdited.get(next);
+        if(onCaretMoved != null) onCaretMoved.run();
     }
 
     private void insertAtCursor(String snippet){

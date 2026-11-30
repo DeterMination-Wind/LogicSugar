@@ -85,7 +85,7 @@ public class TsCodeGuidePanel extends Table{
             // Header row: badge + title + close button
             body.table(hdr -> {
                 hdr.left();
-                Label badge = new Label("[" + doc.badge + "]", Styles.defaultLabel);
+                Label badge = new Label("[" + escape(doc.badge) + "]", Styles.defaultLabel);
                 badge.setFontScale(0.78f);
                 badge.setColor(Pal.accent);
                 hdr.add(badge).padRight(6f).left();
@@ -138,7 +138,7 @@ public class TsCodeGuidePanel extends Table{
                     acts.left();
                     if(onInsertExample != null){
                         acts.button(zh ? "+ 插入示例" : "+ Insert", Styles.flatBordert, () -> onInsertExample.get(doc.example))
-                            .height(32f).padRight(6f).padLeft(4f).padRight(8f);
+                            .height(32f).padLeft(4f).padRight(8f);
                     }
                     acts.button(zh ? "复制" : "Copy", Styles.flatBordert, () -> {
                         if(Core.app != null) Core.app.setClipboardText(doc.example);
