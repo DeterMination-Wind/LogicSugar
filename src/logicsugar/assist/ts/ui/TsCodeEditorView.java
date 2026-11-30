@@ -129,11 +129,15 @@ public class TsCodeEditorView extends Table{
             }
         });
         findBar.image(mindustry.gen.Icon.zoomSmall).color(mindustry.graphics.Pal.accent).size(18f).padRight(6f);
-        findBar.add(findField).width(mindustry.Vars.mobile ? 160f : 260f).height(30f).padRight(8f);
-        findBar.add(findCountLabel).minWidth(48f).padRight(8f);
+        if(mindustry.Vars.mobile){
+            findBar.add(findField).growX().minWidth(80f).height(30f).padRight(6f);
+        }else{
+            findBar.add(findField).width(260f).height(30f).padRight(8f);
+        }
+        findBar.add(findCountLabel).minWidth(40f).padRight(6f);
         findBar.button(mindustry.gen.Icon.upSmall, Styles.clearNonei, () -> navigateFind(-1)).size(28f).padRight(2f);
-        findBar.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(28f).padRight(6f);
-        findBar.add().growX();
+        findBar.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(28f).padRight(4f);
+        if(!mindustry.Vars.mobile) findBar.add().growX();
         findBar.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(28f);
 
         add(findSlot).growX().row();

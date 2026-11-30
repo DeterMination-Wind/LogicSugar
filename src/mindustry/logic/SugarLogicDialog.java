@@ -234,7 +234,7 @@ public class SugarLogicDialog extends LogicDialog{
                 }
             });
         canvas.name = "canvas";
-        add(tsTopBar).growX().name("logicsugar-ts-topbar");
+        add(tsTopBar).growX().minWidth(0f).name("logicsugar-ts-topbar");
         row();
         stack(canvas, tsCodeView).grow().name("logicsugar-editor-stack");
         row();
