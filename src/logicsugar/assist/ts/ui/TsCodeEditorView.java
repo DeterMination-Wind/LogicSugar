@@ -61,6 +61,8 @@ public class TsCodeEditorView extends Table{
     private boolean dirty = false;
     private boolean applyingHistory = false;
     private float lastScrollY = -1f;
+    private float lastImeBottomPad = 0f;
+    private MobileImeBridge.Client findImeClient;
     private final TsAssistScheduler.Listener cachedSchedulerListener = schedulerListener();
 
     public TsCodeEditorView(){
@@ -107,7 +109,7 @@ public class TsCodeEditorView extends Table{
         // Collapsible Ctrl+F Find bar
         findBar = new Table(Styles.black8);
         findBar.left().margin(4f, 8f, 4f, 8f);
-        findField = new arc.scene.ui.TextField("", Styles.nodeField);
+        findField = createInlineFindField();
         findField.setMessageText(logicsugar.assist.L10n.text("logicsugar.ts.find.placeholder", "Find in code..."));
         findCountLabel = new arc.scene.ui.Label("0/0", Styles.defaultLabel);
         findCountLabel.setFontScale(0.82f);
@@ -456,6 +458,7 @@ public class TsCodeEditorView extends Table{
         }else{
             lastScrollY = scrollPane.getVisualScrollY();
         }
+        updateMobileImeInset();
         long now = Time.millis();
         if(scheduler.needsTick(now)){
             TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);
@@ -512,8 +515,116 @@ public class TsCodeEditorView extends Table{
         };
     }
 
+    private arc.scene.ui.TextField createInlineFindField(){
+        class InlineFindField extends arc.scene.ui.TextField implements MobileImeBridge.Client{
+            private boolean syncingFromIme;
+
+            InlineFindField(){
+                super("", Styles.nodeField);
+                addListener(new arc.scene.event.FocusListener(){
+                    @Override
+                    public void keyboardFocusChanged(FocusEvent event, arc.scene.Element actor, boolean focused){
+                        if(!focused && MobileImeBridge.get().isAvailable()){
+                            MobileImeBridge.get().end(InlineFindField.this);
+                        }
+                    }
+                });
+                addListener(new InputListener(){
+                    @Override
+                    public boolean touchDown(InputEvent event, float x, float y, int pointer, arc.input.KeyCode button){
+                        if(pointer == 0 && MobileImeBridge.get().isAvailable()){
+                            if(Core.scene != null) Core.scene.setKeyboardFocus(InlineFindField.this);
+                            MobileImeBridge.get().begin(InlineFindField.this);
+                        }
+                        return false;
+                    }
+                });
+            }
+
+            @Override
+            public void addInputDialog(){
+                // Disable Arc modal mobile AlertDialog for find bar as well.
+            }
+
+            @Override public String imeText(){ return getText(); }
+            @Override public int imeSelectionStart(){
+                int len = getText().length();
+                return Math.max(0, Math.min(getCursorPosition(), len));
+            }
+            @Override public int imeSelectionEnd(){
+                int len = getText().length();
+                return Math.max(0, Math.min(getCursorPosition(), len));
+            }
+            @Override public boolean imeMultiline(){ return false; }
+
+            @Override
+            public void imeUpdate(String text, int selStart, int selEnd, int compStart, int compEnd){
+                String safe = text == null ? "" : text.replace("\r", "").replace("\n", "");
+                syncingFromIme = true;
+                try{
+                    if(!safe.equals(getText())){
+                        setText(safe);
+                        runFind(safe, true);
+                    }
+                    int len = safe.length();
+                    int s0 = Math.max(0, Math.min(selStart, len));
+                    int s1 = Math.max(0, Math.min(selEnd, len));
+                    if(s0 != s1) setSelection(s0, s1);
+                    else{ clearSelection(); setCursorPosition(s1); }
+                }finally{
+                    syncingFromIme = false;
+                }
+            }
+
+            @Override
+            public void imeAction(){
+                navigateFind(Core.input.shift() ? -1 : 1);
+            }
+        }
+        InlineFindField field = new InlineFindField();
+        this.findImeClient = field;
+        return field;
+    }
+
+    private void updateMobileImeInset(){
+        if(!MobileImeBridge.get().isAvailable()) return;
+        int kbPx = MobileImeBridge.get().getKeyboardHeightPx();
+        float targetPad = 0f;
+        if(kbPx > 0 && Core.scene != null && Core.graphics != null){
+            float gh = Math.max(1f, Core.graphics.getHeight());
+            targetPad = kbPx * (Core.scene.getHeight() / gh);
+        }
+        if(Math.abs(targetPad - lastImeBottomPad) > 1f){
+            lastImeBottomPad = targetPad;
+            marginBottom(targetPad);
+            invalidateHierarchy();
+            if(targetPad > 0f){
+                codeArea.ensureCursorVisible();
+            }
+        }
+    }
+
+    public void endMobileIme(){
+        codeArea.endMobileIme();
+        if(findImeClient != null && MobileImeBridge.get().isAvailable()){
+            MobileImeBridge.get().end(findImeClient);
+        }
+        if(Core.scene != null){
+            arc.scene.Element focus = Core.scene.getKeyboardFocus();
+            if(focus == codeArea || focus == findField){
+                Core.scene.setKeyboardFocus(null);
+            }
+        }
+        if(lastImeBottomPad > 0f){
+            lastImeBottomPad = 0f;
+            marginBottom(0f);
+            invalidateHierarchy();
+        }
+    }
+
     /** Detaches floating popup from Scene root when dialog closes. */
     public void cleanupPopup(){
+        endMobileIme();
         popup.hidePopup();
         popup.remove();
     }

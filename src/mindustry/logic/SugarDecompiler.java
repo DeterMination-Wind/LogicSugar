@@ -101,7 +101,19 @@ public final class SugarDecompiler{
      *
      * @param librarySession the input is a function-library file (sugar source, not a program)
      */
+    /** True when the stored processor/library code is null, empty, or whitespace-only. */
+    public static boolean isBlankCode(String code){
+        return code == null || code.trim().isEmpty();
+    }
+
     public static Opening openingSource(String code, boolean privileged, boolean librarySession){
+        // Blank/new processors and cleared programs carry no sugar carrier and have no
+        // external divergence; open them quietly as an empty canvas without running inference
+        // or showing the external-edit notice.
+        if(isBlankCode(code)){
+            return new Opening("", OpeningMode.stored);
+        }
+
         String restored = SugarCompiler.restore(code, librarySession);
         boolean verified;
         try{

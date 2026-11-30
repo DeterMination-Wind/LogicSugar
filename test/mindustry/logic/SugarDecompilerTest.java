@@ -317,6 +317,17 @@ public final class SugarDecompilerTest{
         String plain = "set x 1\nprint x\n";
         check(SugarDecompiler.openingSource(plain, true, false).mode == SugarDecompiler.OpeningMode.raw,
             "an unstructured vanilla program should open as raw code");
+
+        // Blank / newly created / cleared processors must not trigger the external-edit notice.
+        for(String blank : new String[]{"", "   \n\t\r\n  ", null}){
+            for(boolean privileged : new boolean[]{true, false}){
+                SugarDecompiler.Opening blankOpening = SugarDecompiler.openingSource(blank, privileged, false);
+                check(blankOpening.mode == SugarDecompiler.OpeningMode.stored,
+                    "blank processor code should open quietly, got " + blankOpening.mode);
+                check("".equals(blankOpening.source),
+                    "blank processor code should normalize to empty source");
+            }
+        }
     }
 
     /** Hand-written mlog is not produced by this compiler, so it carries neither the persistence
