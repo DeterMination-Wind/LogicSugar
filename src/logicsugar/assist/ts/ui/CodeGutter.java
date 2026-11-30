@@ -45,7 +45,7 @@ public class CodeGutter extends Element{
             Draw.color(BORDER_COLOR);
             Tex.whiteui.draw(x + width - 1f, y, 1f, height);
 
-            Font font = Fonts.def;
+            Font font = (codeArea != null ? codeArea.getEditorFont() : Fonts.def);
             float lh = codeArea.getLineHeight();
             if(lh <= 0f) return;
             int totalLines = codeArea.getLineCount();
