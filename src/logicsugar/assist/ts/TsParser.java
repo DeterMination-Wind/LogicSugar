@@ -17,7 +17,6 @@ public final class TsParser{
         this.buf = buf;
         this.diagnostics = diagnostics;
         this.lang = lang == null ? CodeLanguage.TS : lang;
-        skipComments();
     }
 
     public static TsAst.Program parse(TsTokenBuffer buf, List<TsDiagnostic> diagnostics){
@@ -33,7 +32,7 @@ public final class TsParser{
     private TsAst.Program parseProgram(){
         TsAst.Program prog = new TsAst.Program();
         int guard = 0;
-        while(!isAtEnd() && guard++ < 100000){
+        while(pos < buf.count && guard++ < 100000){
             int before = pos;
             TsAst.Stmt stmt = parseStatement();
             if(stmt != null){
@@ -47,7 +46,19 @@ public final class TsParser{
     }
 
     private TsAst.Stmt parseStatement(){
-        skipComments();
+        while(pos < buf.count && buf.kinds[pos] == TsTokenBuffer.COMMENT){
+            boolean standalone = (pos == 0 || lineOf(pos) != lineOf(pos - 1));
+            if(standalone){
+                int tok = pos++;
+                String raw = text(tok);
+                String body = raw;
+                if(body.startsWith("//")) body = body.substring(2).trim();
+                else if(body.startsWith("#")) body = body.substring(1).trim();
+                else if(body.startsWith("/*") && body.endsWith("*/") && body.length() >= 4) body = body.substring(2, body.length() - 2).trim();
+                return new TsAst.CommentStmt(lineOf(tok), colOf(tok), endColOf(tok), body);
+            }
+            pos++;
+        }
         if(isAtEnd()) return null;
 
         int k = peekKind();
@@ -546,7 +557,7 @@ public final class TsParser{
 
     private TsAst.Expr parseBinary(int minPrec){
         TsAst.Expr left = parseUnary();
-        while(!isAtEnd()){
+        while(pos < buf.count){
             // Handle TypeScript 'expr as Type'
             if(peekKind() == TsTokenBuffer.KEYWORD && peekText("as")){
                 advance();
