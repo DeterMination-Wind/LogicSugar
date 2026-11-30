@@ -2078,6 +2078,8 @@ public final class SugarFunctions{
                 SugarMultiThread.CompileContext mtCtx = SugarMultiThread.activeContext();
                 if(mtCtx == null) throw error("await", i, "requires an active multi-thread compile context");
                 SugarMultiThread.emitAwait(aw, i, prefix, mtCtx, out);
+            }else if(statement instanceof SugarStatements.CommentStatement){
+                // 注释积木为纯元数据，不产出运行时 mlog 指令。
             }else if(statement instanceof SugarStatements.ConstStatement){
                 // 编译期常量声明卡不产指令；值已由 ConstRegistry 在表达式编译期替换。
             }else if(statement instanceof SugarStatements.PrintFmtStatement fmt){

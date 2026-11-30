@@ -55,6 +55,28 @@ public final class TsEditorSelfTest{
         assertTrue(pyWordBoundary.tsCode.contains("is_true") && pyWordBoundary.tsCode.contains("\"true\""),
             "pyCond must not corrupt identifiers or string literals: " + pyWordBoundary.tsCode);
 
+
+        // Test TsZhGloss Chinese gloss dictionary & CommentStatement 0-instruction + TS/C++/Python round-trip
+        assertTrue("靠近目标".equals(TsZhGloss.lookup(new TsCompletionItem("approach", "approach", "", "void", "", TsCompletionItem.Kind.SUBCOMMAND, 0, 0, 0))),
+            "TsZhGloss must map approach -> 靠近目标");
+        assertTrue("绘制线段".equals(TsZhGloss.lookup(new TsCompletionItem("line", "line", "", "void", "", TsCompletionItem.Kind.SUBCOMMAND, 0, 0, 0))),
+            "TsZhGloss must map line -> 绘制线段");
+        assertTrue("处理器X".equals(TsZhGloss.lookup(new TsCompletionItem("@thisx", "@thisx", "", "num", "", TsCompletionItem.Kind.AT_VAR, 0, 0, 0))),
+            "TsZhGloss must map @thisx -> 处理器X");
+
+        String cmtSugar = "comment \"初始化计数器\"\nset x 1\n";
+        String cmtMlog = mindustry.logic.SugarCompiler.compile(cmtSugar);
+        assertTrue(cmtMlog != null && cmtMlog.contains("set x 1") && !cmtMlog.contains("\ncomment "),
+            "CommentStatement must emit 0 runtime mlog instructions: " + cmtMlog);
+        SugarToTs.EmitResult cmtTs = TsBridge.sugarToCode(cmtSugar, false, CodeLanguage.TS);
+        assertTrue(cmtTs.tsCode.contains("// 初始化计数器"), "TS must emit // comment: " + cmtTs.tsCode);
+        SugarToTs.EmitResult cmtPy = TsBridge.sugarToCode(cmtSugar, false, CodeLanguage.PYTHON);
+        assertTrue(cmtPy.tsCode.contains("# 初始化计数器"), "Python must emit # comment: " + cmtPy.tsCode);
+        TsToSugar.Result cmtBackTs = TsBridge.tsToSugar(cmtTs.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS));
+        assertTrue(cmtBackTs.sugarCode.contains("comment \"初始化计数器\""), "TS // comment must round-trip to CommentStatement: " + cmtBackTs.sugarCode);
+        TsToSugar.Result cmtBackPy = TsBridge.tsToSugar(cmtPy.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON));
+        assertTrue(cmtBackPy.sugarCode.contains("comment \"初始化计数器\""), "Python # comment must round-trip to CommentStatement: " + cmtBackPy.sugarCode);
+
         System.out.println("TsEditorSelfTest passed.");
     }
 

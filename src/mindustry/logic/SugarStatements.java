@@ -95,6 +95,7 @@ public final class SugarStatements{
         LAssembler.customParsers.put("asynccall", SugarStatements::parseAsyncCall);
         LAssembler.customParsers.put("await", SugarStatements::parseAwait);
         LAssembler.customParsers.put("const", SugarStatements::parseConst);
+        LAssembler.customParsers.put("comment", SugarStatements::parseComment);
         LAssembler.customParsers.put("printfmt", SugarStatements::parsePrintFmt);
 
         // Read-only compatibility for markers produced by the first development version.
@@ -1054,6 +1055,31 @@ public final class SugarStatements{
         }
     }
 
+    /** Pure metadata comment card: {@code comment "<text>"}.
+     *  Emits zero runtime mlog instructions; preserved in Sugar source and round-trips
+     *  with {@code // ...} (TS/C++) and {@code # ...} (Python) in Code View. */
+    public static class CommentStatement extends SugarStatement{
+        public String text = "";
+
+        @Override
+        public void build(Table table){
+            table.add(text("comment.card", "//")).color(mindustry.graphics.Pal.lightishGray).self(c -> hint(c, "comment.text"));
+            TextField input = field(table, text, v -> text = v).growX().minWidth(180f).get();
+            input.setFilter((f, c) -> c != '\n' && c != '\r');
+            input.setMaxLength(0);
+        }
+
+        @Override public String name(){ return cardText("comment.card", "Comment"); }
+        @Override public String typeName(){ return "Comment"; }
+        @Override public String searchTerms(){ return "comment note remark // # 注释 备注"; }
+        @Override public LCategory category(){ return LCategory.io; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("comment \"").append(escapeQuoted(text == null ? "" : text)).append('"');
+        }
+    }
+
     /** Formatted print card: {@code printfmt "<template>"} with {@code {expr}} interpolations.
      *  Expands into vanilla {@code print} and expression instructions via {@link #expandToMlog(String)}. */
     public static class PrintFmtStatement extends SugarStatement{
@@ -1927,6 +1953,12 @@ public final class SugarStatements{
         ConstStatement result = new ConstStatement();
         result.name = tokens.length > 1 ? optionalValue(tokens[1]) : "";
         result.value = tokens.length > 2 ? optionalValue(tokens[2]) : "";
+        return result;
+    }
+
+    public static LStatement parseComment(String[] tokens){
+        CommentStatement result = new CommentStatement();
+        result.text = tokens != null && tokens.length > 1 ? unescapeQuoted(stripQuotes(tokens[1])) : "";
         return result;
     }
 

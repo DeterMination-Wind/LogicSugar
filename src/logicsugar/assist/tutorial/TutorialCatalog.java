@@ -249,6 +249,7 @@ public final class TutorialCatalog{
         
         for(String k : new String[]{"workers", "shared", "workerbegin", "parallelforbegin", "offloaddef", "asynccall", "await"}) types.put(k, "multithread");
         types.put("const", "expr");
+        types.put("comment", "codeview");
         types.put("printfmt", "expr");
 types.put("unitbind", "unit");
         types.put("unitnext", "unit");
