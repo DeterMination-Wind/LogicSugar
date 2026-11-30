@@ -114,12 +114,11 @@ public class CodeTextArea extends TextArea{
         this.focusTraversal = false;
         this.onlyFontChars = false;
         if(Core.settings != null){
-            this.codeFontScale = Mathf.clamp(Core.settings.getFloat(PREF_FONT_SCALE, 1.0f), 0.65f, 2.0f);
+            this.codeFontScale = Mathf.clamp(Core.settings.getFloat(PREF_FONT_SCALE, 1.0f), 0.65f, 6.0f);
         }
-        if(Math.abs(this.codeFontScale - 1.0f) > 0.001f){
-            updateDisplayText();
-            calculateOffsets();
-        }
+        applyVectorFont();
+        updateDisplayText();
+        calculateOffsets();
         relexNow(this.text);
     }
 
@@ -127,13 +126,27 @@ public class CodeTextArea extends TextArea{
         return codeFontScale <= 0.05f ? 1.0f : codeFontScale;
     }
 
+    private void applyVectorFont(){
+        Font vf = TsVectorFontCache.get(getCodeFontScale());
+        if(vf != null && this.style != null){
+            this.style.font = vf;
+        }
+    }
+
+    /** Returns the active crisp vector font currently used by this editor. */
+    public Font getEditorFont(){
+        if(this.style != null && this.style.font != null) return this.style.font;
+        return Fonts.def;
+    }
+
     public void setCodeFontScale(float scale){
-        float clamped = Math.round(Mathf.clamp(scale, 0.65f, 2.0f) * 20f) / 20f;
+        float clamped = Math.round(Mathf.clamp(scale, 0.65f, 6.0f) * 20f) / 20f;
         if(Math.abs(clamped - this.codeFontScale) < 0.001f) return;
         this.codeFontScale = clamped;
         if(Core.settings != null){
             Core.settings.put(PREF_FONT_SCALE, clamped);
         }
+        applyVectorFont();
         updateDisplayText();
         calculateOffsets();
         relexNow(this.text);
@@ -142,32 +155,20 @@ public class CodeTextArea extends TextArea{
     }
 
     public void adjustFontScale(float delta){
-        setCodeFontScale(this.codeFontScale + delta);
+        float step = delta;
+        if(this.codeFontScale >= 2.0f && Math.abs(delta) <= 0.15f){
+            step = delta > 0 ? 0.25f : -0.25f;
+        }
+        setCodeFontScale(this.codeFontScale + step);
     }
 
     /** Temporarily applies codeFontScale to the shared font for drawing/metrics, always paired with endScaledFont(). */
     public boolean beginScaledFont(){
-        Font f = (style != null && style.font != null) ? style.font : Fonts.def;
-        // Guard codeFontScale <= 0.05f because TextField's super() constructor calls
-        // updateDisplayText() before subclass field initializers have run (codeFontScale == 0f).
-        if(f == null || codeFontScale <= 0.05f || Math.abs(codeFontScale - 1.0f) < 0.001f) return false;
-        if(fontScaleDepth == 0){
-            savedScaleX = f.getData().scaleX;
-            savedScaleY = f.getData().scaleY;
-            if(savedScaleX <= 0f || savedScaleY <= 0f) return false;
-            f.getData().setScale(savedScaleX * codeFontScale, savedScaleY * codeFontScale);
-        }
-        fontScaleDepth++;
-        return true;
+        // Vector font in style.font is already rasterized natively at codeFontScale.
+        return false;
     }
 
     public void endScaledFont(){
-        if(fontScaleDepth <= 0) return;
-        fontScaleDepth--;
-        if(fontScaleDepth == 0){
-            Font f = (style != null && style.font != null) ? style.font : Fonts.def;
-            if(f != null) f.getData().setScale(savedScaleX, savedScaleY);
-        }
     }
 
     public void setFindHighlights(int[] starts, int matchLen, int activeIdx){
@@ -256,7 +257,8 @@ public class CodeTextArea extends TextArea{
     private static TextFieldStyle createCodeStyle(){
         TextFieldStyle base = Styles.areaField;
         TextFieldStyle s = new TextFieldStyle(base);
-        s.font = Fonts.def;
+        Font vf = TsVectorFontCache.get(1.0f);
+        s.font = vf != null ? vf : Fonts.def;
         s.fontColor = Color.white;
         s.background = Styles.black8;
         s.focusedBackground = Styles.black8;
@@ -302,8 +304,8 @@ public class CodeTextArea extends TextArea{
     }
 
     public float getLineHeight(){
-        float raw = (style != null && style.font != null) ? style.font.getLineHeight() : 20f;
-        return fontScaleDepth > 0 ? raw : raw * codeFontScale;
+        Font f = getEditorFont();
+        return f != null ? f.getLineHeight() : 20f;
     }
 
     public void setDiagnostics(List<TsDiagnostic> diags){
