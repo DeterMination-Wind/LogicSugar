@@ -40,6 +40,12 @@ public class TsCodeEditorView extends Table{
     private final ScrollPane scrollPane;
     private final TsDiagnosticsPanel diagnosticsPanel;
     private final TsAutocompletePopup popup;
+    private final TsMobileCompletionBar mobileCompletionBar;
+    private final Table mobileCompletionSlot = new Table();
+    private final TsMobileSymbolBar mobileSymbolBar;
+    private final DiagnosticStripe diagnosticStripe;
+    public arc.func.Boolc onImeVisibilityChanged;
+    private boolean lastImeVisible = false;
     private final TsCodeGuidePanel guidePanel;
     private final Table guideSlot = new Table();
     private final Table findSlot = new Table();
@@ -85,6 +91,29 @@ public class TsCodeEditorView extends Table{
             codeArea.applyCompletion(item);
             if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
         });
+
+        mobileCompletionBar = new TsMobileCompletionBar(item -> {
+            codeArea.applyCompletion(item);
+            codeArea.keepMobileImeAlive();
+        }, this::syncMobileCompletionSlot);
+
+        mobileSymbolBar = new TsMobileSymbolBar(new TsMobileSymbolBar.Callbacks(){
+            @Override
+            public void onTab(){
+                if(mobileCompletionBar.isShowing()){
+                    mobileCompletionBar.commitSelected();
+                }else{
+                    codeArea.insertText("  ", 0);
+                }
+            }
+
+            @Override
+            public void onInsert(String text, int cursorBack){
+                codeArea.insertText(text, cursorBack);
+            }
+        });
+
+        diagnosticStripe = new DiagnosticStripe();
 
         guidePanel = new TsCodeGuidePanel(this::insertGuideExample, () -> {
             guideSlot.clearChildren();
@@ -141,23 +170,34 @@ public class TsCodeEditorView extends Table{
         findBar.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(28f);
 
         add(findSlot).growX().row();
+        add(mobileCompletionSlot).growX().minWidth(0f).row();
 
-        // Main horizontal split: gutter + scrollable code area + collapsible right-side quick guide
+        // Main horizontal split: gutter + scrollable code area + right-edge diagnostic stripe + quick guide
         table(main -> {
             main.add(gutter).growY();
-            main.add(scrollPane).grow();
+            main.add(scrollPane).grow().minWidth(0f);
+            main.add(diagnosticStripe).width(5f).growY();
             main.add(guideSlot).growY();
-        }).grow().row();
+        }).grow().minWidth(0f).row();
 
         // Bottom collapsible Problems panel
-        add(diagnosticsPanel).growX();
+        add(diagnosticsPanel).growX().minWidth(0f).row();
+
+        // Mobile keyboard-docked Tab & symbol accessory bar (pinned directly above soft keyboard)
+        if(mindustry.Vars.mobile){
+            add(mobileSymbolBar).growX().minWidth(0f);
+        }
 
         wireEditorCallbacks();
     }
 
     private void wireEditorCallbacks(){
-        codeArea.externalKeyHandler = key -> popup.handleKeyDown(key);
-        codeArea.onTouchDismissPopup = popup::hidePopup;
+        codeArea.externalKeyHandler = key -> mindustry.Vars.mobile
+            ? mobileCompletionBar.handleKeyDown(key)
+            : popup.handleKeyDown(key);
+        codeArea.onTouchDismissPopup = () -> {
+            if(!mindustry.Vars.mobile) popup.hidePopup();
+        };
 
         codeArea.onTextEdited = text -> {
             if(!applyingHistory){
@@ -357,10 +397,19 @@ public class TsCodeEditorView extends Table{
 
     public void hidePopup(){
         popup.hidePopup();
+        mobileCompletionBar.hideBar();
     }
 
     public boolean isPopupShowing(){
-        return popup.isShowing();
+        return mindustry.Vars.mobile ? mobileCompletionBar.isShowing() : popup.isShowing();
+    }
+
+    private void syncMobileCompletionSlot(){
+        mobileCompletionSlot.clearChildren();
+        if(mobileCompletionBar.isShowing()){
+            mobileCompletionSlot.add(mobileCompletionBar).growX().minWidth(0f);
+        }
+        invalidateHierarchy();
     }
 
     public void toggleDiagnosticsPanel(){
@@ -475,6 +524,11 @@ public class TsCodeEditorView extends Table{
         TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);
         List<TsCompletionItem> items = TsCompletionEngine.complete(
             codeArea.getText(), codeArea.getCursorPosition(), scheduler.latestFast(), aCtx, forced);
+        if(mindustry.Vars.mobile){
+            popup.hidePopup();
+            mobileCompletionBar.show(items, codeArea.getCurrentLineOneBased(), forced);
+            return;
+        }
         if(items.isEmpty()){
             popup.hidePopup();
             return;
@@ -492,6 +546,7 @@ public class TsCodeEditorView extends Table{
     private void applyDiagnostics(List<TsDiagnostic> diags){
         codeArea.setDiagnostics(diags);
         diagnosticsPanel.setDiagnostics(diags);
+        diagnosticStripe.setDiagnostics(diags);
     }
 
     private TsAssistScheduler.Listener schedulerListener(){
@@ -594,6 +649,13 @@ public class TsCodeEditorView extends Table{
     private void updateMobileImeInset(){
         if(!MobileImeBridge.get().isAvailable()) return;
         int kbPx = MobileImeBridge.get().getKeyboardHeightPx();
+        boolean imeVisible = kbPx > 0;
+        if(imeVisible != lastImeVisible){
+            lastImeVisible = imeVisible;
+            if(onImeVisibilityChanged != null){
+                onImeVisibilityChanged.get(imeVisible);
+            }
+        }
         float targetPad = 0f;
         if(kbPx > 0 && Core.scene != null && Core.graphics != null){
             float gh = Math.max(1f, Core.graphics.getHeight());
@@ -606,6 +668,57 @@ public class TsCodeEditorView extends Table{
             if(targetPad > 0f){
                 codeArea.ensureCursorVisible();
             }
+        }
+    }
+
+    /** Slim right-edge diagnostic marker stripe (Workbench Error Stripe parity). */
+    private final class DiagnosticStripe extends arc.scene.Element{
+        private List<TsDiagnostic> items = java.util.Collections.emptyList();
+
+        DiagnosticStripe(){
+            addListener(new InputListener(){
+                @Override
+                public boolean touchDown(InputEvent event, float lx, float ly, int pointer, arc.input.KeyCode button){
+                    if(items.isEmpty() || height <= 0f) return false;
+                    int total = Math.max(1, codeArea.getLineCount());
+                    float frac = 1f - Math.max(0f, Math.min(1f, ly / height));
+                    int targetLine = Math.max(1, Math.min(total, Math.round(frac * total)));
+                    TsDiagnostic best = null;
+                    int bestDist = Integer.MAX_VALUE;
+                    for(TsDiagnostic d : items){
+                        int dist = Math.abs(d.line - targetLine);
+                        if(dist < bestDist){
+                            bestDist = dist;
+                            best = d;
+                        }
+                    }
+                    if(best != null){
+                        codeArea.jumpToDiagnostic(best.line, best.column, best.endColumn, true);
+                        return true;
+                    }
+                    return false;
+                }
+            });
+        }
+
+        void setDiagnostics(List<TsDiagnostic> diags){
+            this.items = diags == null ? java.util.Collections.emptyList() : diags;
+        }
+
+        @Override
+        public void draw(){
+            if(items.isEmpty() || width <= 0f || height <= 0f) return;
+            int total = Math.max(1, codeArea.getLineCount());
+            float markH = Math.max(3f, arc.scene.ui.layout.Scl.scl(3f));
+            for(TsDiagnostic d : items){
+                float frac = Math.max(0f, Math.min(1f, (d.line - 0.5f) / total));
+                float my = y + height - frac * height - markH * 0.5f;
+                my = Math.max(y, Math.min(y + height - markH, my));
+                arc.graphics.g2d.Draw.color(d.severity == TsDiagnostic.Severity.ERROR
+                    ? mindustry.graphics.Pal.remove : mindustry.graphics.Pal.accent);
+                mindustry.gen.Tex.whiteui.draw(x, my, width, markH);
+            }
+            arc.graphics.g2d.Draw.color();
         }
     }
 
@@ -629,8 +742,13 @@ public class TsCodeEditorView extends Table{
 
     /** Detaches floating popup from Scene root when dialog closes. */
     public void cleanupPopup(){
+        if(lastImeVisible){
+            lastImeVisible = false;
+            if(onImeVisibilityChanged != null) onImeVisibilityChanged.get(false);
+        }
         endMobileIme();
         popup.hidePopup();
+        mobileCompletionBar.hideBar();
         popup.remove();
     }
 }

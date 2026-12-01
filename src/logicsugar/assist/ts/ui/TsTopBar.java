@@ -4,6 +4,7 @@ import arc.Core;
 import arc.graphics.Color;
 import arc.scene.ui.Label;
 import arc.scene.ui.TextButton;
+import arc.scene.ui.layout.Cell;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import logicsugar.assist.L10n;
@@ -13,6 +14,7 @@ import mindustry.gen.Icon;
 import mindustry.gen.Tex;
 import mindustry.graphics.Pal;
 import mindustry.ui.Styles;
+import mindustry.ui.dialogs.BaseDialog;
 
 /**
  * Compact Mindustry-styled top bar mounted above the editor canvas/code stack in
@@ -20,8 +22,10 @@ import mindustry.ui.Styles;
  * and TS quick actions out of the bottom {@code buttons} bar so {@code BottomBarLayout}
  * and MDT coexistence stay untouched.
  *
- * <p>Uses a responsive 2-row compact layout on mobile / narrow screens so buttons never wrap
- * onto two lines or push the dialog wider than the viewport.</p>
+ * <p>On mobile / narrow portrait screens, mirrors Workbench's clean 2-row header:
+ * Row 1 exposes mode switcher, language pill, Undo, Redo, Find, and an overflow menu ({@code More})
+ * with comfortable 34dp touch targets; Row 2 is a slim borderless status strip showing budget,
+ * colored diagnostics count, and caret position.</p>
  */
 public class TsTopBar extends Table{
     public interface Callbacks{
@@ -33,6 +37,8 @@ public class TsTopBar extends Table{
         void onCycleLanguage();
         default void onToggleFind(){}
         default void onToggleGuide(){}
+        default void onUndo(){}
+        default void onRedo(){}
     }
 
     private final Callbacks cb;
@@ -52,7 +58,6 @@ public class TsTopBar extends Table{
         this.cb = cb;
         setBackground(Styles.black8);
 
-        // Mode switcher: [Blocks | TS Code]
         blockBtn = new TextButton(L10n.text("logicsugar.ts.mode.blocks", "Blocks"), Styles.flatBordert);
         blockBtn.getLabel().setWrap(false);
         blockBtn.clicked(() -> {
@@ -99,6 +104,26 @@ public class TsTopBar extends Table{
         return Vars.mobile;
     }
 
+    private void openMobileMoreMenu(){
+        if(cb == null) return;
+        BaseDialog menu = new BaseDialog(L10n.text("logicsugar.ts.mode.code", "Code View"));
+        menu.cont.defaults().size(240f, 48f).pad(4f);
+        menu.cont.button(L10n.text("logicsugar.ts.guide.btn", "Guide"), Icon.bookSmall, Styles.flatBordert, () -> {
+            menu.hide();
+            cb.onToggleGuide();
+        }).row();
+        menu.cont.button(L10n.text("logicsugar.ts.action.format", "Format"), Icon.editSmall, Styles.flatBordert, () -> {
+            menu.hide();
+            cb.onFormatCode();
+        }).row();
+        menu.cont.button(L10n.text("logicsugar.ts.action.mlog", "mlog"), Icon.eyeSmall, Styles.flatBordert, () -> {
+            menu.hide();
+            cb.onPreviewMlog();
+        }).row();
+        menu.addCloseButton();
+        menu.show();
+    }
+
     private void rebuildLayout(){
         clearChildren();
         codeTools = new Table();
@@ -106,54 +131,56 @@ public class TsTopBar extends Table{
         compactStatusRow = null;
 
         if(compactLayout){
-            left().margin(3f, 6f, 0f, 6f);
-            blockBtn.getLabel().setFontScale(0.82f);
-            codeBtn.getLabel().setFontScale(0.82f);
-            budgetLabel.setFontScale(0.80f);
-            diagBtn.getLabel().setFontScale(0.78f);
+            left().margin(2f, 6f, 0f, 6f);
+            blockBtn.getLabel().setFontScale(0.80f);
+            codeBtn.getLabel().setFontScale(0.80f);
+            budgetLabel.setFontScale(0.78f);
+            diagBtn.setStyle(Styles.cleart);
+            diagBtn.getLabel().setFontScale(0.80f);
             langBtn.getLabel().setFontScale(0.78f);
+            caretLabel.setFontScale(0.78f);
 
-            // Row 1: [Blocks] [Code] [Lang] <spacer> [Find] [Guide] [Format] [mlog]
+            // Row 1: [Blocks] [Code] [TS] <spacer> [Undo] [Redo] [Find] [More]
             table(row1 -> {
                 row1.left();
-                row1.add(blockBtn).height(30f).padLeft(2f).padRight(4f).minWidth(64f);
-                row1.add(codeBtn).height(30f).padRight(6f).minWidth(64f);
+                row1.add(blockBtn).height(32f).padRight(4f).minWidth(56f);
+                row1.add(codeBtn).height(32f).padRight(5f).minWidth(56f);
 
-                codeTools.add(langBtn).height(28f).minWidth(42f).padRight(4f);
+                codeTools.add(langBtn).height(30f).minWidth(38f).padRight(4f);
                 codeTools.add().growX();
+                codeTools.button(Icon.left, Styles.clearNonei, () -> {
+                    if(cb != null) cb.onUndo();
+                }).size(34f).padRight(1f);
+                codeTools.button(Icon.rightOpen, Styles.clearNonei, () -> {
+                    if(cb != null) cb.onRedo();
+                }).size(34f).padRight(1f);
                 codeTools.button(Icon.zoomSmall, Styles.clearNonei, () -> {
                     if(cb != null) cb.onToggleFind();
-                }).size(30f).padRight(1f);
-                codeTools.button(Icon.bookSmall, Styles.clearNonei, () -> {
-                    if(cb != null) cb.onToggleGuide();
-                }).size(30f).padRight(1f);
-                codeTools.button(Icon.editSmall, Styles.clearNonei, () -> {
-                    if(cb != null) cb.onFormatCode();
-                }).size(30f).padRight(1f);
-                codeTools.button(Icon.eyeSmall, Styles.clearNonei, () -> {
-                    if(cb != null) cb.onPreviewMlog();
-                }).size(30f);
+                }).size(34f).padRight(1f);
+                codeTools.button(Icon.list, Styles.clearNonei, this::openMobileMoreMenu).size(34f);
 
                 row1.add(codeTools).growX().minWidth(0f);
-            }).growX().minWidth(0f).padBottom(3f).row();
+            }).growX().minWidth(0f).padBottom(2f).row();
 
-            // Row 2 (code mode only): [0 / 1000] [1警告] <spacer> [L1:1]
+            // Row 2 (slim borderless status strip, code mode only): [0 / 1000]  [1警告]  <spacer>  [L12:2]
             compactStatusRow = new Table();
-            compactStatusRow.left().margin(0f, 2f, 3f, 2f);
-            compactStatusRow.add(budgetLabel).padRight(8f);
-            compactStatusRow.add(diagBtn).height(26f).minWidth(64f).padRight(8f);
+            compactStatusRow.left().margin(0f, 2f, 2f, 2f);
+            compactStatusRow.add(budgetLabel).padRight(10f);
+            compactStatusRow.add(diagBtn).height(22f).padRight(8f);
             compactStatusRow.add().growX();
             compactStatusRow.add(caretLabel).right();
             add(compactStatusRow).growX().minWidth(0f).row();
 
-            image(Tex.whiteui).color(Pal.gray).height(2f).growX();
+            image(Tex.whiteui).color(Pal.gray).height(1f).growX();
         }else{
             left().margin(4f, 8f, 4f, 8f);
             blockBtn.getLabel().setFontScale(0.92f);
             codeBtn.getLabel().setFontScale(0.92f);
             budgetLabel.setFontScale(0.86f);
+            diagBtn.setStyle(Styles.flatBordert);
             diagBtn.getLabel().setFontScale(0.82f);
             langBtn.getLabel().setFontScale(0.82f);
+            caretLabel.setFontScale(0.82f);
 
             float btnW = 108f;
             add(blockBtn).size(btnW, 34f).padRight(4f);
@@ -166,6 +193,12 @@ public class TsTopBar extends Table{
             codeTools.add().growX();
 
             if(Vars.mobile){
+                codeTools.button(Icon.left, Styles.clearNonei, () -> {
+                    if(cb != null) cb.onUndo();
+                }).size(34f).padRight(2f);
+                codeTools.button(Icon.rightOpen, Styles.clearNonei, () -> {
+                    if(cb != null) cb.onRedo();
+                }).size(34f).padRight(2f);
                 codeTools.button(Icon.zoomSmall, Styles.clearNonei, () -> {
                     if(cb != null) cb.onToggleFind();
                 }).size(34f).padRight(2f);
@@ -220,10 +253,9 @@ public class TsTopBar extends Table{
         if(codeTools != null) codeTools.visible = codeMode;
         if(compactStatusRow != null){
             compactStatusRow.visible = codeMode;
-            // Collapse Row 2 height to 0 when in block mode so it doesn't waste vertical space.
-            arc.scene.ui.layout.Cell<?> cell = getCell(compactStatusRow);
+            Cell<?> cell = getCell(compactStatusRow);
             if(cell != null){
-                cell.height(codeMode ? 29f : 0f);
+                cell.height(codeMode ? 24f : 0f);
                 invalidateHierarchy();
             }
         }
@@ -268,7 +300,7 @@ public class TsTopBar extends Table{
     }
 
     public void updateCaret(int line, int col){
-        caretLabel.setText("L" + line + ":" + col);
+        caretLabel.setText(line + ":" + col);
     }
 
     public void updateLanguage(CodeLanguage lang){

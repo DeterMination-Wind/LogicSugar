@@ -62,8 +62,10 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private static final Color COL_OP = Color.valueOf("cbd5e1");
     private static final Color COL_ERROR_LINE = new Color(Pal.remove).a(0.16f);
     private static final Color COL_WARN_LINE = new Color(Pal.accent).a(0.10f);
-    private static final Color COL_ACTIVE_LINE = new Color(1f, 1f, 1f, 0.05f);
+    private static final Color COL_ACTIVE_LINE = new Color(1f, 1f, 1f, 0.08f);
     private static final Color COL_SELECTION_BG = Color.valueOf("2b6cb09e");
+    private static final Color COL_COMPOSING_BG = new Color(1f, 1f, 1f, 0.18f);
+    private static final Color COL_COMPOSING_LINE = new Color(Pal.accent).a(0.85f);
 
     private TsTokenBuffer highlightTokens;
     private CodeLanguage language = CodeLanguage.TS;
@@ -76,6 +78,15 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private boolean internalTextChange;
     private boolean syncingFromIme;
     private boolean draggedDuringTouch;
+    private boolean imeSyncPending;
+    private int composeStart = -1;
+    private int composeEnd = -1;
+    private float mobileDownStageX;
+    private float mobileDownStageY;
+    private float mobileDownLocalX;
+    private float mobileDownLocalY;
+    private boolean mobileTouchPending;
+    private boolean mobileTouchMoved;
     private long documentVersion = 0L;
     public Runnable onTouchDismissPopup;
     public Intc onCtrlClick;
@@ -155,13 +166,54 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         }
     }
 
+    public boolean isComposing(){
+        return composeStart >= 0 && composeEnd > composeStart;
+    }
+
+    private void clearComposing(){
+        composeStart = -1;
+        composeEnd = -1;
+    }
+
     private void syncMobileIme(){
-        if(!syncingFromIme && hasKeyboardFocus() && MobileImeBridge.get().isAvailable()){
-            MobileImeBridge.get().sync(this);
+        if(!syncingFromIme && !isComposing() && hasKeyboardFocus() && MobileImeBridge.get().isAvailable()){
+            imeSyncPending = true;
+        }
+    }
+
+    public void flushMobileImeSync(){
+        if(imeSyncPending){
+            imeSyncPending = false;
+            if(!syncingFromIme && !isComposing() && hasKeyboardFocus() && MobileImeBridge.get().isAvailable()){
+                MobileImeBridge.get().sync(this);
+            }
+        }
+    }
+
+    @Override
+    public void act(float delta){
+        super.act(delta);
+        flushMobileImeSync();
+    }
+
+    /** Keeps the soft keyboard open and focused on this editor (used by mobile chip/symbol bars). */
+    public void keepMobileImeAlive(){
+        if(Core.scene != null && Core.scene.getKeyboardFocus() != this){
+            Core.scene.setKeyboardFocus(this);
+        }
+        if(MobileImeBridge.get().isAvailable()){
+            if(MobileImeBridge.get().isKeyboardVisible()){
+                imeSyncPending = true;
+            }else{
+                imeSyncPending = false;
+                MobileImeBridge.get().begin(this);
+            }
         }
     }
 
     public void endMobileIme(){
+        clearComposing();
+        imeSyncPending = false;
         if(MobileImeBridge.get().isAvailable()){
             MobileImeBridge.get().end(this);
         }else if(Core.app != null && Core.app.isMobile() && Core.input != null){
@@ -238,6 +290,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         int len = safe.length();
         int s0 = Math.max(0, Math.min(selStart, len));
         int s1 = Math.max(0, Math.min(selEnd, len));
+        if(composing){
+            composeStart = Math.max(0, Math.min(compStart, len));
+            composeEnd = Math.max(composeStart, Math.min(compEnd, len));
+        }else{
+            clearComposing();
+        }
         syncingFromIme = true;
         boolean pm = disableFontMarkup();
         try{
@@ -478,6 +536,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     }
 
     public void setCodeText(String newText){
+        clearComposing();
         String safe = newText == null ? "" : newText.replace("\r\n", "\n").replace("\r", "\n");
         internalTextChange = true;
         boolean prevMarkup = disableFontMarkup();
@@ -621,7 +680,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     @Override
     public float getPrefHeight(){
-        int lines = Math.max(12, getLineCount() + 4);
+        int lines = Math.max(16, getLineCount() + 12);
         float lh = getLineHeight();
         Drawable bg = style != null ? style.background : null;
         float pad = bg != null ? (bg.getTopHeight() + bg.getBottomHeight()) : 12f;
@@ -751,6 +810,21 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             }else if(line1 == activeLine){
                 Draw.color(COL_ACTIVE_LINE);
                 Tex.whiteui.draw(this.x, lineBottomY, this.width, lh);
+            }
+            if(composeStart >= 0 && composeEnd > composeStart){
+                int lsC = tokens().lineStarts[line0];
+                int leC = (line0 + 1 < totalLines) ? Math.max(lsC, tokens().lineStarts[line0 + 1] - 1) : text.length();
+                int c0 = Math.max(composeStart, lsC);
+                int c1 = Math.min(composeEnd, leC);
+                if(c1 > c0){
+                    float cx0 = x + glyphX(lsC, c0);
+                    float cx1 = x + glyphX(lsC, c1);
+                    float cw = Math.max(4f, cx1 - cx0);
+                    Draw.color(COL_COMPOSING_BG);
+                    Tex.whiteui.draw(cx0, lineBottomY, cw, lh);
+                    Draw.color(COL_COMPOSING_LINE);
+                    Tex.whiteui.draw(cx0, lineBottomY, cw, Math.max(1.5f, arc.scene.ui.layout.Scl.scl(1.5f)));
+                }
             }
             if(findMatchLen > 0 && findMatchStarts.length > 0){
                 int ls = tokens().lineStarts[line0];
@@ -1053,10 +1127,23 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(pointer > 0) return false;
                 draggedDuringTouch = false;
-                if(onTouchDismissPopup != null) onTouchDismissPopup.run();
                 // Prevent base.touchDown from calling Core.input.setOnscreenKeyboardVisible(true)
                 // on GLSurfaceView when MobileImeBridge owns the soft keyboard.
                 hasInputDialog = MobileImeBridge.get().isAvailable();
+
+                // Workbench parity on mobile: touchDown does NOT move caret or raise IME so
+                // scrolling never interrupts composing text or triggers restartInput().
+                if(mindustry.Vars.mobile && button == KeyCode.mouseLeft){
+                    mobileTouchPending = true;
+                    mobileTouchMoved = false;
+                    mobileDownStageX = event.stageX;
+                    mobileDownStageY = event.stageY;
+                    mobileDownLocalX = x;
+                    mobileDownLocalY = y;
+                    return true;
+                }
+
+                if(onTouchDismissPopup != null) onTouchDismissPopup.run();
                 boolean prevHasSel = hasSel();
                 int prevSelStart = selStart();
                 int prevCursor = getCursorPosition();
@@ -1083,34 +1170,11 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                         int anchor = prevHasSel ? prevSelStart : prevCursor;
                         setSelection(anchor, idx);
                         dragAnchor = anchor;
-                        draggingSelection = !mindustry.Vars.mobile;
+                        draggingSelection = true;
                         if(onCaretMoved != null) onCaretMoved.run();
                         return true;
                     }
-                    long now = Time.millis();
-                    if(now - lastClickMillis < 380L && Math.abs(idx - lastClickIndex) <= 2){
-                        clickStreak++;
-                    }else{
-                        clickStreak = 1;
-                    }
-                    lastClickMillis = now;
-                    lastClickIndex = idx;
-
-                    if(clickStreak == 2){
-                        selectWordAt(idx);
-                        draggingSelection = false;
-                        dragAnchor = -1;
-                    }else if(clickStreak >= 3){
-                        selectLineAt(idx);
-                        clickStreak = 0;
-                        draggingSelection = false;
-                        dragAnchor = -1;
-                    }else{
-                        clearSelection();
-                        setCursorPosition(idx);
-                        dragAnchor = idx;
-                        draggingSelection = !mindustry.Vars.mobile;
-                    }
+                    applyTapSelection(idx, true);
                     beginMobileIme();
                     if(onCaretMoved != null) onCaretMoved.run();
                     return true;
@@ -1121,6 +1185,15 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
             @Override
             public void touchDragged(InputEvent event, float x, float y, int pointer){
+                if(mobileTouchPending){
+                    float dx = event.stageX - mobileDownStageX;
+                    float dy = event.stageY - mobileDownStageY;
+                    float slop = arc.scene.ui.layout.Scl.scl(10f);
+                    if(dx * dx + dy * dy > slop * slop){
+                        mobileTouchMoved = true;
+                    }
+                    return;
+                }
                 draggedDuringTouch = true;
                 if(draggingSelection && dragAnchor >= 0){
                     int curIdx = charIndexAt(x, y);
@@ -1141,10 +1214,22 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
             @Override
             public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
+                if(mobileTouchPending){
+                    mobileTouchPending = false;
+                    if(!mobileTouchMoved){
+                        if(onTouchDismissPopup != null) onTouchDismissPopup.run();
+                        int idx = charIndexAt(mobileDownLocalX, mobileDownLocalY);
+                        if(Core.scene != null) Core.scene.setKeyboardFocus(CodeTextArea.this);
+                        applyTapSelection(idx, false);
+                        beginMobileIme();
+                        ensureCursorVisible();
+                        if(onCaretMoved != null) onCaretMoved.run();
+                    }
+                    mobileTouchMoved = false;
+                    return;
+                }
                 draggingSelection = false;
                 base.touchUp(event, x, y, pointer, button);
-                // Only re-sync IME on drag selection; plain taps already called beginMobileIme()
-                // in touchDown, and calling sync() again would trigger a second restartInput().
                 if(draggedDuringTouch){
                     draggedDuringTouch = false;
                     syncMobileIme();
@@ -1285,19 +1370,53 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         if(onCaretMoved != null) onCaretMoved.run();
     }
 
-    private void insertAtCursor(String snippet){
+    private void applyTapSelection(int idx, boolean allowDrag){
+        long now = Time.millis();
+        if(now - lastClickMillis < 380L && Math.abs(idx - lastClickIndex) <= 2){
+            clickStreak++;
+        }else{
+            clickStreak = 1;
+        }
+        lastClickMillis = now;
+        lastClickIndex = idx;
+
+        if(clickStreak == 2){
+            selectWordAt(idx);
+            draggingSelection = false;
+            dragAnchor = -1;
+        }else if(clickStreak >= 3){
+            selectLineAt(idx);
+            clickStreak = 0;
+            draggingSelection = false;
+            dragAnchor = -1;
+        }else{
+            clearSelection();
+            setCursorPosition(idx);
+            dragAnchor = idx;
+            draggingSelection = allowDrag;
+        }
+    }
+
+    /** Public insertion helper for mobile symbol/Tab accessory bars (supports cursorBack for paired brackets). */
+    public void insertText(String snippet, int cursorBack){
+        if(snippet == null) return;
         String src = getText();
         int cur = Math.max(0, Math.min(getCursorPosition(), src.length()));
         int start = hasSelection ? Math.min(cur, selectionStart) : cur;
         int end = hasSelection ? Math.max(cur, selectionStart) : cur;
         String next = src.substring(0, start) + snippet + src.substring(end);
+        int caret = Math.max(start, Math.min(next.length(), start + snippet.length() - Math.max(0, cursorBack)));
         setCodeText(next);
         clearSelection();
-        setCursorPosition(start + snippet.length());
+        setCursorPosition(caret);
         ensureCursorVisible();
-        syncMobileIme();
+        keepMobileImeAlive();
         if(onTextEdited != null) onTextEdited.get(next);
         if(onCaretMoved != null) onCaretMoved.run();
+    }
+
+    private void insertAtCursor(String snippet){
+        insertText(snippet, 0);
     }
 
     private void insertAutoIndentedNewline(){
