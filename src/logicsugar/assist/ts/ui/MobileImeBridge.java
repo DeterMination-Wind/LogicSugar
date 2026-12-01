@@ -26,6 +26,8 @@ public final class MobileImeBridge{
         void sync(Client client);
         void end(Client client);
         int getKeyboardHeightPx();
+        default long getLastKeyboardDismissMillis(){ return 0L; }
+        default void dismissKeyboard(){}
     }
 
     /**
@@ -131,5 +133,18 @@ public final class MobileImeBridge{
 
     public int getKeyboardHeightPx(){
         return backend.getKeyboardHeightPx();
+    }
+
+    public boolean isKeyboardVisible(){
+        return backend.getKeyboardHeightPx() > 0;
+    }
+
+    public boolean wasKeyboardRecentlyDismissed(long windowMs){
+        long last = backend.getLastKeyboardDismissMillis();
+        return last > 0L && (System.currentTimeMillis() - last) <= windowMs;
+    }
+
+    public void dismissKeyboard(){
+        backend.dismissKeyboard();
     }
 }

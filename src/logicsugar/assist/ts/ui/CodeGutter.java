@@ -15,10 +15,11 @@ import mindustry.ui.Fonts;
 
 /**
  * Fixed-left line number & diagnostic severity gutter synchronized to the code editor ScrollPane.
- * Styled to match Mindustry's dark industrial panels ({@link Pal#darkestGray} + {@link Pal#accent}).
+ * Styled to match Workbench's compact gutter with continuous active-line highlight.
  */
 public class CodeGutter extends Element{
     private static final Color BG_COLOR = new Color(0.08f, 0.08f, 0.10f, 0.92f);
+    private static final Color ACTIVE_LINE_BG = new Color(1f, 1f, 1f, 0.08f);
     private static final Color BORDER_COLOR = new Color(Pal.gray).a(0.55f);
     private static final Color LINE_NUM_COLOR = Color.valueOf("7f8a96");
 
@@ -34,7 +35,7 @@ public class CodeGutter extends Element{
     public float getPrefWidth(){
         int lines = codeArea.getLineCount();
         int digits = lines >= 1000 ? 4 : (lines >= 100 ? 3 : 2);
-        return Scl.scl(Math.max(42f, (20f + digits * 10f) * codeArea.getCodeFontScale()));
+        return Scl.scl(Math.max(34f, (16f + digits * 9f) * codeArea.getCodeFontScale()));
     }
 
     @Override
@@ -64,13 +65,19 @@ public class CodeGutter extends Element{
                 float topPad = (codeArea.getStyle() != null && codeArea.getStyle().background != null)
                     ? codeArea.getStyle().background.getTopHeight() : Scl.scl(4f);
                 float topY = y + height - topPad + scrollY;
-                float dotSize = Scl.scl(6f);
-                float dotPadLeft = Scl.scl(4f);
-                float numPadRight = Scl.scl(6f);
+                float dotSize = Scl.scl(5f);
+                float dotPadLeft = Scl.scl(3f);
+                float numPadRight = Scl.scl(5f);
                 for(int line0 = firstVis; line0 <= lastVis; line0++){
                     int line1 = line0 + 1;
                     float drawY = topY - line0 * lh;
                     if(drawY < y - lh || drawY > y + height + lh) continue;
+
+                    if(line1 == activeLine){
+                        Draw.color(ACTIVE_LINE_BG);
+                        Tex.whiteui.draw(x, drawY - lh, width - borderW, lh);
+                        Draw.color();
+                    }
 
                     TsDiagnostic.Severity sev = codeArea.severityAtLine(line1);
                     if(sev != null){
