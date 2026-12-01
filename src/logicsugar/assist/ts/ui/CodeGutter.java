@@ -65,6 +65,8 @@ public class CodeGutter extends Element{
                 float topPad = (codeArea.getStyle() != null && codeArea.getStyle().background != null)
                     ? codeArea.getStyle().background.getTopHeight() : Scl.scl(4f);
                 float topY = y + height - topPad + scrollY;
+                float glyphH = font.getLineHeight();
+                float textOffsetY = (lh - glyphH) * 0.5f;
                 float dotSize = Scl.scl(5f);
                 float dotPadLeft = Scl.scl(3f);
                 float numPadRight = Scl.scl(5f);
@@ -87,7 +89,7 @@ public class CodeGutter extends Element{
                     }
 
                     font.setColor(line1 == activeLine ? Pal.accent : LINE_NUM_COLOR);
-                    font.draw(Integer.toString(line1), x + width - numPadRight, drawY, 0f, Align.right, false);
+                    font.draw(Integer.toString(line1), x + width - numPadRight, drawY - textOffsetY, 0f, Align.right, false);
                 }
             }finally{
                 font.setColor(saved);

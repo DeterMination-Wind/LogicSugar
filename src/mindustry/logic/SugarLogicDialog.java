@@ -219,6 +219,8 @@ public class SugarLogicDialog extends LogicDialog{
             @Override public void onToggleGuide(){ if(tsCodeView != null) tsCodeView.toggleGuidePanel(); }
             @Override public void onUndo(){ if(tsCodeView != null) tsCodeView.undo(); }
             @Override public void onRedo(){ if(tsCodeView != null) tsCodeView.redo(); }
+            @Override public void onAdjustLineSpacing(int delta){ if(tsCodeView != null) tsCodeView.adjustLineSpacing(delta); }
+            @Override public int getLineSpacingPercent(){ return tsCodeView != null ? tsCodeView.getLineSpacingPercent() : 120; }
         });
         tsCodeView.onImeVisibilityChanged = this::setBottomButtonsCollapsedForIme;
         addCaptureListener(new arc.scene.event.InputListener(){
