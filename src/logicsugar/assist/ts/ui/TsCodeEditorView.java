@@ -536,6 +536,7 @@ public class TsCodeEditorView extends Table{
                 addListener(new InputListener(){
                     @Override
                     public boolean touchDown(InputEvent event, float x, float y, int pointer, arc.input.KeyCode button){
+                        hasInputDialog = MobileImeBridge.get().isAvailable();
                         if(pointer == 0 && MobileImeBridge.get().isAvailable()){
                             if(Core.scene != null) Core.scene.setKeyboardFocus(InlineFindField.this);
                             MobileImeBridge.get().begin(InlineFindField.this);

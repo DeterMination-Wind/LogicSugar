@@ -10,8 +10,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
 /**
- * Android inline IME bridge using an invisible 1x1 native {@code android.widget.EditText}
- * attached to Mindustry's {@code android.R.id.content} FrameLayout.
+ * Android inline IME bridge modeled directly on Workbench's {@code AndroidTextInputBridge}:
+ * an invisible 1x1 native {@code android.widget.EditText} attached to Mindustry's
+ * {@code android.R.id.content} FrameLayout.
  *
  * <p>Uses pure reflection so LogicSugar compiles cleanly without {@code android.jar} on desktop
  * and passes D8 desugaring and {@code CrossLoaderAccessTest} without extra dependencies.</p>
@@ -35,7 +36,12 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private Object uiHandler;
     private Object proxyEditText;
 
-    // Reflected methods cached once during init
+    // Reflected constructors/methods cached once during init
+    private Constructor<?> cEditText;
+    private Constructor<?> cFrameLayoutLp;
+    private Constructor<?> cRect;
+    private Field fRectBottom;
+    private Field fInsetsBottom;
     private Method mRunOnUiThread;
     private Method mHandlerRemoveCallbacks;
     private Method mHandlerPostDelayed;
@@ -45,14 +51,27 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private Method mViewGetRootView;
     private Method mViewGetHeight;
     private Method mViewGetWindowVisibleDisplayFrame;
+    private Method mViewGetRootWindowInsets;
+    private Method mViewSetAlpha;
+    private Method mViewSetBackground;
+    private Method mViewSetFocusable;
+    private Method mViewSetFocusableInTouchMode;
+    private Method mViewGetViewTreeObserver;
+    private Method mVtoAddOnGlobalLayoutListener;
+    private Method mViewGroupAddView;
+    private Method mTextViewSetSingleLine;
+    private Method mTextViewSetCursorVisible;
     private Method mTextViewSetInputType;
     private Method mTextViewSetImeOptions;
     private Method mTextViewSetText;
     private Method mTextViewGetText;
+    private Method mTextViewAddTextChangedListener;
+    private Method mTextViewSetOnEditorActionListener;
     private Method mEditTextSetSelection;
     private Method mImmRestartInput;
     private Method mImmShowSoftInput;
     private Method mImmHideSoftInputFromWindow;
+    private Method mImmIsActive;
     private Method mSelectionGetStart;
     private Method mSelectionGetEnd;
     private Method mComposingGetStart;
@@ -60,14 +79,19 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private Method mKeyEventGetKeyCode;
     private Method mKeyEventGetAction;
     private Method mKeyEventGetRepeatCount;
-    private Constructor<?> cRect;
-    private Field fRectBottom;
+    private Method mWindowInsetsGetInsets;
+    private int imeInsetsMask;
+
+    private Object textWatcherProxy;
+    private Object editorActionListenerProxy;
+    private Object layoutListenerProxy;
 
     // UI-thread state
     private MobileImeBridge.Client target;
     private boolean suppress;
+    private boolean installed;
+    private boolean wasKeyboardVisible;
     private volatile int keyboardHeightPx;
-    private volatile boolean installed;
 
     private final Runnable hideLater = new Runnable(){
         @Override
@@ -84,6 +108,22 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
                 restoreGlViewFocus();
             }catch(Throwable t){
                 Log.warn("[LogicSugar] AndroidImeBridge hideLater failed: @", t);
+            }
+        }
+    };
+
+    private final Runnable ensureShownRetry = new Runnable(){
+        @Override
+        public void run(){
+            if(target == null || proxyEditText == null) return;
+            try{
+                boolean active = (Boolean)mImmIsActive.invoke(imm, proxyEditText);
+                if(!active){
+                    mViewRequestFocus.invoke(proxyEditText);
+                    mImmRestartInput.invoke(imm, proxyEditText);
+                }
+                mImmShowSoftInput.invoke(imm, proxyEditText, SHOW_IMPLICIT);
+            }catch(Throwable ignored){
             }
         }
     };
@@ -146,22 +186,39 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
         this.mHandlerRemoveCallbacks = handlerCls.getMethod("removeCallbacks", Runnable.class);
         this.mHandlerPostDelayed = handlerCls.getMethod("postDelayed", Runnable.class, long.class);
 
+        this.cEditText = editTextCls.getConstructor(contextCls);
+        this.cFrameLayoutLp = frameLayoutLpCls.getConstructor(int.class, int.class);
+        this.cRect = rectCls.getConstructor();
+        this.fRectBottom = rectCls.getField("bottom");
+
         this.mViewRequestFocus = viewCls.getMethod("requestFocus");
         this.mViewClearFocus = viewCls.getMethod("clearFocus");
         this.mViewGetWindowToken = viewCls.getMethod("getWindowToken");
         this.mViewGetRootView = viewCls.getMethod("getRootView");
         this.mViewGetHeight = viewCls.getMethod("getHeight");
         this.mViewGetWindowVisibleDisplayFrame = viewCls.getMethod("getWindowVisibleDisplayFrame", rectCls);
+        this.mViewSetAlpha = viewCls.getMethod("setAlpha", float.class);
+        this.mViewSetBackground = viewCls.getMethod("setBackground", drawableCls);
+        this.mViewSetFocusable = viewCls.getMethod("setFocusable", boolean.class);
+        this.mViewSetFocusableInTouchMode = viewCls.getMethod("setFocusableInTouchMode", boolean.class);
+        this.mViewGetViewTreeObserver = viewCls.getMethod("getViewTreeObserver");
+        this.mVtoAddOnGlobalLayoutListener = vtoCls.getMethod("addOnGlobalLayoutListener", globalLayoutCls);
+        this.mViewGroupAddView = viewGroupCls.getMethod("addView", viewCls, viewGroupLpCls);
 
+        this.mTextViewSetSingleLine = textViewCls.getMethod("setSingleLine", boolean.class);
+        this.mTextViewSetCursorVisible = textViewCls.getMethod("setCursorVisible", boolean.class);
         this.mTextViewSetInputType = textViewCls.getMethod("setInputType", int.class);
         this.mTextViewSetImeOptions = textViewCls.getMethod("setImeOptions", int.class);
         this.mTextViewSetText = textViewCls.getMethod("setText", CharSequence.class);
         this.mTextViewGetText = textViewCls.getMethod("getText");
+        this.mTextViewAddTextChangedListener = textViewCls.getMethod("addTextChangedListener", textWatcherCls);
+        this.mTextViewSetOnEditorActionListener = textViewCls.getMethod("setOnEditorActionListener", editorActionListenerCls);
         this.mEditTextSetSelection = editTextCls.getMethod("setSelection", int.class, int.class);
 
         this.mImmRestartInput = immCls.getMethod("restartInput", viewCls);
         this.mImmShowSoftInput = immCls.getMethod("showSoftInput", viewCls, int.class);
         this.mImmHideSoftInputFromWindow = immCls.getMethod("hideSoftInputFromWindow", iBinderCls, int.class);
+        this.mImmIsActive = immCls.getMethod("isActive", viewCls);
 
         this.mSelectionGetStart = selectionCls.getMethod("getSelectionStart", CharSequence.class);
         this.mSelectionGetEnd = selectionCls.getMethod("getSelectionEnd", CharSequence.class);
@@ -172,23 +229,21 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
         this.mKeyEventGetAction = keyEventCls.getMethod("getAction");
         this.mKeyEventGetRepeatCount = keyEventCls.getMethod("getRepeatCount");
 
-        this.cRect = rectCls.getConstructor();
-        this.fRectBottom = rectCls.getField("bottom");
+        // Optional API 30+ WindowInsets.Type.ime() reflection (matches Workbench RwAndroidActivity)
+        try{
+            this.mViewGetRootWindowInsets = viewCls.getMethod("getRootWindowInsets");
+            Class<?> wiCls = Class.forName("android.view.WindowInsets");
+            Class<?> wiTypeCls = Class.forName("android.view.WindowInsets$Type");
+            Class<?> insetsCls = Class.forName("android.graphics.Insets");
+            this.mWindowInsetsGetInsets = wiCls.getMethod("getInsets", int.class);
+            this.imeInsetsMask = (Integer)wiTypeCls.getMethod("ime").invoke(null);
+            this.fInsetsBottom = insetsCls.getField("bottom");
+        }catch(Throwable ignored){
+            this.mViewGetRootWindowInsets = null;
+            this.mWindowInsetsGetInsets = null;
+        }
 
-        final Constructor<?> editTextCtor = editTextCls.getConstructor(contextCls);
-        final Constructor<?> lpCtor = frameLayoutLpCls.getConstructor(int.class, int.class);
-        final Method mSetAlpha = viewCls.getMethod("setAlpha", float.class);
-        final Method mSetBackground = viewCls.getMethod("setBackground", drawableCls);
-        final Method mSetFocusable = viewCls.getMethod("setFocusable", boolean.class);
-        final Method mSetFocusableInTouchMode = viewCls.getMethod("setFocusableInTouchMode", boolean.class);
-        final Method mSetCursorVisible = textViewCls.getMethod("setCursorVisible", boolean.class);
-        final Method mAddTextChangedListener = textViewCls.getMethod("addTextChangedListener", textWatcherCls);
-        final Method mSetOnEditorActionListener = textViewCls.getMethod("setOnEditorActionListener", editorActionListenerCls);
-        final Method mAddView = viewGroupCls.getMethod("addView", viewCls, viewGroupLpCls);
-        final Method mGetViewTreeObserver = viewCls.getMethod("getViewTreeObserver");
-        final Method mAddOnGlobalLayoutListener = vtoCls.getMethod("addOnGlobalLayoutListener", globalLayoutCls);
-
-        final Object textWatcher = Proxy.newProxyInstance(
+        this.textWatcherProxy = Proxy.newProxyInstance(
             textWatcherCls.getClassLoader(),
             new Class<?>[]{textWatcherCls},
             new InvocationHandler(){
@@ -202,7 +257,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             }
         );
 
-        final Object editorActionListener = Proxy.newProxyInstance(
+        this.editorActionListenerProxy = Proxy.newProxyInstance(
             editorActionListenerCls.getClassLoader(),
             new Class<?>[]{editorActionListenerCls},
             new InvocationHandler(){
@@ -233,7 +288,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             }
         );
 
-        final Object layoutListener = Proxy.newProxyInstance(
+        this.layoutListenerProxy = Proxy.newProxyInstance(
             globalLayoutCls.getClassLoader(),
             new Class<?>[]{globalLayoutCls},
             new InvocationHandler(){
@@ -247,32 +302,35 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             }
         );
 
-        runOnUi(() -> {
-            try{
-                Object et = editTextCtor.newInstance(activity);
-                mSetAlpha.invoke(et, 0f);
-                mSetBackground.invoke(et, new Object[]{null});
-                mSetCursorVisible.invoke(et, false);
-                mSetFocusable.invoke(et, true);
-                mSetFocusableInTouchMode.invoke(et, true);
-                mTextViewSetImeOptions.invoke(et, IME_FLAG_NO_EXTRACT_UI | IME_FLAG_NO_FULLSCREEN);
-                mAddTextChangedListener.invoke(et, textWatcher);
-                mSetOnEditorActionListener.invoke(et, editorActionListener);
-
-                Object lp = lpCtor.newInstance(1, 1);
-                mAddView.invoke(contentContainer, et, lp);
-
-                Object vto = mGetViewTreeObserver.invoke(contentContainer);
-                if(vto != null){
-                    mAddOnGlobalLayoutListener.invoke(vto, layoutListener);
-                }
-                proxyEditText = et;
-                installed = true;
-            }catch(Throwable t){
-                Log.warn("[LogicSugar] AndroidImeBridge UI install failed: @", t);
-            }
-        });
+        runOnUi(this::ensureInstalledOnUiThread);
         return true;
+    }
+
+    private void ensureInstalledOnUiThread(){
+        if(installed && proxyEditText != null) return;
+        try{
+            Object et = cEditText.newInstance(activity);
+            mViewSetAlpha.invoke(et, 0f);
+            mViewSetBackground.invoke(et, new Object[]{null});
+            mTextViewSetCursorVisible.invoke(et, false);
+            mViewSetFocusable.invoke(et, true);
+            mViewSetFocusableInTouchMode.invoke(et, true);
+            mTextViewSetImeOptions.invoke(et, IME_FLAG_NO_EXTRACT_UI | IME_FLAG_NO_FULLSCREEN);
+            mTextViewAddTextChangedListener.invoke(et, textWatcherProxy);
+            mTextViewSetOnEditorActionListener.invoke(et, editorActionListenerProxy);
+
+            Object lp = cFrameLayoutLp.newInstance(1, 1);
+            mViewGroupAddView.invoke(contentContainer, et, lp);
+
+            Object vto = mViewGetViewTreeObserver.invoke(contentContainer);
+            if(vto != null){
+                mVtoAddOnGlobalLayoutListener.invoke(vto, layoutListenerProxy);
+            }
+            proxyEditText = et;
+            installed = true;
+        }catch(Throwable t){
+            Log.warn("[LogicSugar] AndroidImeBridge UI install failed: @", t);
+        }
     }
 
     @Override
@@ -285,14 +343,17 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
         if(!available || client == null) return;
         final Snapshot snap = Snapshot.of(client);
         runOnUi(() -> {
-            if(!installed || proxyEditText == null) return;
+            ensureInstalledOnUiThread();
+            if(proxyEditText == null) return;
             try{
                 mHandlerRemoveCallbacks.invoke(uiHandler, hideLater);
+                mHandlerRemoveCallbacks.invoke(uiHandler, ensureShownRetry);
                 target = client;
                 applySnapshot(snap);
                 mViewRequestFocus.invoke(proxyEditText);
                 mImmRestartInput.invoke(imm, proxyEditText);
                 mImmShowSoftInput.invoke(imm, proxyEditText, SHOW_IMPLICIT);
+                mHandlerPostDelayed.invoke(uiHandler, ensureShownRetry, 60L);
             }catch(Throwable t){
                 Log.warn("[LogicSugar] AndroidImeBridge begin failed: @", t);
             }
@@ -321,6 +382,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             if(target != client) return;
             target = null;
             try{
+                mHandlerRemoveCallbacks.invoke(uiHandler, ensureShownRetry);
                 mHandlerRemoveCallbacks.invoke(uiHandler, hideLater);
                 mHandlerPostDelayed.invoke(uiHandler, hideLater, HIDE_DELAY_MS);
             }catch(Throwable t){
@@ -337,6 +399,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private void applySnapshot(Snapshot s) throws Exception{
         suppress = true;
         try{
+            mTextViewSetSingleLine.invoke(proxyEditText, !s.multiline);
             int inputType = s.multiline ? (TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE) : TYPE_CLASS_TEXT;
             int imeOptions = IME_FLAG_NO_EXTRACT_UI | IME_FLAG_NO_FULLSCREEN
                 | (s.multiline ? IME_ACTION_NONE : IME_ACTION_DONE);
@@ -386,14 +449,48 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
         try{
             Object rootView = mViewGetRootView.invoke(contentContainer);
             if(rootView == null) return;
-            int rootHeight = (Integer)mViewGetHeight.invoke(rootView);
-            if(rootHeight <= 0) return;
-            Object rect = cRect.newInstance();
-            mViewGetWindowVisibleDisplayFrame.invoke(rootView, rect);
-            int visibleBottom = fRectBottom.getInt(rect);
-            int occluded = Math.max(0, rootHeight - visibleBottom);
-            // Ignore small system navigation bar insets (< 12% of screen height).
-            keyboardHeightPx = occluded > (int)(rootHeight * 0.12f) ? occluded : 0;
+            int kbPx = 0;
+
+            // Prefer API 30+ WindowInsets.Type.ime() (works reliably even under FLAG_FULLSCREEN)
+            if(mViewGetRootWindowInsets != null && mWindowInsetsGetInsets != null){
+                try{
+                    Object rootInsets = mViewGetRootWindowInsets.invoke(rootView);
+                    if(rootInsets != null){
+                        Object imeInsets = mWindowInsetsGetInsets.invoke(rootInsets, imeInsetsMask);
+                        if(imeInsets != null){
+                            kbPx = Math.max(0, fInsetsBottom.getInt(imeInsets));
+                        }
+                    }
+                }catch(Throwable ignored){
+                }
+            }
+
+            // Fallback to getWindowVisibleDisplayFrame on API < 30 or OEM ROMs reporting 0
+            if(kbPx == 0){
+                int rootHeight = (Integer)mViewGetHeight.invoke(rootView);
+                if(rootHeight > 0){
+                    Object rect = cRect.newInstance();
+                    mViewGetWindowVisibleDisplayFrame.invoke(rootView, rect);
+                    int visibleBottom = fRectBottom.getInt(rect);
+                    int occluded = Math.max(0, rootHeight - visibleBottom);
+                    if(occluded > (int)(rootHeight * 0.12f)){
+                        kbPx = occluded;
+                    }
+                }
+            }
+
+            keyboardHeightPx = kbPx;
+            boolean nowVisible = kbPx > 0;
+            if(wasKeyboardVisible && !nowVisible && target != null){
+                // User dismissed soft keyboard manually (e.g. IME hide button or Back gesture):
+                // hand focus back to GLSurfaceView so game controls/back stay responsive.
+                target = null;
+                if(proxyEditText != null){
+                    mViewClearFocus.invoke(proxyEditText);
+                }
+                restoreGlViewFocus();
+            }
+            wasKeyboardVisible = nowVisible;
         }catch(Throwable ignored){
         }
     }
