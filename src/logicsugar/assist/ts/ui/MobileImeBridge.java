@@ -20,7 +20,7 @@ public final class MobileImeBridge{
         void imeAction();
     }
 
-    interface Backend{
+    public interface Backend{
         boolean isAvailable();
         void begin(Client client);
         void sync(Client client);
@@ -87,6 +87,13 @@ public final class MobileImeBridge{
                 instance = new MobileImeBridge(createBackend());
             }
             return instance;
+        }
+    }
+
+    /** Test seam for headless regression tests; pass {@code null} to reset to default detection. */
+    public static void setBackendForTest(Backend custom){
+        synchronized(MobileImeBridge.class){
+            instance = custom == null ? null : new MobileImeBridge(custom);
         }
     }
 
