@@ -8,6 +8,8 @@ import arc.math.Mathf;
 import arc.math.geom.Vec2;
 import arc.scene.event.InputEvent;
 import arc.scene.event.InputListener;
+import arc.scene.event.Touchable;
+import arc.scene.ui.Button;
 import arc.scene.ui.Label;
 import arc.scene.ui.ScrollPane;
 import arc.scene.ui.layout.Scl;
@@ -26,11 +28,14 @@ import java.util.List;
 /**
  * Mindustry-styled floating autocomplete popup anchored near the caret.
  *
- * <p>Follows the cross-debate layout contract:
+ * <p>Touch contract:
  * <ul>
- *   <li>Compact 3-element row: 3px category bar + tiny badge + label + short right-aligned type tag.</li>
- *   <li>Single-line signature &amp; detail footer at the bottom for the selected candidate.</li>
- *   <li>Consumes touch &amp; scroll events so underlying editor scroll does not bleed through.</li>
+ *   <li>Popup, list container, footer, and every candidate row explicitly use
+ *       {@link Touchable#enabled} so taps anywhere inside the popup bounds are consumed by
+ *       the popup and never bleed through to the {@link CodeTextArea} behind it.</li>
+ *   <li>On mobile, uses larger touch targets (40dp rows), wider viewport-fitted HUD width,
+ *       larger fonts, and generous ScrollPane tap tolerance so tapping a candidate reliably
+ *       commits it.</li>
  * </ul>
  */
 public class TsAutocompletePopup extends Table{
@@ -46,6 +51,8 @@ public class TsAutocompletePopup extends Table{
     public TsAutocompletePopup(Cons<TsCompletionItem> onSelect){
         this.onSelect = onSelect;
         setBackground(Styles.black8);
+        this.touchable = Touchable.enabled;
+        this.listTable.touchable = Touchable.enabled;
         visible = false;
 
         // Top accent hairline
@@ -54,24 +61,41 @@ public class TsAutocompletePopup extends Table{
         listPane = new ScrollPane(listTable, Styles.smallPane);
         listPane.setFadeScrollBars(false);
         listPane.setScrollingDisabled(true, false);
-        add(listPane).growX().minWidth(0f).maxHeight(Vars.mobile ? 140f : 196f).row();
+        listPane.setCancelTouchFocus(false);
+        if(Vars.mobile){
+            listPane.setFlickScrollTapSquareSize(Scl.scl(24f));
+        }
+        add(listPane).growX().minWidth(0f).maxHeight(Vars.mobile ? 210f : 196f).row();
 
         // Bottom signature & wrapped detail footer
         footerLabel = new Label("", Styles.outlineLabel);
-        footerLabel.setFontScale(0.78f);
+        footerLabel.setFontScale(Vars.mobile ? 0.90f : 0.78f);
         footerLabel.setColor(Pal.lightishGray);
         footerLabel.setWrap(true);
         table(Styles.black9, f -> {
-            f.left().margin(4f, 6f, 4f, 6f);
+            f.touchable = Touchable.enabled;
+            f.left().margin(Vars.mobile ? 6f : 4f, 8f, Vars.mobile ? 6f : 4f, 8f);
             f.add(footerLabel).left().growX().minWidth(0f);
-        }).growX().minWidth(0f).minHeight(24f);
+        }).growX().minWidth(0f).minHeight(Vars.mobile ? 32f : 24f);
 
-        // Prevent scroll/touch bleed-through to editor behind popup
+        // Track interaction in capture phase without stopping child Button clicks,
+        // and consume any background/footer touches in bubble phase so they never reach CodeTextArea.
+        addCaptureListener(new InputListener(){
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                interacting = true;
+                return false;
+            }
+
+            @Override
+            public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
+                interacting = false;
+            }
+        });
         addListener(new InputListener(){
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 interacting = true;
-                event.stop();
                 return true;
             }
 
@@ -101,6 +125,10 @@ public class TsAutocompletePopup extends Table{
         return visible && !items.isEmpty();
     }
 
+    public float getRowHeightUnit(){
+        return Vars.mobile ? 40f : 26f;
+    }
+
     public void show(List<TsCompletionItem> candidates, Vec2 caretStagePos){
         if(candidates == null || candidates.isEmpty()){
             hidePopup();
@@ -110,11 +138,15 @@ public class TsAutocompletePopup extends Table{
         this.selectedIndex = 0;
 
         boolean zhMode = isChineseLocale();
-        float stageW = Core.scene != null ? Core.scene.getWidth() : Scl.scl(800f);
-        float stageH = Core.scene != null ? Core.scene.getHeight() : Scl.scl(600f);
-        float margin = Scl.scl(8f);
-        float desiredW = Scl.scl(Vars.mobile ? (zhMode ? 340f : 280f) : (zhMode ? 430f : 310f));
-        float popupW = Math.min(desiredW, Math.max(Scl.scl(200f), stageW - margin * 2f));
+        float stageW = Core.scene != null ? Core.scene.getWidth()
+            : (parent != null && parent.getWidth() > 0f ? parent.getWidth() : Scl.scl(800f));
+        float stageH = Core.scene != null ? Core.scene.getHeight()
+            : (parent != null && parent.getHeight() > 0f ? parent.getHeight() : Scl.scl(600f));
+        float margin = Scl.scl(6f);
+        float desiredW = Vars.mobile
+            ? Math.min(Scl.scl(460f), stageW - margin * 2f)
+            : Scl.scl(zhMode ? 430f : 310f);
+        float popupW = Math.min(desiredW, Math.max(Scl.scl(220f), stageW - margin * 2f));
         this.targetPopupWidth = popupW;
 
         rebuildRows();
@@ -146,23 +178,25 @@ public class TsAutocompletePopup extends Table{
 
     public void hidePopup(){
         visible = false;
+        interacting = false;
         items = Collections.emptyList();
     }
 
     public boolean handleKeyDown(KeyCode key){
         if(!isShowing()) return false;
+        float rowH = Scl.scl(getRowHeightUnit());
         if(key == KeyCode.down){
             selectedIndex = (selectedIndex + 1) % items.size();
             rebuildRows();
             updateFooter();
-            listPane.setScrollY(Math.max(0f, selectedIndex * Scl.scl(26f) - Scl.scl(52f)));
+            listPane.setScrollY(Math.max(0f, selectedIndex * rowH - rowH * 2f));
             return true;
         }
         if(key == KeyCode.up){
             selectedIndex = (selectedIndex - 1 + items.size()) % items.size();
             rebuildRows();
             updateFooter();
-            listPane.setScrollY(Math.max(0f, selectedIndex * Scl.scl(26f) - Scl.scl(52f)));
+            listPane.setScrollY(Math.max(0f, selectedIndex * rowH - rowH * 2f));
             return true;
         }
         if(key == KeyCode.enter || key == KeyCode.tab){
@@ -199,25 +233,30 @@ public class TsAutocompletePopup extends Table{
         listTable.clearChildren();
         listTable.top().left();
         boolean zhMode = isChineseLocale();
-        float badgeW = Vars.mobile ? 22f : 28f;
-        float zhW = Vars.mobile ? 68f : 80f;
-        float tagW = Vars.mobile ? 52f : 68f;
-        float rightPad = Vars.mobile ? 12f : 8f;
+        float rowH = getRowHeightUnit();
+        float badgeW = Vars.mobile ? 28f : 28f;
+        float zhW = Vars.mobile ? 88f : 80f;
+        float tagW = Vars.mobile ? 64f : 68f;
+        float rightPad = Vars.mobile ? 14f : 8f;
 
         for(int i = 0; i < items.size(); i++){
             final int idx = i;
             final TsCompletionItem item = items.get(i);
             boolean sel = (i == selectedIndex);
-            Table row = new Table(sel ? Styles.black6 : Styles.none);
+
+            Button row = new Button(Styles.cleart);
+            row.touchable = Touchable.enabled;
+            row.setBackground(sel ? Styles.black6 : Styles.none);
             row.left();
-            row.image(Tex.whiteui).color(colorForKind(item.kind)).width(3f).growY().padRight(4f);
+            row.image(Tex.whiteui).color(colorForKind(item.kind)).width(4f).growY().padRight(6f);
+
             Label badge = new Label(item.kind.badge, Styles.outlineLabel);
-            badge.setFontScale(Vars.mobile ? 0.68f : 0.72f);
+            badge.setFontScale(Vars.mobile ? 0.82f : 0.72f);
             badge.setColor(colorForKind(item.kind));
-            row.add(badge).width(badgeW).left().padRight(4f);
+            row.add(badge).width(badgeW).left().padRight(5f);
 
             Label name = new Label(escapeMarkup(item.label), Styles.defaultLabel);
-            name.setFontScale(Vars.mobile ? 0.84f : 0.9f);
+            name.setFontScale(Vars.mobile ? 1.0f : 0.9f);
             name.setColor(sel ? Pal.accent : Color.white);
             name.setEllipsis(true);
             row.add(name).left().growX().minWidth(0f).padRight(6f);
@@ -226,7 +265,7 @@ public class TsAutocompletePopup extends Table{
                 String gloss = TsZhGloss.lookup(item);
                 if(gloss != null && !gloss.isEmpty()){
                     Label zhLbl = new Label(escapeMarkup(gloss), Styles.defaultLabel);
-                    zhLbl.setFontScale(Vars.mobile ? 0.74f : 0.78f);
+                    zhLbl.setFontScale(Vars.mobile ? 0.88f : 0.78f);
                     zhLbl.setColor(Pal.lightishGray);
                     zhLbl.setAlignment(Align.right);
                     zhLbl.setEllipsis(true);
@@ -235,7 +274,7 @@ public class TsAutocompletePopup extends Table{
             }
 
             Label tag = new Label(escapeMarkup(item.typeTag), Styles.defaultLabel);
-            tag.setFontScale(Vars.mobile ? 0.74f : 0.78f);
+            tag.setFontScale(Vars.mobile ? 0.84f : 0.78f);
             tag.setColor(Pal.gray);
             tag.setAlignment(Align.right);
             tag.setEllipsis(true);
@@ -245,7 +284,7 @@ public class TsAutocompletePopup extends Table{
                 selectedIndex = idx;
                 commitSelected();
             });
-            listTable.add(row).growX().minWidth(0f).height(26f).row();
+            listTable.add(row).growX().minWidth(0f).height(rowH).row();
         }
     }
 

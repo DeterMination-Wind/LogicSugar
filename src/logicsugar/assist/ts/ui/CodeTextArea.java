@@ -75,6 +75,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private boolean suppressNextTabTyped;
     private boolean internalTextChange;
     private boolean syncingFromIme;
+    private boolean draggedDuringTouch;
     private long documentVersion = 0L;
     public Runnable onTouchDismissPopup;
     public Intc onCtrlClick;
@@ -134,7 +135,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     @Override
     public void addInputDialog(){
-        // Disable Arc's modal mobile AlertDialog; use MobileImeBridge / soft keyboard directly.
+        // Disable Arc's modal mobile AlertDialog; when MobileImeBridge is available, keep
+        // hasInputDialog=true (without attaching any dialog listener) so TextFieldClickListener
+        // never calls Core.input.setOnscreenKeyboardVisible(true) on GLSurfaceView.
+        if(MobileImeBridge.get().isAvailable()){
+            this.hasInputDialog = true;
+        }
     }
 
     private boolean hasKeyboardFocus(){
@@ -192,6 +198,43 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     public void imeUpdate(String newText, int selStart, int selEnd, int compStart, int compEnd){
         String safe = newText == null ? "" : newText.replace("\r\n", "\n").replace("\r", "\n");
         String before = getText();
+        boolean composing = compStart >= 0 && compEnd > compStart;
+
+        // Workbench parity: many mobile IMEs (e.g. Sogou/Gboard) commit "\n" via TextWatcher
+        // instead of OnEditorActionListener. Intercept single newline commits to accept open
+        // autocomplete or apply auto-indentation.
+        if(!before.equals(safe) && !composing){
+            int p = 0;
+            int lim = Math.min(before.length(), safe.length());
+            while(p < lim && before.charAt(p) == safe.charAt(p)) p++;
+            int q = 0;
+            while(q < lim - p && before.charAt(before.length() - 1 - q) == safe.charAt(safe.length() - 1 - q)) q++;
+            String inserted = safe.substring(p, safe.length() - q);
+            String removed = before.substring(p, before.length() - q);
+            if("\n".equals(inserted) && removed.isEmpty()){
+                if(externalKeyHandler != null && externalKeyHandler.handleKeyDown(KeyCode.enter)){
+                    syncMobileIme();
+                    ensureCursorVisible();
+                    return;
+                }
+                int lineStart = p;
+                while(lineStart > 0 && before.charAt(lineStart - 1) != '\n') lineStart--;
+                int indentEnd = lineStart;
+                while(indentEnd < p && (before.charAt(indentEnd) == ' ' || before.charAt(indentEnd) == '\t')) indentEnd++;
+                String indent = before.substring(lineStart, indentEnd);
+                String lineBefore = before.substring(lineStart, p).trim();
+                if(lineBefore.endsWith("{") || lineBefore.endsWith(":")){
+                    indent = indent + "  ";
+                }
+                if(!indent.isEmpty()){
+                    String indented = safe.substring(0, p + 1) + indent + safe.substring(p + 1);
+                    int newCaret = p + 1 + indent.length();
+                    applyProgrammaticEdit(indented, newCaret, newCaret, false, newCaret);
+                    return;
+                }
+            }
+        }
+
         int len = safe.length();
         int s0 = Math.max(0, Math.min(selStart, len));
         int s1 = Math.max(0, Math.min(selEnd, len));
@@ -215,7 +258,6 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             relexNow(safe);
             invalidateHierarchy();
             if(onTextEdited != null) onTextEdited.get(safe);
-            boolean composing = compStart >= 0 && compEnd > compStart;
             if(!composing && onCharTyped != null && safe.length() == before.length() + 1 && s1 > 0 && s1 <= safe.length()){
                 onCharTyped.get(safe.charAt(s1 - 1));
             }
@@ -1010,7 +1052,11 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(pointer > 0) return false;
+                draggedDuringTouch = false;
                 if(onTouchDismissPopup != null) onTouchDismissPopup.run();
+                // Prevent base.touchDown from calling Core.input.setOnscreenKeyboardVisible(true)
+                // on GLSurfaceView when MobileImeBridge owns the soft keyboard.
+                hasInputDialog = MobileImeBridge.get().isAvailable();
                 boolean prevHasSel = hasSel();
                 int prevSelStart = selStart();
                 int prevCursor = getCursorPosition();
@@ -1075,6 +1121,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
             @Override
             public void touchDragged(InputEvent event, float x, float y, int pointer){
+                draggedDuringTouch = true;
                 if(draggingSelection && dragAnchor >= 0){
                     int curIdx = charIndexAt(x, y);
                     if(curIdx != dragAnchor){
@@ -1096,7 +1143,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
                 draggingSelection = false;
                 base.touchUp(event, x, y, pointer, button);
-                syncMobileIme();
+                // Only re-sync IME on drag selection; plain taps already called beginMobileIme()
+                // in touchDown, and calling sync() again would trigger a second restartInput().
+                if(draggedDuringTouch){
+                    draggedDuringTouch = false;
+                    syncMobileIme();
+                }
             }
 
             
