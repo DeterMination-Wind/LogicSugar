@@ -364,6 +364,7 @@ public class TsCodeEditorView extends Table{
     }
 
     public void loadCode(String tsCode, boolean markDirty){
+        codeArea.refreshLineSpacingFromSettings();
         String safe = tsCode == null ? "" : tsCode;
         popup.hidePopup();
         codeArea.setCodeText(safe);
@@ -387,6 +388,15 @@ public class TsCodeEditorView extends Table{
             this.dirty = dirty;
             if(statusListener != null) statusListener.onDirtyChanged(dirty);
         }
+    }
+
+    public void adjustLineSpacing(int deltaPercent){
+        codeArea.adjustCodeLineSpacing(deltaPercent);
+        gutter.invalidateHierarchy();
+    }
+
+    public int getLineSpacingPercent(){
+        return codeArea.getCodeLineSpacingPercent();
     }
 
     public void focusEditor(){

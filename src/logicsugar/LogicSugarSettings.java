@@ -31,6 +31,7 @@ public final class LogicSugarSettings{
     public static final String settingEditorDefaultMode = "logicsugar.editorDefaultMode";
     public static final String settingLastEditorMode = "logicsugar.lastEditorMode";
     public static final String settingCodeStyle = "logicsugar.codeStyle";
+    public static final String settingCodeLineSpacing = "logicsugar.codeLineSpacing";
 
     /** The page this mod owns. Kept so its descriptions can be re-flowed whenever the page is
      *  opened: the line breaks depend on the window width, which can change while the game runs. */
@@ -407,9 +408,15 @@ public final class LogicSugarSettings{
         }catch(Throwable ignored){}
     }
 
+    public static float codeLineSpacingScale(){
+        int pct = Core.settings != null ? Core.settings.getInt(settingCodeLineSpacing, 120) : 120;
+        return arc.math.Mathf.clamp(pct, 100, 220) / 100f;
+    }
+
     public static void addTsEditorPrefs(SettingsMenuDialog.SettingsTable table){
         table.pref(new EditorDefaultModeSetting(settingEditorDefaultMode, "block"));
         table.pref(new CodeStyleSetting(settingCodeStyle, "ts"));
+        table.sliderPref(settingCodeLineSpacing, 120, 100, 220, 10, i -> i + "%");
     }
 
     public static class CodeStyleSetting extends SettingsMenuDialog.SettingsTable.Setting{

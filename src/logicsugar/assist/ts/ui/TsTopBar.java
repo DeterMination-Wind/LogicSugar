@@ -39,6 +39,8 @@ public class TsTopBar extends Table{
         default void onToggleGuide(){}
         default void onUndo(){}
         default void onRedo(){}
+        default void onAdjustLineSpacing(int deltaPercent){}
+        default int getLineSpacingPercent(){ return 120; }
     }
 
     private final Callbacks cb;
@@ -120,6 +122,23 @@ public class TsTopBar extends Table{
             menu.hide();
             cb.onPreviewMlog();
         }).row();
+        menu.cont.table(Styles.black6, sp -> {
+            sp.left().margin(4f, 8f, 4f, 8f);
+            Label title = new Label(L10n.text("logicsugar.ts.lineSpacing", "Line Spacing"), Styles.defaultLabel);
+            title.setFontScale(0.88f);
+            sp.add(title).left().growX().padRight(6f);
+            Label valLbl = new Label(cb.getLineSpacingPercent() + "%", Styles.outlineLabel);
+            valLbl.setColor(Pal.accent);
+            sp.button("-", Styles.flatBordert, () -> {
+                cb.onAdjustLineSpacing(-10);
+                valLbl.setText(cb.getLineSpacingPercent() + "%");
+            }).size(36f, 34f).padRight(6f);
+            sp.add(valLbl).minWidth(48f).center().padRight(6f);
+            sp.button("+", Styles.flatBordert, () -> {
+                cb.onAdjustLineSpacing(10);
+                valLbl.setText(cb.getLineSpacingPercent() + "%");
+            }).size(36f, 34f);
+        }).size(240f, 46f).pad(4f).row();
         menu.addCloseButton();
         menu.show();
     }

@@ -94,6 +94,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     private static final String PREF_FONT_SCALE = "logicsugar.codeFontScale";
     private float codeFontScale = 1.0f;
+    private float codeLineSpacing = 1.2f;
     private float savedScaleX = 1.0f;
     private float savedScaleY = 1.0f;
     private int fontScaleDepth = 0;
@@ -130,6 +131,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         if(Core.settings != null){
             this.codeFontScale = Mathf.clamp(Core.settings.getFloat(PREF_FONT_SCALE, 1.0f), 0.65f, 6.0f);
         }
+        this.codeLineSpacing = logicsugar.LogicSugarSettings.codeLineSpacingScale();
         applyVectorFont();
         updateDisplayText();
         calculateOffsets();
@@ -515,9 +517,40 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         return Math.max(1, tokens().lineCount);
     }
 
+    public float getCodeLineSpacing(){
+        return codeLineSpacing;
+    }
+
+    public int getCodeLineSpacingPercent(){
+        return Math.round(codeLineSpacing * 100f);
+    }
+
+    public void setCodeLineSpacing(float scale){
+        float clamped = Math.round(Mathf.clamp(scale, 1.0f, 2.2f) * 10f) / 10f;
+        if(Math.abs(clamped - this.codeLineSpacing) < 0.001f) return;
+        this.codeLineSpacing = clamped;
+        if(Core.settings != null){
+            Core.settings.put(logicsugar.LogicSugarSettings.settingCodeLineSpacing, Math.round(clamped * 100f));
+        }
+        invalidateHierarchy();
+    }
+
+    public void adjustCodeLineSpacing(int deltaPercent){
+        setCodeLineSpacing((getCodeLineSpacingPercent() + deltaPercent) / 100f);
+    }
+
+    public void refreshLineSpacingFromSettings(){
+        float next = logicsugar.LogicSugarSettings.codeLineSpacingScale();
+        if(Math.abs(next - this.codeLineSpacing) >= 0.001f){
+            this.codeLineSpacing = next;
+            invalidateHierarchy();
+        }
+    }
+
     public float getLineHeight(){
         Font f = getEditorFont();
-        return f != null ? f.getLineHeight() : 20f;
+        float base = f != null ? f.getLineHeight() : 20f;
+        return base * codeLineSpacing;
     }
 
     public void setDiagnostics(List<TsDiagnostic> diags){
@@ -775,12 +808,29 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     }
 
     @Override
+    protected void drawCursor(Drawable cursorPatch, Font font, float x, float y){
+        if(cursorPatch == null || font == null) return;
+        float lh = getLineHeight();
+        float glyphH = font.getLineHeight();
+        float textOffsetY = (lh - glyphH) * 0.5f;
+        int cur = Math.max(0, Math.min(getCursorPosition(), text == null ? 0 : text.length()));
+        TsTokenBuffer tb = tokens();
+        int line0 = Math.max(0, Math.min(tb.lineOf(cur) - 1, Math.max(0, tb.lineCount - 1)));
+        int ls = tb.lineStarts[line0];
+        float cx = x + glyphX(ls, cur) + fontOffset + font.getData().cursorX;
+        float cy = y - font.getDescent() / 2f - line0 * lh - textOffsetY - glyphH;
+        cursorPatch.draw(cx, cy, cursorPatch.getMinWidth(), glyphH);
+    }
+
+    @Override
     protected void drawText(Font font, float x, float y){
         firstLineShowing = 0;
         boolean prevMarkup = font.getData().markupEnabled;
         font.getData().markupEnabled = false;
         Color savedFontColor = Tmp.c1.set(font.getColor());
-        float lh = font.getLineHeight();
+        float lh = getLineHeight();
+        float glyphH = font.getLineHeight();
+        float textOffsetY = (lh - glyphH) * 0.5f;
         int totalLines = getLineCount();
 
         // Determine visible line range from host ScrollPane
@@ -892,7 +942,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         String src = highlightTokens.source;
         int srcLen = src.length();
         for(int line0 = firstVis; line0 <= lastVis; line0++){
-            float lineY = y - line0 * lh;
+            float lineY = y - line0 * lh - textOffsetY;
             int lineStart = highlightTokens.lineStarts[line0];
             int lineEnd = (line0 + 1 < highlightTokens.lineCount)
                 ? Math.max(lineStart, highlightTokens.lineStarts[line0 + 1] - 1)
