@@ -361,7 +361,24 @@ public final class MobileUiRegressionTest{
         area.act(0.016f);
         assertTrue(mockIme.syncCount == 1, "applyCompletion must coalesce to 1 sync() per frame, got " + mockIme.syncCount);
 
-        // 5. Direct IME "\n" commit after '{' auto-indents
+        // 5. Adjustable line spacing scales getLineHeight(), getPrefHeight(), and charIndexAt() consistently
+        area.setCodeText("line0\nline1\nline2");
+        area.setCodeLineSpacing(1.0f);
+        float lh100 = area.getLineHeight();
+        area.setCodeLineSpacing(2.0f);
+        float lh200 = area.getLineHeight();
+        assertTrue(Math.abs(lh200 - lh100 * 2f) < 0.01f, "200% line spacing must double lineHeight: " + lh100 + " -> " + lh200);
+        assertTrue(area.getCodeLineSpacingPercent() == 200, "Expected 200%, got " + area.getCodeLineSpacingPercent());
+        area.adjustCodeLineSpacing(50);
+        assertTrue(area.getCodeLineSpacingPercent() == 220, "Line spacing must clamp at 220%, got " + area.getCodeLineSpacingPercent());
+        area.setCodeLineSpacing(0.5f);
+        assertTrue(area.getCodeLineSpacingPercent() == 100, "Line spacing must clamp at 100%, got " + area.getCodeLineSpacingPercent());
+        area.setCodeLineSpacing(2.0f);
+        float tapYLine1 = area.getHeight() - 4f - area.getLineHeight() * 1.5f;
+        int hitIdx = area.charIndexAt(12f, tapYLine1);
+        assertTrue(hitIdx >= 6 && hitIdx <= 11, "Tap on line 1 at 200% spacing must land in line1 [6..11], got " + hitIdx);
+
+        // 6. Direct IME "\n" commit after '{' auto-indents
         area.setCodeText("if (x > 0) {");
         area.setCursorPosition(12);
         area.imeUpdate("if (x > 0) {\n", 13, 13, -1, -1);
