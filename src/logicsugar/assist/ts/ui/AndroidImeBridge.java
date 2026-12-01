@@ -92,6 +92,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private boolean installed;
     private boolean wasKeyboardVisible;
     private volatile int keyboardHeightPx;
+    private volatile long lastKeyboardDismissMillis;
 
     private final Runnable hideLater = new Runnable(){
         @Override
@@ -396,6 +397,41 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
         return keyboardHeightPx;
     }
 
+    @Override
+    public long getLastKeyboardDismissMillis(){
+        return lastKeyboardDismissMillis;
+    }
+
+    @Override
+    public void dismissKeyboard(){
+        if(!available) return;
+        runOnUi(() -> {
+            final MobileImeBridge.Client prev = target;
+            target = null;
+            lastKeyboardDismissMillis = System.currentTimeMillis();
+            try{
+                mHandlerRemoveCallbacks.invoke(uiHandler, ensureShownRetry);
+                mHandlerRemoveCallbacks.invoke(uiHandler, hideLater);
+                if(proxyEditText != null){
+                    mViewClearFocus.invoke(proxyEditText);
+                    Object token = mViewGetWindowToken.invoke(proxyEditText);
+                    if(token != null){
+                        mImmHideSoftInputFromWindow.invoke(imm, token, 0);
+                    }
+                }
+                restoreGlViewFocus();
+                if(prev != null && Core.app != null){
+                    Core.app.post(() -> {
+                        if(Core.scene != null && Core.scene.getKeyboardFocus() == prev){
+                            Core.scene.setKeyboardFocus(null);
+                        }
+                    });
+                }
+            }catch(Throwable ignored){
+            }
+        });
+    }
+
     private void applySnapshot(Snapshot s) throws Exception{
         suppress = true;
         try{
@@ -481,14 +517,25 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
 
             keyboardHeightPx = kbPx;
             boolean nowVisible = kbPx > 0;
-            if(wasKeyboardVisible && !nowVisible && target != null){
-                // User dismissed soft keyboard manually (e.g. IME hide button or Back gesture):
-                // hand focus back to GLSurfaceView so game controls/back stay responsive.
-                target = null;
-                if(proxyEditText != null){
-                    mViewClearFocus.invoke(proxyEditText);
+            if(wasKeyboardVisible && !nowVisible){
+                lastKeyboardDismissMillis = System.currentTimeMillis();
+                if(target != null){
+                    // User dismissed soft keyboard manually (e.g. IME hide button or Back gesture):
+                    // hand focus back to GLSurfaceView and sync-clear Arc keyboardFocus.
+                    final MobileImeBridge.Client prev = target;
+                    target = null;
+                    if(proxyEditText != null){
+                        mViewClearFocus.invoke(proxyEditText);
+                    }
+                    restoreGlViewFocus();
+                    if(Core.app != null){
+                        Core.app.post(() -> {
+                            if(Core.scene != null && Core.scene.getKeyboardFocus() == prev){
+                                Core.scene.setKeyboardFocus(null);
+                            }
+                        });
+                    }
                 }
-                restoreGlViewFocus();
             }
             wasKeyboardVisible = nowVisible;
         }catch(Throwable ignored){

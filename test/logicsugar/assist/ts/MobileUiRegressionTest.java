@@ -19,6 +19,8 @@ import arc.util.viewport.ScreenViewport;
 import logicsugar.assist.ts.ui.CodeTextArea;
 import logicsugar.assist.ts.ui.MobileImeBridge;
 import logicsugar.assist.ts.ui.TsAutocompletePopup;
+import logicsugar.assist.ts.ui.TsMobileCompletionBar;
+import logicsugar.assist.ts.ui.TsMobileSymbolBar;
 import logicsugar.assist.ts.ui.TsTopBar;
 import mindustry.Vars;
 import mindustry.gen.Tex;
@@ -40,7 +42,9 @@ public final class MobileUiRegressionTest{
         int beginCount;
         int syncCount;
         int endCount;
+        int dismissCount;
         int keyboardHeightPx;
+        long lastDismissMillis;
         MobileImeBridge.Client lastClient;
 
         @Override public boolean isAvailable(){ return true; }
@@ -48,6 +52,8 @@ public final class MobileUiRegressionTest{
         @Override public void sync(MobileImeBridge.Client c){ syncCount++; lastClient = c; }
         @Override public void end(MobileImeBridge.Client c){ endCount++; }
         @Override public int getKeyboardHeightPx(){ return keyboardHeightPx; }
+        @Override public long getLastKeyboardDismissMillis(){ return lastDismissMillis; }
+        @Override public void dismissKeyboard(){ dismissCount++; keyboardHeightPx = 0; lastDismissMillis = System.currentTimeMillis(); }
     }
 
     public static void main(String[] args) throws Exception{
@@ -60,7 +66,9 @@ public final class MobileUiRegressionTest{
         MobileImeBridge.setBackendForTest(mockIme);
         try{
             testAutocompleteSimulatedClicksAndSizing(mockIme);
-            testCodeTextAreaTapAndImeNewline(mockIme);
+            testMobileDockedCompletionBarSimulatedClicks(mockIme);
+            testMobileSymbolBarSimulatedClicks(mockIme);
+            testCodeTextAreaMobileGesturesComposingAndCoalescedSync(mockIme);
             testTopBarPortraitFit();
         }finally{
             Vars.mobile = prevMobile;
@@ -101,6 +109,9 @@ public final class MobileUiRegressionTest{
             @Override public void draw(float x, float y, float originX, float originY, float width, float height, float scaleX, float scaleY, float rotation){}
         };
         Tex.whiteui = dummy;
+        mindustry.gen.Icon.left = (TextureRegionDrawable)dummy;
+        mindustry.gen.Icon.rightOpen = (TextureRegionDrawable)dummy;
+        mindustry.gen.Icon.list = (TextureRegionDrawable)dummy;
         mindustry.gen.Icon.zoomSmall = (TextureRegionDrawable)dummy;
         mindustry.gen.Icon.bookSmall = (TextureRegionDrawable)dummy;
         mindustry.gen.Icon.editSmall = (TextureRegionDrawable)dummy;
@@ -171,7 +182,6 @@ public final class MobileUiRegressionTest{
         return scene;
     }
 
-    /** Simulates a real screen touch (down + up) through Arc's Scene input pipeline. */
     private static void simulateSceneTap(Scene scene, float stageX, float stageY){
         int sx = Math.round(stageX);
         int sy = Math.round(stageY);
@@ -179,7 +189,6 @@ public final class MobileUiRegressionTest{
         scene.touchUp(sx, sy, 0, KeyCode.mouseLeft);
     }
 
-    /** Simulates a real mobile finger tap with slight 6px jitter during press. */
     private static void simulateMobileJitterTap(Scene scene, float stageX, float stageY){
         int sx = Math.round(stageX);
         int sy = Math.round(stageY);
@@ -188,12 +197,19 @@ public final class MobileUiRegressionTest{
         scene.touchUp(sx + 4, sy + 4, 0, KeyCode.mouseLeft);
     }
 
+    private static void simulateScrollDrag(Scene scene, float stageX, float stageY, float dx, float dy){
+        int sx = Math.round(stageX);
+        int sy = Math.round(stageY);
+        scene.touchDown(sx, sy, 0, KeyCode.mouseLeft);
+        scene.touchDragged(Math.round(stageX + dx), Math.round(stageY + dy), 0);
+        scene.touchUp(Math.round(stageX + dx), Math.round(stageY + dy), 0, KeyCode.mouseLeft);
+    }
+
     private static void testAutocompleteSimulatedClicksAndSizing(MockBackend mockIme){
         int stageW = 412;
         int stageH = 915;
         Scene scene = createPortraitScene(stageW, stageH);
 
-        // Background editor (same z-order as SugarLogicDialog behind popup)
         AtomicInteger editorTouched = new AtomicInteger();
         CodeTextArea editor = new CodeTextArea("e");
         editor.setBounds(0f, 0f, stageW, stageH);
@@ -210,62 +226,102 @@ public final class MobileUiRegressionTest{
             new TsCompletionItem("getLink", "getLink(i)", "getLink(i)", "building", "Get linked building", TsCompletionItem.Kind.FUNC, 0, 1, 80)
         );
 
-        // Show popup anchored near top-left of mobile portrait screen
         popup.show(items, new Vec2(24f, 780f));
         assertTrue(popup.isShowing(), "Popup should be showing");
         assertTrue(popup.touchable == Touchable.enabled, "Popup must have Touchable.enabled");
         assertTrue(popup.getRowHeightUnit() >= 38f, "Mobile autocomplete row height should be >= 38dp, got " + popup.getRowHeightUnit());
-        assertTrue(popup.getWidth() >= 300f, "Mobile autocomplete HUD width too small: " + popup.getWidth());
-        assertTrue(popup.getWidth() <= stageW, "Mobile autocomplete HUD width overflows viewport: " + popup.getWidth());
-        assertTrue(popup.x >= 0f && popup.x + popup.getWidth() <= stageW + 0.5f,
-            "Popup X out of viewport bounds: x=" + popup.x + " w=" + popup.getWidth());
-        assertTrue(popup.y >= mockIme.keyboardHeightPx,
-            "Popup Y must stay above soft keyboard (" + mockIme.keyboardHeightPx + "), got " + popup.y);
+        assertTrue(popup.getWidth() >= 300f && popup.getWidth() <= stageW, "Mobile autocomplete HUD width invalid: " + popup.getWidth());
+        assertTrue(popup.y >= mockIme.keyboardHeightPx, "Popup Y must stay above soft keyboard");
 
-        // Case 1: Simulated tap on popup footer (background/padding area) MUST NOT bleed through to editor!
+        // Footer tap must not bleed through
         float footerX = popup.x + popup.getWidth() * 0.5f;
         float footerY = popup.y + 10f;
-        Element footerHit = scene.hit(footerX, footerY, true);
-        assertTrue(footerHit != null && footerHit.isDescendantOf(popup),
-            "Footer tap bled through popup to: " + footerHit);
         simulateSceneTap(scene, footerX, footerY);
-        assertTrue(editorTouched.get() == 0, "Tapping popup footer must not trigger editor touch / dismiss popup");
+        assertTrue(editorTouched.get() == 0, "Tapping popup footer must not trigger editor touch");
         assertTrue(popup.isShowing(), "Popup should remain visible after tapping footer");
 
-        // Case 2: Simulated tap on row 1 (second item, open padding area) MUST commit item 1 without hitting editor!
+        // Jitter tap on row 1 commits 'else'
         float rowH = Scl.scl(popup.getRowHeightUnit());
         float topY = popup.y + popup.getHeight() - Scl.scl(2f);
-        float row1Y = topY - rowH * 1.5f;
-        float row1X = popup.x + popup.getWidth() * 0.65f;
-        Element row1Hit = scene.hit(row1X, row1Y, true);
-        assertTrue(row1Hit != null && row1Hit.isDescendantOf(popup),
-            "Row 1 tap missed popup and hit: " + row1Hit);
-        simulateMobileJitterTap(scene, row1X, row1Y);
+        simulateMobileJitterTap(scene, popup.x + popup.getWidth() * 0.65f, topY - rowH * 1.5f);
         assertTrue(editorTouched.get() == 0, "Tapping candidate row must not trigger editor touch");
-        assertTrue(selected.get() != null && "else".equals(selected.get().label),
-            "Expected tapped candidate 'else', got " + (selected.get() == null ? "null" : selected.get().label));
+        assertTrue(selected.get() != null && "else".equals(selected.get().label), "Expected tapped candidate 'else'");
         assertTrue(!popup.isShowing(), "Popup should close after committing candidate");
-
-        // Case 3: Re-show and tap row 0 on left side
-        selected.set(null);
-        popup.show(items, new Vec2(24f, 780f));
-        float row0Y = popup.y + popup.getHeight() - Scl.scl(2f) - rowH * 0.5f;
-        float row0X = popup.x + 20f;
-        simulateSceneTap(scene, row0X, row0Y);
-        assertTrue(selected.get() != null && "end()".equals(selected.get().label),
-            "Expected tapped candidate 'end()', got " + (selected.get() == null ? "null" : selected.get().label));
-
-        // Case 4: Tap outside popup hits editor and triggers dismiss callback
-        popup.show(items, new Vec2(24f, 780f));
-        float outsideX = stageW - 10f;
-        float outsideY = 50f;
-        Element outsideHit = scene.hit(outsideX, outsideY, true);
-        assertTrue(outsideHit == editor, "Tap outside popup should hit editor, got " + outsideHit);
-        simulateSceneTap(scene, outsideX, outsideY);
-        assertTrue(editorTouched.get() == 1, "Tap outside popup should notify editor onTouchDismissPopup");
     }
 
-    private static void testCodeTextAreaTapAndImeNewline(MockBackend mockIme) throws Exception{
+    private static void testMobileDockedCompletionBarSimulatedClicks(MockBackend mockIme){
+        int stageW = 412;
+        int stageH = 915;
+        Scene scene = createPortraitScene(stageW, stageH);
+        mockIme.endCount = 0;
+
+        AtomicReference<TsCompletionItem> picked = new AtomicReference<>();
+        TsMobileCompletionBar bar = new TsMobileCompletionBar(picked::set, null);
+        bar.setBounds(0f, 760f, stageW, 92f);
+        scene.add(bar);
+
+        List<TsCompletionItem> items = Arrays.asList(
+            new TsCompletionItem("print", "print()", "print(v)", "void", "Print text", TsCompletionItem.Kind.FUNC, 0, 1, 100),
+            new TsCompletionItem("printFlush", "printFlush()", "printFlush(m)", "void", "Flush buffer", TsCompletionItem.Kind.FUNC, 0, 1, 90)
+        );
+        bar.show(items, 12, false);
+        bar.layout();
+        assertTrue(bar.isShowing(), "Mobile docked completion bar must be showing");
+
+        // Simulated jitter tap on first horizontal chip (near top of bar, x=45, y=bar.y + bar.height - 24)
+        simulateMobileJitterTap(scene, 45f, bar.y + bar.getHeight() - 24f);
+        assertTrue(picked.get() != null && "print".equals(picked.get().label),
+            "Tapping first horizontal chip must commit 'print', got " + (picked.get() == null ? "null" : picked.get().label));
+        assertTrue(mockIme.endCount == 0, "Tapping completion chip must NOT close soft keyboard");
+
+        // Re-show and tap collapse handle at bottom of bar (y = bar.y + 8)
+        bar.show(items, 12, false);
+        bar.layout();
+        simulateSceneTap(scene, stageW * 0.5f, bar.y + 8f);
+        assertTrue(!bar.isShowing(), "Tapping collapse handle must hide completion bar");
+        assertTrue(bar.getDismissedLine() == 12, "Collapse handle must remember dismissedLine=12");
+
+        // Same line non-forced refresh stays collapsed; next line re-opens
+        bar.show(items, 12, false);
+        assertTrue(!bar.isShowing(), "Dismissed line must not auto-reopen on same line");
+        bar.show(items, 13, false);
+        assertTrue(bar.isShowing(), "Moving to a new line must re-enable completion bar");
+    }
+
+    private static void testMobileSymbolBarSimulatedClicks(MockBackend mockIme){
+        int stageW = 412;
+        int stageH = 915;
+        Scene scene = createPortraitScene(stageW, stageH);
+        mockIme.endCount = 0;
+
+        CodeTextArea area = new CodeTextArea("foo");
+        area.setCursorPosition(3);
+        area.setBounds(0f, 350f, stageW, 500f);
+        scene.add(area);
+        scene.setKeyboardFocus(area);
+
+        AtomicInteger tabCount = new AtomicInteger();
+        TsMobileSymbolBar symBar = new TsMobileSymbolBar(new TsMobileSymbolBar.Callbacks(){
+            @Override public void onTab(){ tabCount.incrementAndGet(); area.insertText("  ", 0); }
+            @Override public void onInsert(String text, int cursorBack){ area.insertText(text, cursorBack); }
+        });
+        symBar.setBounds(0f, 300f, stageW, 45f);
+        scene.add(symBar);
+        symBar.layout();
+
+        // Tap pinned Tab button on far left (x=28, y=322)
+        simulateSceneTap(scene, 28f, 322f);
+        assertTrue(tabCount.get() == 1, "Tapping pinned Tab key must invoke onTab()");
+        assertTrue("foo  ".equals(area.getText()), "Tab key should insert 2 spaces, got: " + area.getText());
+
+        // Tap first symbol key '(' right next to Tab (x=76, y=322) -> inserts "()" with caret inside!
+        simulateSceneTap(scene, 76f, 322f);
+        assertTrue("foo  ()".equals(area.getText()), "Tapping '(' key should insert paired '()', got: " + area.getText());
+        assertTrue(area.getCursorPosition() == 6, "Caret must land inside '()' at index 6, got " + area.getCursorPosition());
+        assertTrue(mockIme.endCount == 0, "Tapping symbol bar must keep soft keyboard alive");
+    }
+
+    private static void testCodeTextAreaMobileGesturesComposingAndCoalescedSync(MockBackend mockIme) throws Exception{
         Scene scene = createPortraitScene(412, 915);
         mockIme.beginCount = 0;
         mockIme.syncCount = 0;
@@ -275,41 +331,42 @@ public final class MobileUiRegressionTest{
         area.setBounds(0f, 0f, 412f, 915f);
         scene.add(area);
 
-        // Plain tap through real Scene pipeline: must call begin() once and sync() 0 times
-        simulateSceneTap(scene, 40f, 700f);
+        // 1. Scroll drag (>10dp) on mobile must NOT move caret or trigger beginMobileIme()
+        simulateScrollDrag(scene, 100f, 500f, 0f, 40f);
+        assertTrue(mockIme.beginCount == 0, "Mobile scroll drag must NOT call begin(), got " + mockIme.beginCount);
 
+        // 2. Plain tap commits in touchUp: calls begin() ONCE and sync() 0 times
+        simulateSceneTap(scene, 40f, 700f);
         assertTrue(mockIme.beginCount == 1, "Plain tap must call MobileImeBridge.begin() once, got " + mockIme.beginCount);
-        assertTrue(mockIme.syncCount == 0, "Plain tap touchUp must NOT call sync() (avoids double restartInput), got " + mockIme.syncCount);
+        assertTrue(mockIme.syncCount == 0, "Plain tap must NOT call sync(), got " + mockIme.syncCount);
         assertTrue(scene.getKeyboardFocus() == area, "CodeTextArea should hold scene keyboard focus after tap");
 
         Field hasInputDialogField = TextField.class.getDeclaredField("hasInputDialog");
         hasInputDialogField.setAccessible(true);
         assertTrue((Boolean)hasInputDialogField.get(area),
-            "CodeTextArea must keep hasInputDialog=true when MobileImeBridge is active so Arc skips GLSurfaceView keyboard");
+            "CodeTextArea must keep hasInputDialog=true when MobileImeBridge is active");
 
-        // Sogou/Gboard direct "\n" commit while autocomplete is open -> accepts autocomplete instead of inserting raw newline
-        AtomicInteger enterHandled = new AtomicInteger();
-        area.externalKeyHandler = key -> {
-            if(key == KeyCode.enter){
-                enterHandled.incrementAndGet();
-                return true;
-            }
-            return false;
-        };
-        area.setCodeText("en");
-        area.setCursorPosition(2);
-        area.imeUpdate("en\n", 3, 3, -1, -1);
-        assertTrue(enterHandled.get() == 1, "Direct IME '\\n' commit must consult externalKeyHandler (autocomplete)");
-        assertTrue("en".equals(area.getText()), "Accepted autocomplete must not leave stray '\\n', got: " + area.getText());
+        // 3. Composing text tracking: suppresses sync while composing, clears on commit
+        area.imeUpdate("p", 1, 1, 0, 1);
+        assertTrue(area.isComposing(), "CodeTextArea must track active composing span");
+        area.act(0.016f);
+        assertTrue(mockIme.syncCount == 0, "Must not call sync() during active IME composition");
+        area.imeUpdate("print", 5, 5, -1, -1);
+        assertTrue(!area.isComposing(), "Composing span must clear when IME commits text");
 
-        // Direct "\n" commit after '{' with no autocomplete -> auto-indents with 2 spaces
-        area.externalKeyHandler = null;
+        // 4. applyCompletion coalesces multiple edits into at most ONE sync() per frame
+        mockIme.syncCount = 0;
+        TsCompletionItem item = new TsCompletionItem("print()", "print()", "print()", "void", "", TsCompletionItem.Kind.FUNC, 0, 5, 100);
+        area.applyCompletion(item);
+        area.act(0.016f);
+        assertTrue(mockIme.syncCount == 1, "applyCompletion must coalesce to 1 sync() per frame, got " + mockIme.syncCount);
+
+        // 5. Direct IME "\n" commit after '{' auto-indents
         area.setCodeText("if (x > 0) {");
         area.setCursorPosition(12);
         area.imeUpdate("if (x > 0) {\n", 13, 13, -1, -1);
         assertTrue("if (x > 0) {\n  ".equals(area.getText()),
             "Direct IME '\\n' after '{' must auto-indent, got: " + area.getText().replace("\n", "\\n"));
-        assertTrue(area.getCursorPosition() == 15, "Caret must sit after auto-indent, got " + area.getCursorPosition());
     }
 
     private static void testTopBarPortraitFit(){

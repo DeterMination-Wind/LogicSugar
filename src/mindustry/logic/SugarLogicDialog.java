@@ -217,6 +217,27 @@ public class SugarLogicDialog extends LogicDialog{
             @Override public void onCycleLanguage(){ cycleCodeLanguage(); }
             @Override public void onToggleFind(){ if(tsCodeView != null) tsCodeView.openFindBar(); }
             @Override public void onToggleGuide(){ if(tsCodeView != null) tsCodeView.toggleGuidePanel(); }
+            @Override public void onUndo(){ if(tsCodeView != null) tsCodeView.undo(); }
+            @Override public void onRedo(){ if(tsCodeView != null) tsCodeView.redo(); }
+        });
+        tsCodeView.onImeVisibilityChanged = this::setBottomButtonsCollapsedForIme;
+        addCaptureListener(new arc.scene.event.InputListener(){
+            @Override
+            public boolean keyDown(arc.scene.event.InputEvent event, arc.input.KeyCode keycode){
+                if(editorMode == EditorMode.CODE && (keycode == arc.input.KeyCode.back || keycode == arc.input.KeyCode.escape)){
+                    logicsugar.assist.ts.ui.MobileImeBridge ime = logicsugar.assist.ts.ui.MobileImeBridge.get();
+                    if(ime.isKeyboardVisible()){
+                        ime.dismissKeyboard();
+                        event.stop();
+                        return true;
+                    }
+                    if(ime.wasKeyboardRecentlyDismissed(250L)){
+                        event.stop();
+                        return true;
+                    }
+                }
+                return false;
+            }
         });
         tsCodeView.bindContexts(this::buildTsAnalysisContext, this::buildTsCompileContext,
             new TsCodeEditorView.StatusListener(){
@@ -1843,6 +1864,18 @@ public class SugarLogicDialog extends LogicDialog{
     }
     // ===== TypeScript Code Mode Integration =====
 
+    private void setBottomButtonsCollapsedForIme(boolean collapsed){
+        if(buttons == null) return;
+        boolean hide = collapsed && editorMode == EditorMode.CODE && Vars.mobile;
+        buttons.visible = !hide;
+        arc.scene.ui.layout.Cell<?> cell = getCell(buttons);
+        if(cell != null){
+            cell.minHeight(0f);
+            cell.maxHeight(hide ? 0f : 10000f);
+            invalidateHierarchy();
+        }
+    }
+
     public EditorMode getEditorMode(){
         return editorMode;
     }
@@ -1881,6 +1914,7 @@ public class SugarLogicDialog extends LogicDialog{
         if(tsCodeView != null) tsCodeView.visible = isCode;
         if(tsTopBar != null) tsTopBar.setCodeMode(isCode);
         if(!isCode){
+            setBottomButtonsCollapsedForIme(false);
             installSugarButtons();
         }else{
             layoutBottomButtons();
