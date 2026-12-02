@@ -68,11 +68,21 @@ public class TsCodeEditorView extends Table{
     private boolean applyingHistory = false;
     private float lastScrollY = -1f;
     private float lastImeBottomPad = 0f;
+    private final arc.scene.Element imeSpacer = new arc.scene.Element(){
+        @Override public float getPrefHeight(){ return lastImeBottomPad; }
+        @Override public float getMinHeight(){ return lastImeBottomPad; }
+        @Override public float getMaxHeight(){ return lastImeBottomPad; }
+    };
     private MobileImeBridge.Client findImeClient;
     private final TsAssistScheduler.Listener cachedSchedulerListener = schedulerListener();
 
     public TsCodeEditorView(){
-        setBackground(Styles.black8);
+        if(mindustry.Vars.mobile && mindustry.gen.Tex.whiteui != null){
+            setBackground(((arc.scene.style.TextureRegionDrawable)mindustry.gen.Tex.whiteui)
+                .tint(arc.graphics.Color.valueOf("141518")));
+        }else{
+            setBackground(Styles.black8);
+        }
 
         codeArea = new CodeTextArea("");
         scrollPane = new ScrollPane(codeArea, Styles.smallPane);
@@ -111,7 +121,7 @@ public class TsCodeEditorView extends Table{
             public void onInsert(String text, int cursorBack){
                 codeArea.insertText(text, cursorBack);
             }
-        });
+        }, mobileCompletionBar::isShowing);
 
         diagnosticStripe = new DiagnosticStripe();
 
@@ -185,7 +195,8 @@ public class TsCodeEditorView extends Table{
 
         // Mobile keyboard-docked Tab & symbol accessory bar (pinned directly above soft keyboard)
         if(mindustry.Vars.mobile){
-            add(mobileSymbolBar).growX().minWidth(0f);
+            add(mobileSymbolBar).growX().minWidth(0f).row();
+            add(imeSpacer).growX().minWidth(0f);
         }
 
         wireEditorCallbacks();
@@ -673,7 +684,7 @@ public class TsCodeEditorView extends Table{
         }
         if(Math.abs(targetPad - lastImeBottomPad) > 1f){
             lastImeBottomPad = targetPad;
-            marginBottom(targetPad);
+            imeSpacer.invalidateHierarchy();
             invalidateHierarchy();
             if(targetPad > 0f){
                 codeArea.ensureCursorVisible();
@@ -745,9 +756,21 @@ public class TsCodeEditorView extends Table{
         }
         if(lastImeBottomPad > 0f){
             lastImeBottomPad = 0f;
-            marginBottom(0f);
+            imeSpacer.invalidateHierarchy();
             invalidateHierarchy();
         }
+    }
+
+    public float getImeSpacerHeight(){
+        return lastImeBottomPad;
+    }
+
+    public TsMobileSymbolBar getMobileSymbolBar(){
+        return mobileSymbolBar;
+    }
+
+    public boolean isFindBarOpen(){
+        return findVisible;
     }
 
     /** Detaches floating popup from Scene root when dialog closes. */
