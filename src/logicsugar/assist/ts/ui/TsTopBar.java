@@ -62,11 +62,13 @@ public class TsTopBar extends Table{
 
         blockBtn = new TextButton(L10n.text("logicsugar.ts.mode.blocks", "Blocks"), Styles.flatBordert);
         blockBtn.getLabel().setWrap(false);
+        blockBtn.getLabelCell().pad(0f, 8f, 0f, 8f);
         blockBtn.clicked(() -> {
             if(cb != null) cb.onSelectBlockMode();
         });
         codeBtn = new TextButton(L10n.text("logicsugar.ts.mode.code", "Code View"), Styles.flatBordert);
         codeBtn.getLabel().setWrap(false);
+        codeBtn.getLabelCell().pad(0f, 8f, 0f, 8f);
         codeBtn.clicked(() -> {
             if(cb != null) cb.onSelectCodeMode();
         });
@@ -82,6 +84,7 @@ public class TsTopBar extends Table{
         diagBtn = new TextButton(L10n.text("logicsugar.ts.diag.ok", "OK"), Styles.flatBordert);
         diagBtn.getLabel().setFontScale(0.82f);
         diagBtn.getLabel().setWrap(false);
+        diagBtn.getLabelCell().pad(0f, 6f, 0f, 6f);
         diagBtn.clicked(() -> {
             if(cb != null) cb.onToggleDiagnostics();
         });
@@ -89,6 +92,7 @@ public class TsTopBar extends Table{
         langBtn = new TextButton("TS", Styles.flatBordert);
         langBtn.getLabel().setFontScale(0.82f);
         langBtn.getLabel().setWrap(false);
+        langBtn.getLabelCell().pad(0f, 6f, 0f, 6f);
         langBtn.getLabel().setColor(Pal.accent);
         langBtn.clicked(() -> {
             if(cb != null) cb.onCycleLanguage();
@@ -162,10 +166,10 @@ public class TsTopBar extends Table{
             // Row 1: [Blocks] [Code] [TS] <spacer> [Undo] [Redo] [Find] [More]
             table(row1 -> {
                 row1.left();
-                row1.add(blockBtn).height(32f).padRight(4f).minWidth(56f);
-                row1.add(codeBtn).height(32f).padRight(5f).minWidth(56f);
+                row1.add(blockBtn).height(32f).padRight(4f);
+                row1.add(codeBtn).height(32f).padRight(5f);
 
-                codeTools.add(langBtn).height(30f).minWidth(38f).padRight(4f);
+                codeTools.add(langBtn).height(30f).padRight(4f);
                 codeTools.add().growX();
                 codeTools.button(Icon.left, Styles.clearNonei, () -> {
                     if(cb != null) cb.onUndo();

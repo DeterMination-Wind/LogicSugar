@@ -21,6 +21,8 @@ import logicsugar.assist.ts.ui.MobileImeBridge;
 import logicsugar.assist.ts.ui.TsAutocompletePopup;
 import logicsugar.assist.ts.ui.TsMobileCompletionBar;
 import logicsugar.assist.ts.ui.TsMobileSymbolBar;
+import logicsugar.assist.ts.ui.TsCodeEditorView;
+import logicsugar.assist.ts.ui.TsMobileEditorDialog;
 import logicsugar.assist.ts.ui.TsTopBar;
 import mindustry.Vars;
 import mindustry.gen.Tex;
@@ -38,6 +40,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * ({@code scene.touchDown} -> {@code hit} -> {@code touchFocus} -> {@code scene.touchUp}).
  */
 public final class MobileUiRegressionTest{
+    private static int mockGraphicsW = 412;
+    private static int mockGraphicsH = 915;
     private static final class MockBackend implements MobileImeBridge.Backend{
         int beginCount;
         int syncCount;
@@ -70,6 +74,7 @@ public final class MobileUiRegressionTest{
             testMobileSymbolBarSimulatedClicks(mockIme);
             testCodeTextAreaMobileGesturesComposingAndCoalescedSync(mockIme);
             testTopBarPortraitFit();
+            testMobileEditorDialogHighDpiImeDocking(mockIme);
         }finally{
             Vars.mobile = prevMobile;
             MobileImeBridge.setBackendForTest(null);
@@ -116,6 +121,14 @@ public final class MobileUiRegressionTest{
         mindustry.gen.Icon.bookSmall = (TextureRegionDrawable)dummy;
         mindustry.gen.Icon.editSmall = (TextureRegionDrawable)dummy;
         mindustry.gen.Icon.eyeSmall = (TextureRegionDrawable)dummy;
+        for(Field f : mindustry.gen.Icon.class.getDeclaredFields()){
+            if(java.lang.reflect.Modifier.isStatic(f.getModifiers())
+                && TextureRegionDrawable.class.isAssignableFrom(f.getType())){
+                try{
+                    if(f.get(null) == null) f.set(null, (TextureRegionDrawable)dummy);
+                }catch(Throwable ignored){}
+            }
+        }
         Styles.black6 = dummy;
         Styles.black8 = dummy;
         Styles.black9 = dummy;
@@ -151,8 +164,8 @@ public final class MobileUiRegressionTest{
             @Override public void post(Runnable r){ if(r != null) r.run(); }
         };
         Core.graphics = new arc.mock.MockGraphics(){
-            @Override public int getWidth(){ return 412; }
-            @Override public int getHeight(){ return 915; }
+            @Override public int getWidth(){ return mockGraphicsW; }
+            @Override public int getHeight(){ return mockGraphicsH; }
         };
         Core.input = new arc.mock.MockInput();
         Core.gl = Core.gl20 = (arc.graphics.GL20)java.lang.reflect.Proxy.newProxyInstance(
@@ -173,6 +186,8 @@ public final class MobileUiRegressionTest{
     }
 
     private static Scene createPortraitScene(int w, int h){
+        mockGraphicsW = w;
+        mockGraphicsH = h;
         Scene scene = new Scene(new ScreenViewport());
         scene.resize(w, h);
         scene.addStyle(arc.scene.ui.Button.ButtonStyle.class, Styles.cleart);
@@ -400,6 +415,90 @@ public final class MobileUiRegressionTest{
         bar.pack();
         assertTrue(bar.getMinWidth() <= 360f,
             "Compact TsTopBar minWidth must fit 360dp portrait screen, got " + bar.getMinWidth());
+    }
+
+    private static void testMobileEditorDialogHighDpiImeDocking(MockBackend mockIme){
+        float prevScl = Scl.scl(1f);
+        try{
+            // Simulate a real 1080x2400 high-DPI Android phone (Scl = 2.5x)
+            Scl.setProduct(2.5f);
+            Scene scene = createPortraitScene(1080, 2400);
+            mockIme.keyboardHeightPx = 820;
+
+            TsCodeEditorView view = new TsCodeEditorView();
+            TsMobileEditorDialog dlg = new TsMobileEditorDialog(new TsMobileEditorDialog.Callbacks(){
+                @Override public void onBackToBlocks(){}
+                @Override public void onSaveAndClose(){}
+                @Override public void onToggleDiagnostics(){}
+                @Override public void onFormatCode(){}
+                @Override public void onPreviewMlog(){}
+                @Override public void onCycleLanguage(){}
+                @Override public void onToggleFind(){}
+                @Override public void onToggleGuide(){}
+                @Override public void onUndo(){}
+                @Override public void onRedo(){}
+                @Override public void onAdjustLineSpacing(int delta){}
+                @Override public int getLineSpacingPercent(){ return 120; }
+            });
+            dlg.attachEditor(view);
+            dlg.setBounds(0f, 0f, 1080f, 2400f);
+            scene.add(dlg);
+
+            view.act(0.016f);
+            dlg.validate();
+            view.validate();
+
+            assertTrue(Math.abs(view.getImeSpacerHeight() - 820f) < 2f,
+                "IME spacer must be exact 820px (not double-scaled by Scl=2.5), got " + view.getImeSpacerHeight());
+
+            arc.math.geom.Vec2 symPos = view.getMobileSymbolBar().localToStageCoordinates(new arc.math.geom.Vec2(0f, 0f));
+            assertTrue(Math.abs(symPos.y - 820f) < 4f,
+                "Symbol bar bottom edge must sit flush at y=820 above soft keyboard (zero gap!), got y=" + symPos.y);
+            assertTrue(view.getHeight() > 2100f,
+                "Full-screen mobile editor view should span below top bar/status strip, got h=" + view.getHeight());
+
+            // When soft keyboard closes, symbol bar must drop flush to y=0
+            mockIme.keyboardHeightPx = 0;
+            view.act(0.016f);
+            dlg.validate();
+            view.validate();
+            symPos = view.getMobileSymbolBar().localToStageCoordinates(new arc.math.geom.Vec2(0f, 0f));
+            assertTrue(Math.abs(symPos.y) < 4f,
+                "Symbol bar must dock flush at y=0 when keyboard is hidden, got y=" + symPos.y);
+
+            // Verify header/status TextButtons (e.g. [TS], OK, Code View) stay single-line and never wrap
+            assertNoWrapInChildren(dlg);
+        }finally{
+            mockIme.keyboardHeightPx = 0;
+            Scl.setProduct(prevScl);
+        }
+    }
+
+    private static boolean isLabelWrapped(arc.scene.ui.Label lbl){
+        try{
+            Field f = arc.scene.ui.Label.class.getDeclaredField("wrap");
+            f.setAccessible(true);
+            return f.getBoolean(lbl);
+        }catch(Exception e){
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void assertNoWrapInChildren(arc.scene.Group group){
+        for(arc.scene.Element child : group.getChildren()){
+            if(child instanceof TsCodeEditorView) continue;
+            if(child instanceof arc.scene.ui.Label lbl){
+                assertTrue(!isLabelWrapped(lbl), "Header/strip label must not wrap: " + lbl.getText());
+            }
+            if(child instanceof arc.scene.ui.TextButton tb){
+                assertTrue(!isLabelWrapped(tb.getLabel()), "Header/strip TextButton must not wrap: " + tb.getText());
+                assertTrue(tb.getWidth() + 1f >= tb.getPrefWidth(),
+                    "TextButton squeezed below prefWidth (" + tb.getText() + "): w=" + tb.getWidth() + " pref=" + tb.getPrefWidth());
+            }
+            if(child instanceof arc.scene.Group g){
+                assertNoWrapInChildren(g);
+            }
+        }
     }
 
     private static void assertTrue(boolean cond, String msg){
