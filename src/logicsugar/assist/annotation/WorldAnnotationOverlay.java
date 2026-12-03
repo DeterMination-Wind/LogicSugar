@@ -140,6 +140,7 @@ public final class WorldAnnotationOverlay{
             lastCreatedRegion = null;
         });
         Events.on(EventType.ClientLoadEvent.class, e -> Core.app.post(WorldAnnotationOverlay::ensureHudInstalled));
+        SchematicAnnotations.init();
     }
 
     public static void applySettings(){
@@ -215,7 +216,7 @@ public final class WorldAnnotationOverlay{
         return pinned || isHotkeyDown();
     }
 
-    private static float currentBorderThickness(){
+    static float currentBorderThickness(){
         return WorldAnnotationModel.BASE_BORDER_THICKNESS * (strokePct / 100f);
     }
 
@@ -953,6 +954,27 @@ public final class WorldAnnotationOverlay{
         Draw.reset();
     }
 
+    static WorldAnnotationModel model(){
+        return model;
+    }
+
+    static void addSchematicAnnotations(WorldAnnotationModel transformedLocal, int originTileX, int originTileY){
+        if(SchematicAnnotations.instantiateIntoWorld(transformedLocal, model, originTileX, originTileY)){
+            if(!visible){
+                setVisible(true);
+            }
+            if(!model.regions.isEmpty()){
+                lastCreatedRegion = model.regions.peek();
+            }
+            saveForCurrentMap();
+            refreshToolbarState();
+        }
+    }
+
+    static void drawTextBoxMark(WorldAnnotationModel.TextBoxMark mark, boolean highlight){
+        drawTextBox(mark, highlight);
+    }
+
     private static void drawTextBox(WorldAnnotationModel.TextBoxMark mark, boolean highlight){
         Font font = (mark.outline == WorldAnnotationModel.OutlineStyle.dark) ? Fonts.outline : Fonts.def;
         if(font == null) return;
@@ -1009,7 +1031,7 @@ public final class WorldAnnotationOverlay{
         }
     }
 
-    private static void measureTextHalfBounds(WorldAnnotationModel.TextBoxMark mark, float[] out){
+    static void measureTextHalfBounds(WorldAnnotationModel.TextBoxMark mark, float[] out){
         Font font = (mark.outline == WorldAnnotationModel.OutlineStyle.dark) ? Fonts.outline : Fonts.def;
         if(font == null){
             out[0] = Math.max(8f, mark.text.length() * 2.2f * mark.fontScale);

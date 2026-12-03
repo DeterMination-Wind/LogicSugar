@@ -2,7 +2,10 @@ package logicsugar.assist;
 
 import arc.graphics.Color;
 import arc.struct.Seq;
+import arc.struct.StringMap;
+import logicsugar.assist.annotation.SchematicAnnotations;
 import logicsugar.assist.annotation.WorldAnnotationModel;
+import mindustry.game.Schematic;
 
 import java.nio.charset.StandardCharsets;
 
@@ -24,6 +27,10 @@ public final class WorldAnnotationSelfTest{
         testLineBoundaryTruncationAndPriority();
         testEscapeEdgeCases();
         testMalformedDeserialization();
+        testSchematicEncodeDecodeAndBounds();
+        testSchematicSizeCapAndTamperRejection();
+        testSchematicTransformAndInstantiate();
+        testSchematicTagHelpers();
         System.out.println("WorldAnnotationSelfTest: all assertions passed.");
     }
 
@@ -237,6 +244,127 @@ public final class WorldAnnotationSelfTest{
         assertEq(4, model.regions.get(0).tileCount(), "1 legacy tile + 3 RLE tiles = 4");
         assertEq(1, model.textBoxes.size, "invalid float text line skipped, valid kept");
         assertEq("ok", model.textBoxes.get(0).text, "valid text parsed");
+    }
+
+
+    private static void testSchematicEncodeDecodeAndBounds(){
+        WorldAnnotationModel world = new WorldAnnotationModel();
+        // Schematic occupies tiles [10..13] x [20..22] (4x3, world [76..108] x [156..180])
+        // Region overlaps inside [10..11]x[20..21] and outside [9]x[20]
+        world.addRectRegion(9, 20, 11, 21, Color.valueOf("ffeb3b"));
+        // Inside text box: world (92, 168) -> local (16, 12) inside [0..32] x [0..24]
+        world.addTextBox("compiler", 92f, 168f, 1.2f, Color.valueOf("2196f3"), WorldAnnotationModel.OutlineStyle.white);
+        // Outside text boxes: must NOT be packed!
+        world.addTextBox("too far left", 70f, 168f, 1.0f, Color.white, WorldAnnotationModel.OutlineStyle.none);
+        world.addTextBox("too far top", 92f, 190f, 1.0f, Color.white, WorldAnnotationModel.OutlineStyle.none);
+
+        String payload = SchematicAnnotations.encodeForSchematic(world, 10, 20, 4, 3, SchematicAnnotations.MAX_TAG_BYTES);
+        assertTrue(payload != null && !payload.isEmpty(), "schematic payload generated");
+
+        WorldAnnotationModel decoded = SchematicAnnotations.decodeForSchematic(payload, 4, 3);
+        assertEq(1, decoded.regions.size, "1 clipped region");
+        assertEq(4, decoded.regions.get(0).tileCount(), "only 2x2 in-bounds tiles kept (outside x=9 stripped)");
+        assertTrue(decoded.regions.get(0).containsTile(0, 0) && decoded.regions.get(0).containsTile(1, 1), "local tile coords");
+
+        assertEq(1, decoded.textBoxes.size, "only in-bounds text box packed; outside text boxes excluded");
+        assertEq("compiler", decoded.textBoxes.get(0).text, "in-bounds text preserved");
+        assertTrue(Math.abs(decoded.textBoxes.get(0).x - 16f) < 0.001f && Math.abs(decoded.textBoxes.get(0).y - 12f) < 0.001f, "local text coords");
+    }
+
+    private static void testSchematicSizeCapAndTamperRejection(){
+        WorldAnnotationModel world = new WorldAnnotationModel();
+        // Huge 40x40 region + text box
+        world.addRectRegion(0, 0, 39, 39, Color.valueOf("4caf50"));
+        world.addTextBox("core", 16f, 16f, 1.0f, Color.white, WorldAnnotationModel.OutlineStyle.white);
+
+        String capped = SchematicAnnotations.encodeForSchematic(world, 0, 0, 40, 40, 120);
+        assertTrue(capped != null, "capped payload still preserves text box");
+        assertTrue(capped.getBytes(StandardCharsets.UTF_8).length <= 120, "strict UTF-8 byte cap honored");
+
+        // Tampered payload with out-of-bounds text and out-of-bounds tile must be filtered on decode
+        String tampered = "LS_ANN_V1\n"
+            + "T|ffffff|1.0|white|-5.0|8.0|outside_neg\n"
+            + "T|ffffff|1.0|white|999.0|8.0|outside_pos\n"
+            + "T|ffffff|1.0|white|8.0|8.0|valid_inside\n"
+            + "R|ffeb3b|0:0-1;50:0-1\n";
+        WorldAnnotationModel decoded = SchematicAnnotations.decodeForSchematic(tampered, 4, 4);
+        assertEq(1, decoded.textBoxes.size, "tampered out-of-bounds text boxes rejected on decode");
+        assertEq("valid_inside", decoded.textBoxes.get(0).text, "valid inside text kept");
+        assertEq(1, decoded.regions.size, "region kept");
+        assertEq(2, decoded.regions.get(0).tileCount(), "tampered y=50 tiles rejected on decode");
+    }
+
+    private static void testSchematicTransformAndInstantiate(){
+        WorldAnnotationModel local = new WorldAnnotationModel();
+        // 4x2 schematic: tile (0, 0) and text at local (8, 4)
+        local.addRectRegion(0, 0, 0, 0, Color.valueOf("ff9800"));
+        local.addTextBox("tag", 8f, 4f, 1.0f, Color.valueOf("ff9800"), WorldAnnotationModel.OutlineStyle.white);
+
+        // 4x 90-degree rotations return to exact original
+        WorldAnnotationModel r = local;
+        int w = 4, h = 2;
+        for(int i = 0; i < 4; i++){
+            r = SchematicAnnotations.transformLocal(r, w, h, 1, false, false);
+            int tmp = w; w = h; h = tmp;
+        }
+        assertTrue(r.regions.get(0).containsTile(0, 0), "4 CCW rotations return tile to (0,0)");
+        assertTrue(Math.abs(r.textBoxes.get(0).x - 8f) < 0.001f && Math.abs(r.textBoxes.get(0).y - 4f) < 0.001f, "4 CCW rotations return text");
+
+        // Double flip X returns to original
+        WorldAnnotationModel fx = SchematicAnnotations.transformLocal(local, 4, 2, 0, true, false);
+        assertTrue(fx.regions.get(0).containsTile(3, 0), "flipX moves (0,0) -> (3,0)");
+        assertTrue(Math.abs(fx.textBoxes.get(0).x - 24f) < 0.001f, "flipX moves x=8 -> 32-8=24");
+
+        // Instantiate into world at origin (10, 20) and verify single-step undo
+        WorldAnnotationModel target = new WorldAnnotationModel();
+        assertTrue(SchematicAnnotations.instantiateIntoWorld(local, target, 10, 20), "instantiate succeeds");
+        assertTrue(target.regions.get(0).containsTile(10, 20), "world tile shifted by origin");
+        // originLeft = 10*8 - 4 = 76; originBottom = 20*8 - 4 = 156 -> (76+8, 156+4) = (84, 160)
+        assertTrue(Math.abs(target.textBoxes.get(0).x - 84f) < 0.001f && Math.abs(target.textBoxes.get(0).y - 160f) < 0.001f, "world text shifted by origin");
+        assertTrue(target.undo(), "single undo reverts entire schematic annotation placement");
+        assertTrue(target.isEmpty(), "world clean after undo");
+    }
+
+    private static void testSchematicTagHelpers(){
+        Schematic s = new Schematic(new Seq<>(), new StringMap(), 4, 4);
+        assertTrue(!SchematicAnnotations.hasAnnotations(s), "fresh schematic has no LS annotations");
+        // Empty shell header without any T| or R| record must NOT count as having annotations
+        s.tags.put(SchematicAnnotations.TAG_KEY, "LS_ANN_V1\n");
+        assertTrue(!SchematicAnnotations.hasAnnotations(s), "empty header shell is not valid annotation");
+        s.tags.put(SchematicAnnotations.TAG_KEY, "LS_ANN_V1\nT|ffffff|1.0|white|8.0|8.0|hi\n");
+        assertTrue(SchematicAnnotations.hasAnnotations(s), "detects valid LS annotation tag");
+        SchematicAnnotations.stripAnnotations(s);
+        assertTrue(!SchematicAnnotations.hasAnnotations(s), "strip removes LS annotation tag");
+
+        // Full text bounding-box rejection: center (3, 12) is inside 4x3 (32x24), but halfW=6 extends to x=-3 < 0
+        WorldAnnotationModel world = new WorldAnnotationModel();
+        world.addTextBox("wide label", 76f + 3f, 156f + 12f, 1.0f, Color.white, WorldAnnotationModel.OutlineStyle.white);
+        world.addTextBox("fit", 76f + 16f, 156f + 12f, 1.0f, Color.white, WorldAnnotationModel.OutlineStyle.white);
+        WorldAnnotationModel.TextBoundsProvider bounds = (m, out) -> {
+            out[0] = m.text.length() * 1.2f;
+            out[1] = 3f;
+        };
+        String encoded = SchematicAnnotations.encodeForSchematic(world, 10, 20, 4, 3, SchematicAnnotations.MAX_TAG_BYTES, bounds);
+        WorldAnnotationModel decoded = SchematicAnnotations.decodeForSchematic(encoded, 4, 3, bounds);
+        assertEq(1, decoded.textBoxes.size, "text overflowing schematic edge by bounding box is excluded");
+        assertEq("fit", decoded.textBoxes.get(0).text, "in-bounds text kept");
+
+        // Decode must enforce the exact same MAX_TAG_BYTES cap as encode
+        StringBuilder oversized = new StringBuilder("LS_ANN_V1\n");
+        while(oversized.length() <= SchematicAnnotations.MAX_TAG_BYTES + 100){
+            oversized.append("T|ffffff|1.0|white|8.0|8.0|padding_text_line\n");
+        }
+        WorldAnnotationModel rejected = SchematicAnnotations.decodeForSchematic(oversized.toString(), 4, 4);
+        assertTrue(rejected.isEmpty(), "oversized tag (> MAX_TAG_BYTES) rejected on decode");
+
+        // Clockwise (-1) + Counter-clockwise (+1) rotation cancel out
+        WorldAnnotationModel local = new WorldAnnotationModel();
+        local.addRectRegion(1, 0, 1, 0, Color.valueOf("ffeb3b"));
+        local.addTextBox("cw", 12f, 4f, 1.0f, Color.white, WorldAnnotationModel.OutlineStyle.white);
+        WorldAnnotationModel cw = SchematicAnnotations.transformLocal(local, 4, 2, -1, false, false);
+        WorldAnnotationModel back = SchematicAnnotations.transformLocal(cw, 2, 4, 1, false, false);
+        assertTrue(back.regions.get(0).containsTile(1, 0), "CW + CCW returns tile");
+        assertTrue(Math.abs(back.textBoxes.get(0).x - 12f) < 0.001f && Math.abs(back.textBoxes.get(0).y - 4f) < 0.001f, "CW + CCW returns text");
     }
 
     private static void assertTrue(boolean cond, String msg){

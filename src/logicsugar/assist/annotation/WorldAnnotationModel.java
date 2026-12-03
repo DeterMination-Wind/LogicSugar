@@ -424,6 +424,10 @@ public final class WorldAnnotationModel{
 
     public TextBoxMark addTextBox(String text, float x, float y, float fontScale, Color color, OutlineStyle outline){
         pushUndo();
+        return addTextBoxWithoutUndo(text, x, y, fontScale, color, outline);
+    }
+
+    TextBoxMark addTextBoxWithoutUndo(String text, float x, float y, float fontScale, Color color, OutlineStyle outline){
         TextBoxMark mark = new TextBoxMark(nextId++, text, x, y, fontScale, color, outline);
         textBoxes.add(mark);
         return mark;
@@ -539,6 +543,7 @@ public final class WorldAnnotationModel{
         StringBuilder sb = new StringBuilder(256);
         String header = FORMAT_HEADER + "\n";
         int usedBytes = header.getBytes(StandardCharsets.UTF_8).length;
+        if(maxUtf8Bytes > 0 && usedBytes > maxUtf8Bytes) return "";
         sb.append(header);
 
         // Text boxes first: tiny footprint and highest user value if cap is ever reached.
