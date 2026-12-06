@@ -16,7 +16,7 @@ import java.util.Set;
  * with 5-tier fuzzy matching and zero duplicate metadata tables.
  */
 public final class TsCompletionEngine{
-    public static final int MAX_RESULTS = 24;
+    public static final int MAX_RESULTS = 32;
 
     private TsCompletionEngine(){}
 
@@ -30,6 +30,10 @@ public final class TsCompletionEngine{
         if(typedChar == ':'){
             TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
             return ctx.mode == TsCaretContext.Mode.TYPE_ANNOTATION;
+        }
+        if(typedChar == '-'){
+            TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
+            return ctx.mode == TsCaretContext.Mode.AT_SYMBOL;
         }
         if(Character.isLetter(typedChar) || typedChar == '_'){
             TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
@@ -62,7 +66,7 @@ public final class TsCompletionEngine{
 
         switch(caret.mode){
             case MEMBER:
-                collectMemberCompletions(caret, privileged, out, seen);
+                collectMemberCompletions(caret, fast, ctx, privileged, out, seen);
                 break;
             case AT_SYMBOL:
                 collectAtCompletions(caret, out, seen);
@@ -97,7 +101,10 @@ public final class TsCompletionEngine{
         return out;
     }
 
-    private static void collectMemberCompletions(TsCaretContext caret, boolean privileged,
+    private static void collectMemberCompletions(TsCaretContext caret,
+                                                 TsDiagnosticsEngine.FastResult fast,
+                                                 TsDiagnosticsEngine.AnalysisContext ctx,
+                                                 boolean privileged,
                                                  List<TsCompletionItem> out, Set<String> seen){
         String recv = caret.receiver;
         Map<String, TsCatalog.SubcommandSpec> subs = caret.memberHasAt ? null : TsCatalog.subcommandsOf(recv);
@@ -116,27 +123,112 @@ public final class TsCompletionEngine{
             return;
         }
 
-        // Otherwise offer Mindustry LAccess sensor properties (e.g. unit.health, vault1.copper, @unit.x)
-        for(String prop : TsCatalog.sensorProperties()){
+        // Resolve receiver static type (supports chained receivers like u.vel, u.stack, vault1.items)
+        String resolvedType = resolveReceiverType(recv, fast, ctx);
+        boolean isChainedSubObject = recv != null && recv.contains(".") && resolvedType != null
+            && !"unit".equals(resolvedType) && !"building".equals(resolvedType);
+
+        // 1. Mindustry Java-source fields & methods for the resolved type (when not using explicit .@ syntax)
+        if(!caret.memberHasAt){
+            Map<String, MindustryJavaApi.MemberSpec> javaMembers = MindustryJavaApi.membersForType(resolvedType);
+            if(javaMembers != null){
+                for(MindustryJavaApi.MemberSpec spec : javaMembers.values()){
+                    int s = fuzzyScore(caret.prefix, spec.name);
+                    if(s < 0) continue;
+                    String key = spec.name + (spec.kind == MindustryJavaApi.MemberKind.METHOD ? "()" : "");
+                    if(!seen.add(key)) continue;
+                    if(spec.kind == MindustryJavaApi.MemberKind.METHOD){
+                        String insert = spec.name + "()";
+                        int cursorOff = spec.arity > 0 ? -1 : 0;
+                        int bonus = spec.sensorAccess != null ? 92 : 86;
+                        out.add(new TsCompletionItem(spec.name + "()", insert, spec.returnType,
+                            recv + "." + spec.signature, spec.detail,
+                            TsCompletionItem.Kind.SUBCOMMAND, caret.replaceStart, cursorOff, s + bonus));
+                    }else{
+                        // Also mark bare name seen so identical LAccess property doesn't duplicate
+                        seen.add(spec.name);
+                        out.add(new TsCompletionItem(spec.name, spec.name, spec.returnType,
+                            recv + "." + spec.signature, spec.detail,
+                            TsCompletionItem.Kind.SENSOR, caret.replaceStart, 0, s + 94));
+                    }
+                }
+            }
+            if(isChainedSubObject){
+                // Sub-objects like u.vel (Vec2) or b.items (ItemModule) only expose their own Java members
+                return;
+            }
+        }
+
+        // 2. Classic Mindustry LAccess logic sensor properties (type-filtered for Unit / Building)
+        for(String prop : MindustryJavaApi.sensorsForType(resolvedType, privileged)){
             int s = fuzzyScore(caret.prefix, prop);
             if(s < 0) continue;
             if(!seen.add(prop)) continue;
             out.add(new TsCompletionItem(prop, prop, "sensor", recv + "." + prop,
-                "LAccess @" + prop, TsCompletionItem.Kind.SENSOR, caret.replaceStart, 0, s + 50));
+                "LAccess @" + prop, TsCompletionItem.Kind.SENSOR, caret.replaceStart, 0, s + 55));
         }
+    }
+
+    private static String resolveReceiverType(String receiver,
+                                              TsDiagnosticsEngine.FastResult fast,
+                                              TsDiagnosticsEngine.AnalysisContext ctx){
+        if(receiver == null || receiver.isEmpty()) return null;
+        String[] parts = receiver.split("\\.");
+        if(parts.length == 0) return null;
+        String base = parts[0];
+        String type = null;
+        if("@unit".equals(base)){
+            type = "unit";
+        }else if("@this".equals(base)){
+            type = "building";
+        }else{
+            if(fast != null && fast.scopeIndex != null){
+                TsScopeIndex.Symbol sym = fast.scopeIndex.getVariable(base);
+                if(sym != null && !"any".equals(sym.typeName)){
+                    type = TsScopeIndex.normalizeType(sym.typeName);
+                }
+            }
+            if(type == null && ctx != null && ctx.linkedBuildings != null && ctx.linkedBuildings.contains(base)){
+                type = "building";
+            }
+        }
+        for(int i = 1; i < parts.length; i++){
+            String sub = MindustryJavaApi.resolveMemberType(type, parts[i]);
+            if(sub == null) return null;
+            type = sub;
+        }
+        return type;
     }
 
     private static void collectAtCompletions(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
         String q = caret.prefix;
-        // Built-in @ vars
+        String qBare = q.startsWith("@") ? q.substring(1) : q;
+
+        // 1. Live Mindustry content (items, liquids, units, floors, ores, walls, blocks — including mods!)
+        for(TsCatalog.ContentEntry entry : TsCatalog.allContentEntries()){
+            int s = fuzzyScore(q, entry.atName);
+            if(s < 0 && !qBare.isEmpty() && !entry.localizedName.isEmpty()){
+                int locScore = fuzzyScore(qBare, entry.localizedName);
+                if(locScore >= 0) s = locScore;
+            }
+            if(s < 0) continue;
+            if(!seen.add(entry.atName)) continue;
+            int baseBonus = ("item".equals(entry.typeTag) || "liquid".equals(entry.typeTag) || "unit".equals(entry.typeTag)) ? 75 : 52;
+            String detail = entry.localizedName.isEmpty() ? ("Mindustry " + entry.typeTag) : (entry.localizedName + " (" + entry.typeTag + ")");
+            out.add(new TsCompletionItem(entry.atName, entry.atName, entry.typeTag, entry.atName, detail,
+                TsCompletionItem.Kind.CONSTANT, caret.replaceStart, 0, s + baseBonus));
+        }
+
+        // 2. Built-in @ global vars & teams (skips items/liquids/units already added above with richer tags)
         for(String v : TsCatalog.BUILTIN_AT_VARS){
             int s = fuzzyScore(q, v);
             if(s < 0) continue;
             if(!seen.add(v)) continue;
             out.add(new TsCompletionItem(v, v, "builtin", v, "Built-in Mindustry variable",
-                TsCompletionItem.Kind.AT_VAR, caret.replaceStart, 0, s + 80));
+                TsCompletionItem.Kind.AT_VAR, caret.replaceStart, 0, s + 85));
         }
-        // Compile-time constants (@__AIR__, @__T1__, etc.)
+
+        // 3. Compile-time constants (@__AIR__, @__T1__, etc.)
         for(String c : TsCatalog.compileConstants()){
             int s = fuzzyScore(q, c);
             if(s < 0) continue;
@@ -144,7 +236,8 @@ public final class TsCompletionEngine{
             out.add(new TsCompletionItem(c, c, "const", c, "LogicSugar compile-time constant",
                 TsCompletionItem.Kind.CONSTANT, caret.replaceStart, 0, s + 60));
         }
-        // LAccess sensor properties as @prop
+
+        // 4. LAccess sensor properties as @prop
         for(String prop : TsCatalog.sensorProperties()){
             String at = "@" + prop;
             int s = fuzzyScore(q, at);
@@ -160,8 +253,10 @@ public final class TsCompletionEngine{
             int s = fuzzyScore(caret.prefix, t);
             if(s < 0) continue;
             if(!seen.add(t)) continue;
-            out.add(new TsCompletionItem(t, t, "type", t, "TypeScript type annotation",
-                TsCompletionItem.Kind.TYPE, caret.replaceStart, 0, s + 100));
+            boolean isJavaType = Character.isUpperCase(t.charAt(0));
+            String detail = isJavaType ? "Mindustry Java type (" + t + ")" : "TypeScript / Logic type";
+            out.add(new TsCompletionItem(t, t, isJavaType ? "class" : "type", t, detail,
+                TsCompletionItem.Kind.TYPE, caret.replaceStart, 0, s + (isJavaType ? 110 : 100)));
         }
     }
 
@@ -178,6 +273,14 @@ public final class TsCompletionEngine{
                     : (sym.kind == TsScopeIndex.SymbolKind.CONST ? TsCompletionItem.Kind.CONST_VAR : TsCompletionItem.Kind.VAR);
                 out.add(new TsCompletionItem(sym.name, sym.name, sym.typeName, sym.name + ": " + sym.typeName,
                     "Line " + sym.line, kind, caret.replaceStart, 0, s + 120));
+            }
+            for(Map.Entry<String, Integer> lbl : fast.scopeIndex.allLabels().entrySet()){
+                String lname = lbl.getKey();
+                int s = fuzzyScore(caret.prefix, lname);
+                if(s < 0) continue;
+                if(!seen.add(lname)) continue;
+                out.add(new TsCompletionItem(lname, lname, "label", lname + ":",
+                    "Jump label (line " + lbl.getValue() + ")", TsCompletionItem.Kind.CONSTANT, caret.replaceStart, 0, s + 112));
             }
             for(TsScopeIndex.Symbol fn : fast.scopeIndex.allFunctions()){
                 int s = fuzzyScore(caret.prefix, fn.name);
@@ -277,7 +380,7 @@ public final class TsCompletionEngine{
             addSnippet(caret, "unitfor", "for (auto u : unitfor(4, @poly)) {\n  $0\n}", 0, "for (auto u : unitfor(n, @type))", "Iterate claimed units", out, seen);
             addSnippet(caret, "switch", "switch ($0) {\n  case 0:\n    break;\n  default:\n    break;\n}", 0, "switch (x) { case ... }", "Switch branch", out, seen);
             addSnippet(caret, "auto", "auto $0 = 0;", 0, "auto x = ...;", "Variable declaration", out, seen);
-            for(String kw : new String[]{"int", "double", "bool", "void", "const", "else", "return", "break", "continue"}){
+            for(String kw : new String[]{"int", "double", "bool", "void", "const", "else", "return", "break", "continue", "goto"}){
                 int s = fuzzyScore(caret.prefix, kw);
                 if(s < 0 || !seen.add(kw)) continue;
                 String insert = ("break".equals(kw) || "continue".equals(kw)) ? kw + ";" : kw + " ";
@@ -293,12 +396,12 @@ public final class TsCompletionEngine{
         addSnippet(caret, "switch", "switch ($0) {\n  case 0:\n    break;\n  default:\n    break;\n}", 0, "switch (x) { case ... }", "Switch branch", out, seen);
         addSnippet(caret, "function", "function $0(a: number): number {\n  return a;\n}", 0, "function name(...): type", "Define reusable function", out, seen);
 
-        for(String kw : new String[]{"let", "const", "else", "return", "break", "continue"}){
+        for(String kw : new String[]{"let", "const", "var", "else", "return", "break", "continue", "goto", "type"}){
             int s = fuzzyScore(caret.prefix, kw);
             if(s < 0 || !seen.add(kw)) continue;
             String insert = ("break".equals(kw) || "continue".equals(kw)) ? kw + ";" : kw + " ";
             out.add(new TsCompletionItem(kw, insert, "kw", kw, "TypeScript keyword",
-                TsCompletionItem.Kind.KEYWORD, caret.replaceStart, 0, s + 70));
+                TsCompletionItem.Kind.KEYWORD, caret.replaceStart, 0, s + 80));
         }
     }
 

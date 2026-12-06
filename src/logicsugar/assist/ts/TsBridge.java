@@ -13,7 +13,12 @@ public final class TsBridge{
     }
 
     public static SugarToTs.EmitResult sugarToCode(String sugarCode, boolean privileged, CodeLanguage lang){
-        return SugarToTs.emit(sugarCode, privileged, lang);
+        return SugarToTs.emit(sugarCode, privileged, lang, null);
+    }
+
+    public static SugarToTs.EmitResult sugarToCode(String sugarCode, boolean privileged, CodeLanguage lang,
+                                                   java.util.Map<Integer, String> customLabelNames){
+        return SugarToTs.emit(sugarCode, privileged, lang, customLabelNames);
     }
 
     /** Phase A + lowering to Sugar source without running SugarCompiler. */

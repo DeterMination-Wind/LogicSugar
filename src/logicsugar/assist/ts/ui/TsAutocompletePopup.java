@@ -118,6 +118,9 @@ public class TsAutocompletePopup extends Table{
     }
 
     public boolean isInteracting(){
+        if(interacting && (Core.input == null || !Core.input.isTouched())){
+            interacting = false;
+        }
         return interacting;
     }
 
@@ -145,7 +148,7 @@ public class TsAutocompletePopup extends Table{
         float margin = Scl.scl(6f);
         float desiredW = Vars.mobile
             ? Math.min(Scl.scl(460f), stageW - margin * 2f)
-            : Scl.scl(zhMode ? 430f : 310f);
+            : Scl.scl(zhMode ? 480f : 320f);
         float popupW = Math.min(desiredW, Math.max(Scl.scl(220f), stageW - margin * 2f));
         this.targetPopupWidth = popupW;
 
@@ -234,9 +237,9 @@ public class TsAutocompletePopup extends Table{
         listTable.top().left();
         boolean zhMode = isChineseLocale();
         float rowH = getRowHeightUnit();
-        float badgeW = Vars.mobile ? 28f : 28f;
-        float zhW = Vars.mobile ? 88f : 80f;
-        float tagW = Vars.mobile ? 64f : 68f;
+        float badgeW = 28f;
+        float zhMaxW = Vars.mobile ? 144f : 136f;
+        float tagMaxW = Vars.mobile ? 76f : 82f;
         float rightPad = Vars.mobile ? 14f : 8f;
 
         for(int i = 0; i < items.size(); i++){
@@ -268,8 +271,9 @@ public class TsAutocompletePopup extends Table{
                     zhLbl.setFontScale(Vars.mobile ? 0.88f : 0.78f);
                     zhLbl.setColor(Pal.lightishGray);
                     zhLbl.setAlignment(Align.right);
+                    zhLbl.setWrap(false);
                     zhLbl.setEllipsis(true);
-                    row.add(zhLbl).width(zhW).right().padRight(6f);
+                    row.add(zhLbl).right().minWidth(0f).maxWidth(zhMaxW).padRight(6f);
                 }
             }
 
@@ -277,8 +281,9 @@ public class TsAutocompletePopup extends Table{
             tag.setFontScale(Vars.mobile ? 0.84f : 0.78f);
             tag.setColor(Pal.gray);
             tag.setAlignment(Align.right);
+            tag.setWrap(false);
             tag.setEllipsis(true);
-            row.add(tag).width(tagW).right().padRight(rightPad);
+            row.add(tag).right().minWidth(0f).maxWidth(tagMaxW).padRight(rightPad);
 
             row.clicked(() -> {
                 selectedIndex = idx;

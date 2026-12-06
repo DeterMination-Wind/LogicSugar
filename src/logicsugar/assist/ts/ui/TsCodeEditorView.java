@@ -39,9 +39,13 @@ public class TsCodeEditorView extends Table{
     private final CodeGutter gutter;
     private final ScrollPane scrollPane;
     private final TsDiagnosticsPanel diagnosticsPanel;
+    private final Table diagnosticsSlot = new Table();
     private final TsAutocompletePopup popup;
     private final TsMobileCompletionBar mobileCompletionBar;
     private final Table mobileCompletionSlot = new Table();
+    private final Table mobileSelectionSlot = new Table();
+    private final Table mobileSelectionBar = new Table();
+    private boolean mobileSelectionBarShown = false;
     private final TsMobileSymbolBar mobileSymbolBar;
     private final DiagnosticStripe diagnosticStripe;
     public arc.func.Boolc onImeVisibilityChanged;
@@ -77,9 +81,8 @@ public class TsCodeEditorView extends Table{
     private final TsAssistScheduler.Listener cachedSchedulerListener = schedulerListener();
 
     public TsCodeEditorView(){
-        if(mindustry.Vars.mobile && mindustry.gen.Tex.whiteui != null){
-            setBackground(((arc.scene.style.TextureRegionDrawable)mindustry.gen.Tex.whiteui)
-                .tint(arc.graphics.Color.valueOf("141518")));
+        if(mindustry.Vars.mobile){
+            setBackground(RustwrightTheme.solid(RustwrightTheme.BG_CANVAS));
         }else{
             setBackground(Styles.black8);
         }
@@ -88,14 +91,16 @@ public class TsCodeEditorView extends Table{
         scrollPane = new ScrollPane(codeArea, Styles.smallPane);
         scrollPane.setFadeScrollBars(false);
         scrollPane.setScrollingDisabled(false, false);
-        if(!mindustry.Vars.mobile) scrollPane.setFlickScroll(false);
+        // CodeTextArea handles direct 1:1 touch scroll + inertial fling + long-press selection on mobile
+        scrollPane.setFlickScroll(false);
         codeArea.setHostScrollPane(scrollPane);
 
         gutter = new CodeGutter(codeArea, scrollPane);
 
         diagnosticsPanel = new TsDiagnosticsPanel(diag -> {
-            codeArea.jumpToDiagnostic(diag.line, diag.column, diag.endColumn, true);
+            arc.Core.app.post(() -> codeArea.jumpToDiagnostic(diag.line, diag.column, diag.endColumn, true));
         });
+        diagnosticsPanel.setOnLayoutChanged(this::syncDiagnosticsSlot);
 
         popup = new TsAutocompletePopup(item -> {
             codeArea.applyCompletion(item);
@@ -106,6 +111,7 @@ public class TsCodeEditorView extends Table{
             codeArea.applyCompletion(item);
             codeArea.keepMobileImeAlive();
         }, this::syncMobileCompletionSlot);
+        mobileCompletionBar.setImeHooks(codeArea::endMobileIme, codeArea::keepMobileImeAlive);
 
         mobileSymbolBar = new TsMobileSymbolBar(new TsMobileSymbolBar.Callbacks(){
             @Override
@@ -113,13 +119,25 @@ public class TsCodeEditorView extends Table{
                 if(mobileCompletionBar.isShowing()){
                     mobileCompletionBar.commitSelected();
                 }else{
-                    codeArea.insertText("  ", 0);
+                    codeArea.smartMobileTab();
                 }
             }
 
             @Override
             public void onInsert(String text, int cursorBack){
+                if(mobileCompletionBar.isShowing()) mobileCompletionBar.hideBar();
                 codeArea.insertText(text, cursorBack);
+            }
+
+            @Override
+            public void onMoveCursor(int delta){
+                codeArea.moveCursorBy(delta);
+            }
+
+            @Override
+            public void onMultiRowToggled(boolean multiRow){
+                codeArea.ensureCursorVisible();
+                codeArea.keepMobileImeAlive();
             }
         }, mobileCompletionBar::isShowing);
 
@@ -190,11 +208,13 @@ public class TsCodeEditorView extends Table{
             main.add(guideSlot).growY();
         }).grow().minWidth(0f).row();
 
-        // Bottom collapsible Problems panel
-        add(diagnosticsPanel).growX().minWidth(0f).row();
+        // Bottom collapsible Problems drawer (0dp when clean & collapsed; 1-row bar when issues exist)
+        add(diagnosticsSlot).growX().minWidth(0f).row();
 
-        // Mobile keyboard-docked Tab & symbol accessory bar (pinned directly above soft keyboard)
+        // Mobile keyboard-docked selection action strip & Tab/symbol accessory bar
         if(mindustry.Vars.mobile){
+            buildMobileSelectionBar();
+            add(mobileSelectionSlot).growX().minWidth(0f).row();
             add(mobileSymbolBar).growX().minWidth(0f).row();
             add(imeSpacer).growX().minWidth(0f);
         }
@@ -223,7 +243,13 @@ public class TsCodeEditorView extends Table{
         codeArea.onCharTyped = ch -> {
             if(TsCompletionEngine.shouldAutoTrigger(codeArea.getText(), codeArea.getCursorPosition(), ch, codeArea.getHighlightTokens())){
                 refreshAutocomplete(false);
-            }else if(popup.isShowing()){
+            }else if(isPopupShowing()){
+                refreshAutocomplete(false);
+            }
+        };
+
+        codeArea.onImeTextChanged = () -> {
+            if(isPopupShowing()){
                 refreshAutocomplete(false);
             }
         };
@@ -231,6 +257,7 @@ public class TsCodeEditorView extends Table{
         codeArea.onTriggerAutocomplete = () -> refreshAutocomplete(true);
 
         codeArea.onCaretMoved = () -> {
+            syncMobileSelectionBar();
             if(statusListener != null){
                 statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
             }
@@ -410,6 +437,17 @@ public class TsCodeEditorView extends Table{
         return codeArea.getCodeLineSpacingPercent();
     }
 
+    public void pasteFromClipboard(){
+        codeArea.pasteFromClipboard();
+    }
+
+    public void selectAllCode(){
+        codeArea.selectAll();
+        focusEditor();
+        syncMobileSelectionBar();
+        if(codeArea.onCaretMoved != null) codeArea.onCaretMoved.run();
+    }
+
     public void focusEditor(){
         if(Core.scene != null){
             Core.scene.setKeyboardFocus(codeArea);
@@ -425,10 +463,74 @@ public class TsCodeEditorView extends Table{
         return mindustry.Vars.mobile ? mobileCompletionBar.isShowing() : popup.isShowing();
     }
 
+    private void buildMobileSelectionBar(){
+        mobileSelectionBar.name = "mobileSelectionBar";
+        mobileSelectionBar.clearChildren();
+        mobileSelectionBar.setBackground(RustwrightTheme.solid(RustwrightTheme.BG_STRIP));
+        mobileSelectionBar.left().margin(3f, 8f, 3f, 8f);
+        arc.scene.style.Drawable pillBg = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 6, 1f);
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.all", "Select All"), () -> {
+            codeArea.selectAll();
+            if(codeArea.onCaretMoved != null) codeArea.onCaretMoved.run();
+            if(MobileImeBridge.get().isActiveClient(codeArea)) codeArea.keepMobileImeAlive();
+        });
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.copy", "Copy"), () -> {
+            codeArea.copySelectionToClipboard();
+            codeArea.clearSelection();
+            codeArea.keepMobileImeAlive();
+            if(mindustry.Vars.ui != null){
+                mindustry.Vars.ui.showInfoFade(logicsugar.assist.L10n.text("logicsugar.ts.sel.copied", "Copied"));
+            }
+        });
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.cut", "Cut"), () -> {
+            codeArea.cutSelectionToClipboard();
+        });
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.paste", "Paste"), () -> {
+            codeArea.pasteFromClipboard();
+        });
+    }
+
+    private static void addSelActionBtn(Table bar, arc.scene.style.Drawable bg, String text, Runnable action){
+        arc.scene.ui.Button.ButtonStyle st = new arc.scene.ui.Button.ButtonStyle(Styles.cleart);
+        st.up = bg;
+        st.over = bg;
+        st.down = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.ACCENT_BLUE, 5, 1);
+        arc.scene.ui.Button btn = new arc.scene.ui.Button(st);
+        arc.scene.ui.Label lbl = new arc.scene.ui.Label(text, Styles.defaultLabel);
+        lbl.setFontScale(0.80f);
+        lbl.setColor(RustwrightTheme.TEXT_PRIMARY);
+        lbl.setWrap(false);
+        btn.add(lbl).pad(2f, 10f, 2f, 10f);
+        btn.clicked(action);
+        bar.add(btn).height(30f).padRight(6f);
+    }
+
+    private void syncMobileSelectionBar(){
+        boolean show = mindustry.Vars.mobile && codeArea.hasSel();
+        if(show == mobileSelectionBarShown) return;
+        mobileSelectionBarShown = show;
+        if(show && diagnosticsPanel.isExpanded()){
+            diagnosticsPanel.setExpanded(false);
+        }
+        mobileSelectionSlot.clearChildren();
+        if(show){
+            mobileSelectionSlot.add(mobileSelectionBar).growX().minWidth(0f).height(36f);
+        }
+        invalidateHierarchy();
+    }
+
     private void syncMobileCompletionSlot(){
         mobileCompletionSlot.clearChildren();
         if(mobileCompletionBar.isShowing()){
             mobileCompletionSlot.add(mobileCompletionBar).growX().minWidth(0f);
+        }
+        invalidateHierarchy();
+    }
+
+    private void syncDiagnosticsSlot(){
+        diagnosticsSlot.clearChildren();
+        if(diagnosticsPanel.isExpanded() || diagnosticsPanel.hasIssues()){
+            diagnosticsSlot.add(diagnosticsPanel).growX().minWidth(0f);
         }
         invalidateHierarchy();
     }
@@ -455,6 +557,14 @@ public class TsCodeEditorView extends Table{
             setDirty(true);
             scheduler.onDocumentEdited(formatted, Time.millis());
         }
+    }
+
+    public boolean canUndo(){
+        return history.canUndo();
+    }
+
+    public boolean canRedo(){
+        return history.canRedo();
     }
 
     public void undo(){
@@ -511,7 +621,7 @@ public class TsCodeEditorView extends Table{
         for(TsDiagnostic d : diags){
             if(d.severity == TsDiagnostic.Severity.ERROR){
                 diagnosticsPanel.setExpanded(true);
-                codeArea.jumpToDiagnostic(d.line, d.column, d.endColumn, true);
+                codeArea.jumpToDiagnostic(d.line, d.column, d.endColumn, !mindustry.Vars.mobile);
                 return;
             }
         }
@@ -521,6 +631,7 @@ public class TsCodeEditorView extends Table{
     public void act(float delta){
         super.act(delta);
         if(!visible) return;
+        syncMobileSelectionBar();
         // Hide popup if user scrolled or focus left codeArea
         if(popup.isShowing()){
             float sy = scrollPane.getVisualScrollY();
@@ -547,7 +658,15 @@ public class TsCodeEditorView extends Table{
             codeArea.getText(), codeArea.getCursorPosition(), scheduler.latestFast(), aCtx, forced);
         if(mindustry.Vars.mobile){
             popup.hidePopup();
-            mobileCompletionBar.show(items, codeArea.getCurrentLineOneBased(), forced);
+            String query = "";
+            if(!items.isEmpty()){
+                TsCompletionItem first = items.get(0);
+                String full = codeArea.getText();
+                int s = Math.max(0, Math.min(first.replaceStart, full.length()));
+                int e = Math.max(s, Math.min(codeArea.getCursorPosition(), full.length()));
+                query = full.substring(s, e);
+            }
+            mobileCompletionBar.show(items, codeArea.getCurrentLineOneBased(), forced, query);
             return;
         }
         if(items.isEmpty()){
@@ -566,7 +685,7 @@ public class TsCodeEditorView extends Table{
 
     private void applyDiagnostics(List<TsDiagnostic> diags){
         codeArea.setDiagnostics(diags);
-        diagnosticsPanel.setDiagnostics(diags);
+        diagnosticsPanel.setDiagnostics(diags, codeArea.getText());
         diagnosticStripe.setDiagnostics(diags);
     }
 
@@ -736,7 +855,7 @@ public class TsCodeEditorView extends Table{
                 float my = y + height - frac * height - markH * 0.5f;
                 my = Math.max(y, Math.min(y + height - markH, my));
                 arc.graphics.g2d.Draw.color(d.severity == TsDiagnostic.Severity.ERROR
-                    ? mindustry.graphics.Pal.remove : mindustry.graphics.Pal.accent);
+                    ? RustwrightTheme.ERR_RED : RustwrightTheme.WARN_AMBER);
                 mindustry.gen.Tex.whiteui.draw(x, my, width, markH);
             }
             arc.graphics.g2d.Draw.color();

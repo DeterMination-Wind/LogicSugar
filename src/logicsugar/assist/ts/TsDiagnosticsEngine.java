@@ -121,6 +121,7 @@ public final class TsDiagnosticsEngine{
     public static final class DeepResult{
         public final long version;
         public final String sugarCode;
+        public final java.util.Map<Integer, String> labelNamesByIndex;
         public final String compiledMlog;
         public final int instructionCount;
         public final int instructionLimit;
@@ -133,8 +134,17 @@ public final class TsDiagnosticsEngine{
         public DeepResult(long version, String sugarCode, String compiledMlog, int instructionCount,
                           int instructionLimit, boolean overBudget, TsSourceMap sourceMap,
                           List<TsDiagnostic> allDiagnostics){
+            this(version, sugarCode, compiledMlog, instructionCount, instructionLimit, overBudget, sourceMap, allDiagnostics, null);
+        }
+
+        public DeepResult(long version, String sugarCode, String compiledMlog, int instructionCount,
+                          int instructionLimit, boolean overBudget, TsSourceMap sourceMap,
+                          List<TsDiagnostic> allDiagnostics, java.util.Map<Integer, String> labelNamesByIndex){
             this.version = version;
             this.sugarCode = sugarCode;
+            this.labelNamesByIndex = labelNamesByIndex == null
+                ? java.util.Collections.<Integer, String>emptyMap()
+                : labelNamesByIndex;
             this.compiledMlog = compiledMlog;
             this.instructionCount = instructionCount;
             this.instructionLimit = instructionLimit;
@@ -224,7 +234,7 @@ public final class TsDiagnosticsEngine{
                     "logicsugar.ts.diag.over_budget",
                     "Compiled mlog exceeds vanilla limit ({0} / {1} instructions)", count, limit));
             }
-            return new DeepResult(fast.version, sugar, compiled, count, limit, over, lowered.sourceMap, all);
+            return new DeepResult(fast.version, sugar, compiled, count, limit, over, lowered.sourceMap, all, lowered.labelNamesByIndex);
         }catch(RuntimeException ex){
             String msg = ex.getMessage() == null ? "Compile error" : ex.getMessage();
             int errLine = extractTsLineFromCompilerError(msg, lowered.sourceMap);

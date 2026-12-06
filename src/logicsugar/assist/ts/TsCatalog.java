@@ -114,18 +114,19 @@ public final class TsCatalog{
     public static final Set<String> KEYWORDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "let", "const", "var", "function", "return",
         "if", "else", "while", "for", "of",
-        "switch", "case", "default", "break", "continue",
+        "switch", "case", "default", "break", "continue", "goto",
         "type", "as"
     )));
 
     public static final Set<String> TYPE_KEYWORDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "number", "string", "boolean", "void", "any",
         "building", "unit", "content", "team", "color",
-        "Building", "Unit", "Content", "Team", "Color"
+        "Building", "Unit", "UnitType", "Block", "Item", "Liquid", "Content", "Team", "Color", "Tile"
     )));
 
     public static final List<String> CANONICAL_TYPES = Collections.unmodifiableList(Arrays.asList(
-        "number", "string", "boolean", "void", "any", "building", "unit", "content", "team", "color"
+        "Unit", "Building", "UnitType", "Block", "Item", "Liquid", "Team", "Color", "Content", "Tile",
+        "number", "string", "boolean", "void", "any", "unit", "building", "content", "team", "color"
     ));
 
     /** Top-level namespaces that accept dot-dispatched Mindustry subcommands. */
@@ -175,6 +176,22 @@ public final class TsCatalog{
     private static List<String> sensorProps;
     private static Set<String> sensorPropSet;
     private static List<String> compileConstants;
+    private static volatile List<ContentEntry> cachedContentEntries;
+    private static volatile Map<String, ContentEntry> cachedContentByName;
+
+    public static final class ContentEntry{
+        public final String atName;
+        public final String typeTag;
+        public final String localizedName;
+        public final String categoryZh;
+
+        public ContentEntry(String atName, String typeTag, String localizedName, String categoryZh){
+            this.atName = atName;
+            this.typeTag = typeTag;
+            this.localizedName = localizedName == null ? "" : localizedName;
+            this.categoryZh = categoryZh == null ? "" : categoryZh;
+        }
+    }
 
     static{
         initFunctions();
@@ -206,14 +223,15 @@ public final class TsCatalog{
         fn("wait", new String[]{"seconds"}, EMPTY, "Pause execution for seconds", CommandCategory.CONTROL, false);
         fn("stop", EMPTY, EMPTY, "Halt processor execution", CommandCategory.CONTROL, false);
         fn("end", EMPTY, EMPTY, "Jump back to instruction 0", CommandCategory.CONTROL, false);
+        fn("jump", new String[]{"label", "condition?"}, EMPTY, "Jump to label (unconditional or when condition is true)", CommandCategory.CONTROL, false);
         fn("noop", EMPTY, EMPTY, "No operation", CommandCategory.CONTROL, false);
         fn("ubind", new String[]{"type"}, EMPTY, "Bind next unit of type to @unit", CommandCategory.UNIT, false);
         fn("uradar", new String[]{"target1", "target2", "target3", "sort", "sortOrder"}, new String[]{"output"}, "Locate unit from @unit radar", CommandCategory.UNIT, false);
 
         // LogicSugar extensions (exact source names)
-        fn("unitbind", new String[]{"type"}, new String[]{"unit"}, "Persistently claim one free unit of type", CommandCategory.SUGAR, false);
-        fn("unitnext", new String[]{"type"}, new String[]{"unit"}, "Claim next free unit of type", CommandCategory.SUGAR, false);
-        fn("unitfor", new String[]{"count", "type"}, new String[]{"unit"}, "Iterate & claim up to count free units", CommandCategory.SUGAR, false);
+        fn("unitbind", new String[]{"type", "mode?"}, new String[]{"unit"}, "Persistently claim one free unit of type", CommandCategory.SUGAR, false);
+        fn("unitnext", new String[]{"type", "mode?"}, new String[]{"unit"}, "Claim next free unit of type", CommandCategory.SUGAR, false);
+        fn("unitfor", new String[]{"count", "type", "mode?"}, new String[]{"unit"}, "Iterate & claim up to count free units", CommandCategory.SUGAR, false);
         fn("unitfree", new String[]{"unit"}, EMPTY, "Release claimed unit flag", CommandCategory.SUGAR, false);
         fn("printfmt", new String[]{"template"}, EMPTY, "LogicSugar interpolated print template", CommandCategory.SUGAR, false);
 
@@ -415,11 +433,38 @@ public final class TsCatalog{
         return sensorProps;
     }
 
+    private static final Set<String> VANILLA_CONTENT_SENSORS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "copper", "lead", "metaglass", "graphite", "sand", "coal", "titanium", "thorium",
+        "scrap", "silicon", "plastanium", "phase-fabric", "surge-alloy", "spore-pod",
+        "blast-compound", "pyratite", "beryllium", "tungsten", "oxide", "carbide",
+        "fissile-matter", "dormant-cyst",
+        "water", "slag", "oil", "cryofluid", "neoplasm", "arkycite", "gallium",
+        "nitrogen", "cyanogen", "ozone", "hydrogen"
+    )));
+
+    /** Returns true if {@code name} is an item/liquid content sensor rather than a built-in LAccess enum. */
+    public static boolean isContentSensorOnly(String name){
+        if(sensorPropSet == null) sensorProperties();
+        if(name == null) return false;
+        String clean = name.startsWith("@") ? name.substring(1) : name;
+        if(sensorPropSet.contains(clean)) return false;
+        return isSensorProperty(clean);
+    }
+
     public static boolean isSensorProperty(String name){
         if(sensorPropSet == null) sensorProperties();
         if(name == null) return false;
         String clean = name.startsWith("@") ? name.substring(1) : name;
-        return sensorPropSet.contains(clean);
+        if(sensorPropSet.contains(clean)) return true;
+        if(VANILLA_CONTENT_SENSORS.contains(clean)) return true;
+        try{
+            if(Vars.content != null){
+                if(Vars.content.getByName(ContentType.item, clean) != null) return true;
+                if(Vars.content.getByName(ContentType.liquid, clean) != null) return true;
+            }
+        }catch(Throwable ignored){
+        }
+        return false;
     }
 
     public static List<String> compileConstants(){
@@ -437,11 +482,90 @@ public final class TsCatalog{
         if(BUILTIN_AT_VARS.contains(atName)) return true;
         if(isSensorProperty(atName)) return true;
         if(SugarConstants.isReserved(atName) && SugarConstants.value(atName) != null) return true;
+        if(lookupContent(atName) != null) return true;
         try{
             if(Vars.logicVars != null && Vars.logicVars.get(atName) != null) return true;
         }catch(Throwable ignored){
         }
         return false;
+    }
+
+    /** Returns all loaded Mindustry content entries (items, liquids, units, floors, ores, walls, blocks) as @-constants. */
+    public static List<ContentEntry> allContentEntries(){
+        ensureContentCache();
+        return cachedContentEntries != null ? cachedContentEntries : Collections.<ContentEntry>emptyList();
+    }
+
+    /** Looks up a Mindustry content entry by name (with or without leading '@'). */
+    public static ContentEntry lookupContent(String nameOrAt){
+        if(nameOrAt == null || nameOrAt.isEmpty()) return null;
+        ensureContentCache();
+        if(cachedContentByName == null) return null;
+        String key = nameOrAt.startsWith("@") ? nameOrAt.substring(1) : nameOrAt;
+        return cachedContentByName.get(key);
+    }
+
+    private static void ensureContentCache(){
+        if(cachedContentEntries != null && !cachedContentEntries.isEmpty()) return;
+        try{
+            if(Vars.content == null) return;
+            List<ContentEntry> list = new ArrayList<>();
+            Map<String, ContentEntry> byName = new HashMap<>();
+
+            if(Vars.content.items() != null){
+                for(mindustry.type.Item item : Vars.content.items()){
+                    if(item == null || item.name == null || item.name.isEmpty()) continue;
+                    ContentEntry e = new ContentEntry("@" + item.name, "item", item.localizedName, "物品");
+                    list.add(e);
+                    byName.put(item.name, e);
+                }
+            }
+            if(Vars.content.liquids() != null){
+                for(mindustry.type.Liquid liq : Vars.content.liquids()){
+                    if(liq == null || liq.name == null || liq.name.isEmpty()) continue;
+                    ContentEntry e = new ContentEntry("@" + liq.name, "liquid", liq.localizedName, "液体");
+                    list.add(e);
+                    byName.put(liq.name, e);
+                }
+            }
+            if(Vars.content.units() != null){
+                for(mindustry.type.UnitType ut : Vars.content.units()){
+                    if(ut == null || ut.name == null || ut.name.isEmpty()) continue;
+                    ContentEntry e = new ContentEntry("@" + ut.name, "unit", ut.localizedName, "单位");
+                    list.add(e);
+                    byName.put(ut.name, e);
+                }
+            }
+            if(Vars.content.blocks() != null){
+                for(mindustry.world.Block blk : Vars.content.blocks()){
+                    if(blk == null || blk.name == null || blk.name.isEmpty()) continue;
+                    String tag;
+                    String catZh;
+                    if(blk instanceof mindustry.world.blocks.environment.OreBlock){
+                        tag = "ore";
+                        catZh = "矿石";
+                    }else if(blk instanceof mindustry.world.blocks.environment.Floor){
+                        tag = "floor";
+                        catZh = "地板";
+                    }else if(blk instanceof mindustry.world.blocks.environment.StaticWall
+                        || blk instanceof mindustry.world.blocks.defense.Wall){
+                        tag = "wall";
+                        catZh = "墙体";
+                    }else{
+                        tag = "block";
+                        catZh = "方块";
+                    }
+                    ContentEntry e = new ContentEntry("@" + blk.name, tag, blk.localizedName, catZh);
+                    list.add(e);
+                    byName.put(blk.name, e);
+                }
+            }
+            if(!list.isEmpty()){
+                cachedContentEntries = Collections.unmodifiableList(list);
+                cachedContentByName = Collections.unmodifiableMap(byName);
+            }
+        }catch(Throwable ignored){
+        }
     }
 
     /** Returns true if the @-prefixed variable is read-only (every built-in except @counter). */

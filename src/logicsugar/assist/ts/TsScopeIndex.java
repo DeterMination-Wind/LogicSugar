@@ -36,8 +36,36 @@ public final class TsScopeIndex{
         }
     }
 
+    public static final class LabelInfo{
+        public final String name;
+        public final String funcScope;       // "" for top-level, else function name
+        public final String isolatedRegion;  // e.g. "" or "pfor:1" / "worker:2"
+        public final List<String> loopStack; // enclosing for/unitfor IDs
+        public final int line;
+        public final int column;
+        public final int endColumn;
+
+        public LabelInfo(String name, String funcScope, String isolatedRegion, List<String> loopStack,
+                         int line, int column, int endColumn){
+            this.name = name;
+            this.funcScope = funcScope;
+            this.isolatedRegion = isolatedRegion;
+            this.loopStack = Collections.unmodifiableList(new ArrayList<>(loopStack));
+            this.line = line;
+            this.column = column;
+            this.endColumn = endColumn;
+        }
+    }
+
     private final Map<String, Symbol> variables = new LinkedHashMap<>();
     private final Map<String, Symbol> functions = new LinkedHashMap<>();
+    private final Map<String, Integer> labels = new LinkedHashMap<>();
+    private final Map<String, LabelInfo> scopedLabels = new LinkedHashMap<>();
+    private final List<LabelInfo> duplicateLabels = new ArrayList<>();
+    private String curFuncScope = "";
+    private String curIsolatedRegion = "";
+    private final List<String> curLoopStack = new ArrayList<>();
+    private int regionSeq = 0;
 
     public static TsScopeIndex build(TsAst.Program program){
         TsScopeIndex index = new TsScopeIndex();
@@ -87,7 +115,29 @@ public final class TsScopeIndex{
             if(fn.name != null && !fn.name.isEmpty()){
                 functions.put(fn.name, new Symbol(fn.name, SymbolKind.FUNC, retType, fn.line, fn.params.size(), sig.toString()));
             }
+            String prevFunc = curFuncScope;
+            String prevIso = curIsolatedRegion;
+            List<String> prevLoops = new ArrayList<>(curLoopStack);
+            curFuncScope = fn.name == null ? "" : fn.name;
+            curIsolatedRegion = "";
+            curLoopStack.clear();
             if(fn.body != null) collectBlock(fn.body.statements);
+            curFuncScope = prevFunc;
+            curIsolatedRegion = prevIso;
+            curLoopStack.clear();
+            curLoopStack.addAll(prevLoops);
+        }else if(st instanceof TsAst.LabelStmt lbl){
+            if(lbl.name != null && !lbl.name.isEmpty()){
+                if(!labels.containsKey(lbl.name)) labels.put(lbl.name, lbl.line);
+                String skey = curFuncScope + "::" + lbl.name;
+                LabelInfo info = new LabelInfo(lbl.name, curFuncScope, curIsolatedRegion, curLoopStack,
+                    lbl.line, lbl.column, lbl.endColumn);
+                if(scopedLabels.containsKey(skey)){
+                    duplicateLabels.add(info);
+                }else{
+                    scopedLabels.put(skey, info);
+                }
+            }
         }else if(st instanceof TsAst.BlockStmt b){
             collectBlock(b.statements);
         }else if(st instanceof TsAst.IfStmt ifs){
@@ -100,17 +150,29 @@ public final class TsScopeIndex{
             if(ws.body != null) collectBlock(ws.body.statements);
         }else if(st instanceof TsAst.ForStmt fs){
             collectStmt(fs.init);
+            String loopId = "for:" + (++regionSeq);
+            curLoopStack.add(loopId);
             if(fs.body != null) collectBlock(fs.body.statements);
+            curLoopStack.remove(curLoopStack.size() - 1);
         }else if(st instanceof TsAst.PForStmt pf){
             putVarIfAbsent(pf.varName, new Symbol(pf.varName, SymbolKind.VAR, "number", pf.line, -1, ""));
+            String prevIso = curIsolatedRegion;
+            curIsolatedRegion = "pfor:" + (++regionSeq);
             collectStmt(pf.body);
+            curIsolatedRegion = prevIso;
         }else if(st instanceof TsAst.WorkerBlockStmt wb){
+            String prevIso = curIsolatedRegion;
+            curIsolatedRegion = "worker:" + (++regionSeq);
             collectStmt(wb.body);
+            curIsolatedRegion = prevIso;
         }else if(st instanceof TsAst.OffloadFuncStmt of){
             collectStmt(of.func);
         }else if(st instanceof TsAst.UnitForStmt ufs){
             putVarIfAbsent(ufs.varName, new Symbol(ufs.varName, SymbolKind.CONST, "unit", ufs.line, -1, ""));
+            String loopId = "unitfor:" + (++regionSeq);
+            curLoopStack.add(loopId);
             if(ufs.body != null) collectBlock(ufs.body.statements);
+            curLoopStack.remove(curLoopStack.size() - 1);
         }else if(st instanceof TsAst.SwitchStmt sw){
             for(TsAst.SwitchCase sc : sw.cases){
                 collectBlock(sc.body);
@@ -138,6 +200,12 @@ public final class TsScopeIndex{
         if(expr instanceof TsAst.IdentExpr id){
             Symbol s = variables.get(id.name);
             return s != null ? s.typeName : "any";
+        }
+        if(expr instanceof TsAst.MemberExpr mem){
+            String ownerType = inferExprType(mem.object);
+            String sub = MindustryJavaApi.resolveMemberType(ownerType, mem.member);
+            if(sub != null) return normalizeType(sub);
+            return "any";
         }
         if(expr instanceof TsAst.CallExpr call){
             if(call.callee instanceof TsAst.IdentExpr id){
@@ -184,9 +252,14 @@ public final class TsScopeIndex{
         switch(raw){
             case "Building": return "building";
             case "Unit": return "unit";
+            case "UnitType": return "UnitType";
+            case "Block":
+            case "Item":
+            case "Liquid":
             case "Content": return "content";
             case "Team": return "team";
             case "Color": return "color";
+            case "Tile": return "Tile";
             default: return raw;
         }
     }
@@ -205,6 +278,28 @@ public final class TsScopeIndex{
 
     public List<Symbol> allFunctions(){
         return Collections.unmodifiableList(new ArrayList<>(functions.values()));
+    }
+
+    public boolean hasLabel(String name){
+        return name != null && labels.containsKey(name);
+    }
+
+    public Map<String, Integer> allLabels(){
+        return Collections.unmodifiableMap(labels);
+    }
+
+    public LabelInfo getLabelInScope(String funcScope, String name){
+        if(name == null) return null;
+        String fs = funcScope == null ? "" : funcScope;
+        return scopedLabels.get(fs + "::" + name);
+    }
+
+    public boolean hasLabelInAnyScope(String name){
+        return name != null && labels.containsKey(name);
+    }
+
+    public List<LabelInfo> duplicateLabels(){
+        return Collections.unmodifiableList(duplicateLabels);
     }
     private void putVarIfAbsent(String name, Symbol sym){
         if(!variables.containsKey(name)) variables.put(name, sym);

@@ -75,6 +75,7 @@ public final class MobileUiRegressionTest{
             testCodeTextAreaMobileGesturesComposingAndCoalescedSync(mockIme);
             testTopBarPortraitFit();
             testMobileEditorDialogHighDpiImeDocking(mockIme);
+            testDualJavaSourceCompletionSimulatedClick(mockIme);
         }finally{
             Vars.mobile = prevMobile;
             MobileImeBridge.setBackendForTest(null);
@@ -329,8 +330,8 @@ public final class MobileUiRegressionTest{
         assertTrue(tabCount.get() == 1, "Tapping pinned Tab key must invoke onTab()");
         assertTrue("foo  ".equals(area.getText()), "Tab key should insert 2 spaces, got: " + area.getText());
 
-        // Tap first symbol key '(' right next to Tab (x=76, y=322) -> inserts "()" with caret inside!
-        simulateSceneTap(scene, 76f, 322f);
+        // Tap first symbol key '(' after Tab + < + > (x=148, y=322) -> inserts "()" with caret inside!
+        simulateSceneTap(scene, 148f, 322f);
         assertTrue("foo  ()".equals(area.getText()), "Tapping '(' key should insert paired '()', got: " + area.getText());
         assertTrue(area.getCursorPosition() == 6, "Caret must land inside '()' at index 6, got " + area.getCursorPosition());
         assertTrue(mockIme.endCount == 0, "Tapping symbol bar must keep soft keyboard alive");
@@ -472,6 +473,72 @@ public final class MobileUiRegressionTest{
             mockIme.keyboardHeightPx = 0;
             Scl.setProduct(prevScl);
         }
+    }
+
+    private static void testDualJavaSourceCompletionSimulatedClick(MockBackend mockIme){
+        Scene scene = createPortraitScene(412, 915);
+        String src = "let u: Unit = @unit;\nlet f = u.isF";
+        CodeTextArea area = new CodeTextArea(src);
+        area.setCursorPosition(src.length());
+        area.setBounds(0f, 0f, 412f, 915f);
+        scene.add(area);
+        scene.setKeyboardFocus(area);
+
+        TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false);
+        TsDiagnosticsEngine.FastResult fast = TsDiagnosticsEngine.analyzeFast(src, 1L, aCtx, null);
+        java.util.List<TsCompletionItem> items = TsCompletionEngine.complete(src, src.length(), fast, aCtx, false);
+        assertTrue(!items.isEmpty() && "isFlying()".equals(items.get(0).label),
+            "Expected top Java-source completion isFlying(), got: " + items);
+
+        TsMobileCompletionBar bar = new TsMobileCompletionBar(item -> {
+            area.applyCompletion(item);
+            area.keepMobileImeAlive();
+        }, () -> {});
+        bar.setBounds(0f, 740f, 412f, 96f);
+        scene.add(bar);
+        bar.show(items, 2, false, "isF");
+        bar.validate();
+
+        // Simulate tapping the first rounded completion pill in the card
+        simulateSceneTap(scene, 72f, 740f + 72f);
+        assertTrue(area.getText().endsWith("u.isFlying()"),
+            "Tapping Java-source pill must insert u.isFlying(), got: " + area.getText());
+        assertTrue(scene.getKeyboardFocus() == area,
+            "Keyboard focus must stay on CodeTextArea after tapping Java-source pill");
+
+        // Enter while completion bar is open must dismiss bar and return false (never overwrite text!)
+        bar.show(items, 2, false, "isF");
+        assertTrue(bar.isShowing(), "Completion bar should be visible before Enter");
+        assertTrue(!bar.handleKeyDown(KeyCode.enter), "Enter must NOT commit mobile completion");
+        assertTrue(!bar.isShowing(), "Enter should dismiss mobile completion bar");
+
+        // Inserting '()' then pressing Enter must preserve ')' (never swallow closing paren!)
+        area.setCodeText("foo");
+        area.setCursorPosition(3);
+        area.insertText("()", 1);
+        assertTrue("foo()".equals(area.getText()) && area.getCursorPosition() == 4,
+            "Expected foo() with caret at 4, got: " + area.getText() + " @" + area.getCursorPosition());
+        area.imeUpdate("foo(\n)", 5, 5, -1, -1);
+        assertTrue("foo(\n)".equals(area.getText()),
+            "Enter inside () must preserve ')', got: " + area.getText().replace("\n", "\\n"));
+
+        // Symbol bar multi-row toggle & cursor movement
+        TsMobileSymbolBar symBar = new TsMobileSymbolBar(new TsMobileSymbolBar.Callbacks(){
+            @Override public void onTab(){}
+            @Override public void onInsert(String t, int b){}
+            @Override public void onMoveCursor(int d){ area.moveCursorBy(d); }
+        });
+        assertTrue(!symBar.isMultiRow(), "Default symbol bar should be single-row");
+        symBar.setMultiRow(true);
+        assertTrue(symBar.isMultiRow(), "Symbol bar should toggle to multi-row");
+        int beforeCur = area.getCursorPosition();
+        area.moveCursorBy(-1);
+        assertTrue(area.getCursorPosition() == beforeCur - 1, "moveCursorBy(-1) must step left by 1");
+
+        // forceShowMobileIme() must explicitly re-raise IME via begin()
+        int prevBegin = mockIme.beginCount;
+        area.forceShowMobileIme();
+        assertTrue(mockIme.beginCount == prevBegin + 1, "forceShowMobileIme() must call begin() to re-raise IME");
     }
 
     private static boolean isLabelWrapped(arc.scene.ui.Label lbl){

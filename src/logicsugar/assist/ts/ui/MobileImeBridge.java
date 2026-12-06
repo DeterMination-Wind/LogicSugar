@@ -28,6 +28,7 @@ public final class MobileImeBridge{
         int getKeyboardHeightPx();
         default long getLastKeyboardDismissMillis(){ return 0L; }
         default void dismissKeyboard(){}
+        default boolean isActiveClient(Client client){ return false; }
     }
 
     /**
@@ -137,6 +138,10 @@ public final class MobileImeBridge{
 
     public boolean isKeyboardVisible(){
         return backend.getKeyboardHeightPx() > 0;
+    }
+
+    public boolean isActiveClient(Client client){
+        return backend.isActiveClient(client);
     }
 
     public boolean wasKeyboardRecentlyDismissed(long windowMs){

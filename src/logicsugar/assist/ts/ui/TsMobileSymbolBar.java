@@ -1,46 +1,42 @@
 package logicsugar.assist.ts.ui;
 
+import arc.Core;
 import arc.func.Boolp;
-import arc.graphics.Color;
-import arc.graphics.g2d.Draw;
 import arc.input.KeyCode;
 import arc.scene.event.InputEvent;
 import arc.scene.event.InputListener;
 import arc.scene.event.Touchable;
 import arc.scene.style.Drawable;
 import arc.scene.ui.Button;
+import arc.scene.ui.Image;
 import arc.scene.ui.Label;
 import arc.scene.ui.ScrollPane;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
+import logicsugar.assist.L10n;
 import mindustry.gen.Tex;
 import mindustry.ui.Styles;
 
 /**
- * Rustwright-style keyboard accessory bar pinned directly above the soft keyboard on mobile.
+ * Rustwright-style keyboard accessory bar pinned flush above the soft keyboard on mobile.
  *
- * <p>Mirrors Rustwright's {@code IniSymbolBar}:
  * <ul>
- *   <li>Solid dark surface background ({@code #1C1D20}) with a 1dp top divider.</li>
- *   <li>Pinned left {@code ->|} Tab/Accept key that highlights in {@code #4C9CF0} blue while
- *       completion candidates are open and warm accent ({@code #C46B3C}) otherwise.</li>
- *   <li>Horizontally scrollable high-frequency coding symbols ({@code ( ) { } [ ] ; : = . , " @ _ #})
- *       with comfortable 44dp×46dp tap targets and paired-bracket cursor placement.</li>
+ *   <li>Supports toggling between compact <b>1-row scrollable</b> mode (46dp) and expanded
+ *       <b>2-row grid</b> mode (86dp, zero horizontal scrolling needed), persisted in settings.</li>
+ *   <li>Includes pinned left 8dp rounded {@code ->|} Tab/Accept button (blue while completion
+ *       is open, warm terracotta otherwise), dedicated {@code <} / {@code >} cursor-step buttons
+ *       for effortless bracket navigation, and paired-bracket symbol insertion.</li>
  * </ul>
- * Tapping any key inserts text without stealing {@code keyboardFocus} or closing the keyboard.</p>
  */
 public class TsMobileSymbolBar extends Table{
     public interface Callbacks{
         void onTab();
         void onInsert(String text, int cursorBack);
+        default void onMoveCursor(int delta){}
+        default void onMultiRowToggled(boolean multiRow){}
     }
 
-    private static final Color SURFACE_BG = Color.valueOf("1c1d20");
-    private static final Color TAB_BG = Color.valueOf("26282e");
-    private static final Color TAB_ACCENT = Color.valueOf("c46b3c");
-    private static final Color HIT_BLUE = Color.valueOf("4c9cf0");
-    private static final Color DIVIDER = Color.valueOf("2e3138");
-    private static final Color SYMBOL_TEXT = Color.valueOf("e6e8ec");
+    private static final String PREF_MULTI_ROW = "logicsugar.mobileSymbolMultiRow";
 
     private static final class SymbolDef{
         final String label;
@@ -54,7 +50,7 @@ public class TsMobileSymbolBar extends Table{
         }
     }
 
-    private static final SymbolDef[] SYMBOLS = {
+    private static final SymbolDef[] SYMBOLS_ROW1 = {
         new SymbolDef("(", "()", 1),
         new SymbolDef(")", ")", 0),
         new SymbolDef("{", "{}", 1),
@@ -72,87 +68,49 @@ public class TsMobileSymbolBar extends Table{
         new SymbolDef("#", "#", 0),
     };
 
+    private static final SymbolDef[] SYMBOLS_ROW2 = {
+        new SymbolDef(";", ";", 0),
+        new SymbolDef(":", ":", 0),
+        new SymbolDef("=", " = ", 0),
+        new SymbolDef(".", ".", 0),
+        new SymbolDef(",", ", ", 0),
+        new SymbolDef("\"", "\"\"", 1),
+        new SymbolDef("@", "@", 0),
+        new SymbolDef("_", "_", 0),
+        new SymbolDef("!", "!", 0),
+        new SymbolDef("&", " && ", 0),
+        new SymbolDef("|", " || ", 0),
+        new SymbolDef("+", " + ", 0),
+        new SymbolDef("-", " - ", 0),
+        new SymbolDef("#", "#", 0),
+    };
+
+    private final Callbacks cb;
     private final Boolp completionOpen;
-    private final Label tabLbl;
+    private final Drawable tabIdleBg;
+    private final Drawable tabActiveBg;
+    private final Drawable toggleBg;
+
+    private Button tabBtn;
+    private Image tabIcon;
     private boolean lastCompletionOpen = false;
+    private boolean multiRow = false;
 
     public TsMobileSymbolBar(Callbacks cb){
         this(cb, () -> false);
     }
 
     public TsMobileSymbolBar(Callbacks cb, Boolp completionOpen){
+        this.cb = cb;
         this.completionOpen = completionOpen != null ? completionOpen : () -> false;
+        this.tabIdleBg = RustwrightTheme.roundRect(RustwrightTheme.BG_TAB_KEY, RustwrightTheme.ACCENT_ORANGE, 8, 1.4f);
+        this.tabActiveBg = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL_SEL, RustwrightTheme.ACCENT_BLUE, 8, 1.4f);
+        this.toggleBg = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 6, 1f);
+        this.multiRow = Core.settings != null && Core.settings.getBool(PREF_MULTI_ROW, false);
         this.touchable = Touchable.enabled;
-        Drawable surfaceBg = solidDrawable(SURFACE_BG);
-        Drawable tabBg = solidDrawable(TAB_BG);
-        setBackground(surfaceBg);
+        setBackground(RustwrightTheme.solid(RustwrightTheme.BG_SYMBOL_BAR));
 
-        // Top hairline divider
-        image(Tex.whiteui).color(DIVIDER).height(1f).growX().row();
-
-        final Label[] tabLblHolder = new Label[1];
-        table(row -> {
-            row.touchable = Touchable.enabled;
-            row.left().margin(2f, 6f, 2f, 4f);
-
-            // Pinned left ->| Tab/Accept button (Rustwright orange-bordered key, turns blue when completion open)
-            Button tabBtn = new Button(Styles.cleart){
-                @Override
-                protected void drawBackground(float bx, float by){
-                    super.drawBackground(bx, by);
-                    if(Tex.whiteui == null) return;
-                    float bw = Math.max(1f, Scl.scl(1.3f));
-                    Color border = lastCompletionOpen ? HIT_BLUE : TAB_ACCENT;
-                    Draw.color(border, color.a * parentAlpha);
-                    Tex.whiteui.draw(bx, by, width, bw);
-                    Tex.whiteui.draw(bx, by + height - bw, width, bw);
-                    Tex.whiteui.draw(bx, by, bw, height);
-                    Tex.whiteui.draw(bx + width - bw, by, bw, height);
-                    Draw.color();
-                }
-            };
-            tabBtn.touchable = Touchable.enabled;
-            tabBtn.setBackground(tabBg);
-            Label lbl = new Label("->|", Styles.defaultLabel);
-            lbl.setFontScale(0.92f);
-            lbl.setColor(TAB_ACCENT);
-            lbl.setWrap(false);
-            tabLblHolder[0] = lbl;
-            tabBtn.add(lbl);
-            tabBtn.clicked(() -> {
-                if(cb != null) cb.onTab();
-            });
-            row.add(tabBtn).size(52f, 38f).padRight(8f);
-
-            // Horizontally scrollable symbol strip (clean flat surface like Rustwright IniSymbolBar)
-            Table keys = new Table();
-            keys.touchable = Touchable.enabled;
-            keys.left();
-            for(final SymbolDef sym : SYMBOLS){
-                Button btn = new Button(Styles.cleart);
-                btn.touchable = Touchable.enabled;
-                Label symLbl = new Label(sym.label, Styles.defaultLabel);
-                symLbl.setFontScale(1.06f);
-                symLbl.setColor(SYMBOL_TEXT);
-                symLbl.setWrap(false);
-                btn.add(symLbl);
-                btn.clicked(() -> {
-                    if(cb != null) cb.onInsert(sym.insert, sym.cursorBack);
-                });
-                keys.add(btn).minWidth(44f).height(42f).padRight(2f);
-            }
-
-            ScrollPane.ScrollPaneStyle bareScroll = new ScrollPane.ScrollPaneStyle();
-            ScrollPane pane = new ScrollPane(keys, bareScroll);
-            pane.setFadeScrollBars(true);
-            pane.setScrollingDisabled(false, true);
-            pane.setOverscroll(true, false);
-            pane.setCancelTouchFocus(false);
-            pane.setFlickScrollTapSquareSize(Scl.scl(24f));
-            row.add(pane).growX().minWidth(0f).height(42f);
-        }).growX().minWidth(0f).height(46f);
-
-        this.tabLbl = tabLblHolder[0];
+        rebuild();
 
         addListener(new InputListener(){
             @Override
@@ -162,19 +120,144 @@ public class TsMobileSymbolBar extends Table{
         });
     }
 
+    public boolean isMultiRow(){
+        return multiRow;
+    }
+
+    public void setMultiRow(boolean enabled){
+        if(this.multiRow == enabled) return;
+        this.multiRow = enabled;
+        if(Core.settings != null){
+            Core.settings.put(PREF_MULTI_ROW, enabled);
+        }
+        rebuild();
+        invalidateHierarchy();
+        if(cb != null) cb.onMultiRowToggled(enabled);
+    }
+
+    private void rebuild(){
+        clearChildren();
+        // Top hairline divider
+        image(Tex.whiteui).color(RustwrightTheme.DIVIDER).height(1f).growX().row();
+
+        if(!multiRow){
+            // Single-row compact mode (46dp): [->|] [<] [>] [scrollable symbols] [2行]
+            table(row -> {
+                row.touchable = Touchable.enabled;
+                row.left().margin(3f, 8f, 3f, 6f);
+                addPinnedTabAndArrows(row, 38f);
+                addScrollableSymbols(row, SYMBOLS_ROW1, 40f);
+                addRowToggle(row, L10n.text("logicsugar.ts.symbol.rows2", "2 Rows"), 36f);
+            }).growX().minWidth(0f).height(46f);
+        }else{
+            // Multi-row expanded mode (86dp):
+            // Row 1: [->|] [<] [>] [ ( ) { } [ ] ] [1行]
+            table(row1 -> {
+                row1.touchable = Touchable.enabled;
+                row1.left().margin(3f, 8f, 1f, 6f);
+                addPinnedTabAndArrows(row1, 36f);
+                SymbolDef[] brackets = new SymbolDef[6];
+                System.arraycopy(SYMBOLS_ROW1, 0, brackets, 0, 6);
+                addScrollableSymbols(row1, brackets, 38f);
+                addRowToggle(row1, L10n.text("logicsugar.ts.symbol.rows1", "1 Row"), 34f);
+            }).growX().minWidth(0f).height(42f).row();
+
+            // Row 2: [ ; : = . , " @ _ ! & | + - ]
+            table(row2 -> {
+                row2.touchable = Touchable.enabled;
+                row2.left().margin(1f, 8f, 3f, 6f);
+                addScrollableSymbols(row2, SYMBOLS_ROW2, 38f);
+            }).growX().minWidth(0f).height(42f);
+        }
+    }
+
+    private void addPinnedTabAndArrows(Table row, float h){
+        Button btn = new Button(Styles.cleart);
+        btn.touchable = Touchable.enabled;
+        btn.setBackground(lastCompletionOpen ? tabActiveBg : tabIdleBg);
+        Image icon = new Image(RustwrightTheme.icon(RustwrightTheme.Glyph.TAB));
+        icon.setColor(lastCompletionOpen ? RustwrightTheme.ACCENT_BLUE : RustwrightTheme.ACCENT_ORANGE);
+        btn.add(icon).size(20f);
+        btn.clicked(() -> {
+            if(cb != null) cb.onTab();
+        });
+        this.tabBtn = btn;
+        this.tabIcon = icon;
+        row.add(btn).size(46f, h).padRight(6f);
+
+        // Dedicated cursor left / right keys for effortless navigation inside ()
+        row.add(cursorKey("<", -1)).size(34f, h).padRight(2f);
+        row.add(cursorKey(">", 1)).size(34f, h).padRight(6f);
+    }
+
+    private Button cursorKey(String text, int delta){
+        Button btn = new Button(Styles.cleart);
+        btn.touchable = Touchable.enabled;
+        btn.setBackground(toggleBg);
+        Label lbl = new Label(text, Styles.defaultLabel);
+        lbl.setFontScale(0.95f);
+        lbl.setColor(RustwrightTheme.TEXT_MUTED);
+        lbl.setWrap(false);
+        btn.add(lbl);
+        btn.clicked(() -> {
+            if(cb != null) cb.onMoveCursor(delta);
+        });
+        return btn;
+    }
+
+    private void addScrollableSymbols(Table row, SymbolDef[] defs, float h){
+        Table keys = new Table();
+        keys.touchable = Touchable.enabled;
+        keys.left();
+        for(final SymbolDef sym : defs){
+            Button key = new Button(Styles.cleart);
+            key.touchable = Touchable.enabled;
+            Label symLbl = new Label(sym.label, Styles.defaultLabel);
+            symLbl.setFontScale(1.04f);
+            symLbl.setColor(RustwrightTheme.TEXT_PRIMARY);
+            symLbl.setWrap(false);
+            key.add(symLbl);
+            key.clicked(() -> {
+                if(cb != null) cb.onInsert(sym.insert, sym.cursorBack);
+            });
+            keys.add(key).minWidth(40f).height(h).padRight(2f);
+        }
+
+        ScrollPane.ScrollPaneStyle bareScroll = new ScrollPane.ScrollPaneStyle();
+        ScrollPane pane = new ScrollPane(keys, bareScroll);
+        pane.setFadeScrollBars(true);
+        pane.setScrollingDisabled(false, true);
+        pane.setOverscroll(true, false);
+        pane.setCancelTouchFocus(false);
+        pane.setFlickScrollTapSquareSize(Scl.scl(24f));
+        row.add(pane).growX().minWidth(0f).height(h);
+    }
+
+    private void addRowToggle(Table row, String text, float h){
+        Button btn = new Button(Styles.cleart);
+        btn.touchable = Touchable.enabled;
+        btn.setBackground(toggleBg);
+        Label lbl = new Label(text, Styles.defaultLabel);
+        lbl.setFontScale(0.76f);
+        lbl.setColor(RustwrightTheme.TEXT_MUTED);
+        lbl.setWrap(false);
+        btn.add(lbl).pad(0f, 5f, 0f, 5f);
+        btn.clicked(() -> setMultiRow(!multiRow));
+        row.add(btn).height(h).padLeft(4f);
+    }
+
     @Override
     public void act(float delta){
         super.act(delta);
         boolean open = completionOpen.get();
         if(open != lastCompletionOpen){
             lastCompletionOpen = open;
-            if(tabLbl != null){
-                tabLbl.setColor(open ? HIT_BLUE : TAB_ACCENT);
+            if(tabBtn != null){
+                tabBtn.setBackground(open ? tabActiveBg : tabIdleBg);
+            }
+            if(tabIcon != null){
+                tabIcon.setColor(open ? RustwrightTheme.ACCENT_BLUE : RustwrightTheme.ACCENT_ORANGE);
             }
         }
-    }
-
-    private static Drawable solidDrawable(Color color){
-        return Tex.whiteui != null ? ((arc.scene.style.TextureRegionDrawable)Tex.whiteui).tint(color) : Styles.black9;
     }
 }

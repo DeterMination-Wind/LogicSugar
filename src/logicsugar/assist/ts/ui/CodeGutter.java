@@ -18,10 +18,11 @@ import mindustry.ui.Fonts;
  * Styled to match Workbench's compact gutter with continuous active-line highlight.
  */
 public class CodeGutter extends Element{
-    private static final Color BG_COLOR = new Color(0.08f, 0.08f, 0.10f, 0.92f);
-    private static final Color ACTIVE_LINE_BG = new Color(1f, 1f, 1f, 0.08f);
-    private static final Color BORDER_COLOR = new Color(Pal.gray).a(0.55f);
-    private static final Color LINE_NUM_COLOR = Color.valueOf("7f8a96");
+    private static final Color BG_COLOR = RustwrightTheme.BG_CANVAS;
+    private static final Color ACTIVE_LINE_BG = RustwrightTheme.ACTIVE_LINE;
+    private static final Color BORDER_COLOR = RustwrightTheme.DIVIDER;
+    private static final Color LINE_NUM_COLOR = RustwrightTheme.TEXT_SUBTLE;
+    private static final Color ACTIVE_LINE_NUM_COLOR = RustwrightTheme.TEXT_PRIMARY;
 
     private final CodeTextArea codeArea;
     private final ScrollPane scrollPane;
@@ -83,12 +84,12 @@ public class CodeGutter extends Element{
 
                     TsDiagnostic.Severity sev = codeArea.severityAtLine(line1);
                     if(sev != null){
-                        Draw.color(sev == TsDiagnostic.Severity.ERROR ? Pal.remove : Pal.accent);
+                        Draw.color(sev == TsDiagnostic.Severity.ERROR ? RustwrightTheme.ERR_RED : RustwrightTheme.WARN_AMBER);
                         Tex.whiteui.draw(x + dotPadLeft, drawY - lh * 0.5f - dotSize * 0.5f, dotSize, dotSize);
                         Draw.color();
                     }
 
-                    font.setColor(line1 == activeLine ? Pal.accent : LINE_NUM_COLOR);
+                    font.setColor(line1 == activeLine ? ACTIVE_LINE_NUM_COLOR : LINE_NUM_COLOR);
                     font.draw(Integer.toString(line1), x + width - numPadRight, drawY - textOffsetY, 0f, Align.right, false);
                 }
             }finally{

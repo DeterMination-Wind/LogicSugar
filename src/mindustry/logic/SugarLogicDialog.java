@@ -106,6 +106,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     private EditorMode editorMode = EditorMode.BLOCK;
     private final Map<Object, TsDraft> tsDrafts = new IdentityHashMap<>();
+    private final Map<Object, Map<Integer, String>> tsLabelNames = new IdentityHashMap<>();
     private TsTopBar tsTopBar;
     private TsCodeEditorView tsCodeView;
     private logicsugar.assist.ts.ui.TsMobileEditorDialog mobileCodeDialog;
@@ -201,7 +202,7 @@ public class SugarLogicDialog extends LogicDialog{
             FirstAddHintBar.dismiss();
             if(canvas instanceof SugarCanvas sc) sc.cleanupOverlays();
             if(tsCodeView != null) tsCodeView.cleanupPopup();
-            if(mobileCodeDialog != null && mobileCodeDialog.isShown()) mobileCodeDialog.hide();
+            if(mobileCodeDialog != null && mobileCodeDialog.isShown()){ mobileCodeDialog.clearActions(); mobileCodeDialog.hide(null); }
         });
         clearChildren();
         canvas = new SugarCanvas();
@@ -262,8 +263,13 @@ public class SugarLogicDialog extends LogicDialog{
                     @Override public void onToggleGuide(){ if(tsCodeView != null) tsCodeView.toggleGuidePanel(); }
                     @Override public void onUndo(){ if(tsCodeView != null) tsCodeView.undo(); }
                     @Override public void onRedo(){ if(tsCodeView != null) tsCodeView.redo(); }
+                    @Override public boolean canUndo(){ return tsCodeView != null && tsCodeView.canUndo(); }
+                    @Override public boolean canRedo(){ return tsCodeView != null && tsCodeView.canRedo(); }
                     @Override public void onAdjustLineSpacing(int delta){ if(tsCodeView != null) tsCodeView.adjustLineSpacing(delta); }
                     @Override public int getLineSpacingPercent(){ return tsCodeView != null ? tsCodeView.getLineSpacingPercent() : 120; }
+                    @Override public void onBeforeOpenModal(){ if(tsCodeView != null) tsCodeView.endMobileIme(); }
+                    @Override public void onPasteClipboard(){ if(tsCodeView != null) tsCodeView.pasteFromClipboard(); }
+                    @Override public void onSelectAll(){ if(tsCodeView != null){ tsCodeView.selectAllCode(); } }
                 });
         }
         tsCodeView.bindContexts(this::buildTsAnalysisContext, this::buildTsCompileContext,
@@ -663,6 +669,7 @@ public class SugarLogicDialog extends LogicDialog{
     }
 
     private void recordCanvasHistory(){
+        if(editorMode == EditorMode.BLOCK) tsLabelNames.remove(tsDraftKey());
         try{
             String now = readonlyCanvasText();
             history.record(now);
@@ -1466,6 +1473,12 @@ public class SugarLogicDialog extends LogicDialog{
             // trusted stored sugar as-is, a verified inference from vanilla mlog, or the code.
             SugarDecompiler.Opening opening = SugarDecompiler.openingSource(code, privileged, executor == null);
             editable = opening.source;
+            java.util.Map<Integer, String> restoredLabels = logicsugar.assist.ts.SugarToTs.extractLabelNames(opening.source);
+            if(!restoredLabels.isEmpty()){
+                tsLabelNames.put(tsDraftKey(), restoredLabels);
+            }else{
+                tsLabelNames.remove(tsDraftKey());
+            }
             announceMode = opening.mode;
             if(opening.mode == SugarDecompiler.OpeningMode.inferred){
                 originalCode = code;
@@ -1608,7 +1621,7 @@ public class SugarLogicDialog extends LogicDialog{
             clearCompiledCopyCache();
             clearOriginalViewCache();
             pendingExportDialog = null;
-            if(mobileCodeDialog != null && mobileCodeDialog.isShown()) mobileCodeDialog.hide();
+            if(mobileCodeDialog != null && mobileCodeDialog.isShown()){ mobileCodeDialog.clearActions(); mobileCodeDialog.hide(null); }
             super.hide();
             return;
         }
@@ -1954,13 +1967,15 @@ public class SugarLogicDialog extends LogicDialog{
             if(canvas != null) canvas.visible = true;
             if(tsTopBar != null) tsTopBar.setCodeMode(false);
             if(isCode){
+                mobileCodeDialog.clearActions();
                 mobileCodeDialog.attachEditor(tsCodeView);
                 if(!mobileCodeDialog.isShown()){
-                    mobileCodeDialog.show();
+                    mobileCodeDialog.show(Core.scene, null);
                 }
             }else{
                 if(mobileCodeDialog.isShown()){
-                    mobileCodeDialog.hide();
+                    mobileCodeDialog.clearActions();
+                    mobileCodeDialog.hide(null);
                 }
                 mobileCodeDialog.detachEditor();
                 if(tsCodeView != null) tsCodeView.visible = false;
@@ -1991,7 +2006,7 @@ public class SugarLogicDialog extends LogicDialog{
             }
             String sugar = canvas.save();
             CodeLanguage lang = LogicSugarSettings.codeStyle();
-            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, lang);
+            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, lang, tsLabelNames.get(tsDraftKey()));
             setEditorModeVisual(EditorMode.CODE);
             tsCodeView.setLanguage(lang);
             tsTopBar.updateLanguage(lang);
@@ -2022,6 +2037,7 @@ public class SugarLogicDialog extends LogicDialog{
             }
             tsCodeView.setDirty(false);
             tsDrafts.remove(tsDraftKey());
+            if(res.labelNamesByIndex != null && !res.labelNamesByIndex.isEmpty()){ tsLabelNames.put(tsDraftKey(), res.labelNamesByIndex); }else{ tsLabelNames.remove(tsDraftKey()); }
             originalCode = null;
             recoveredSugar = null;
             showingOriginal = false;
@@ -2034,12 +2050,44 @@ public class SugarLogicDialog extends LogicDialog{
         }
     }
 
+    private String formatTopErrorDetails(TsDiagnosticsEngine.DeepResult res){
+        if(res == null || res.allDiagnostics == null || res.allDiagnostics.isEmpty()) return "";
+        String src = tsCodeView != null ? tsCodeView.getCode() : "";
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for(logicsugar.assist.ts.TsDiagnostic d : res.allDiagnostics){
+            if(d.severity != logicsugar.assist.ts.TsDiagnostic.Severity.ERROR) continue;
+            if(shown > 0) sb.append("\n\n");
+            sb.append(d.formatDetailed(src));
+            if(++shown >= 3) break;
+        }
+        if(res.errorCount > shown){
+            sb.append("\n\n").append(L10n.text("logicsugar.ts.diag.more_errors", "... and {0} more error(s)", res.errorCount - shown));
+        }
+        return sb.toString();
+    }
+
     private void showCodeSwitchErrorPrompt(TsDiagnosticsEngine.DeepResult res){
         BaseDialog dlg = new BaseDialog(L10n.text("logicsugar.ts.switch.error.title", "TypeScript Errors"));
+        float boxW = Vars.mobile ? 340f : 500f;
         dlg.cont.add(L10n.text("logicsugar.ts.switch.error.body",
             "There are {0} error(s) in your TypeScript code. Fix them before switching to Blocks, or discard your code edits.",
-            res.errorCount)).width(Vars.mobile ? 340f : 460f).wrap().pad(8f);
-        dlg.buttons.defaults().size(200f, 54f).pad(4f);
+            res.errorCount)).width(boxW).wrap().pad(8f).row();
+        String detailText = formatTopErrorDetails(res);
+        if(!detailText.isEmpty()){
+            Table box = new Table(Styles.black8);
+            box.left().top().margin(8f);
+            arc.scene.ui.Label dl = new arc.scene.ui.Label(detailText.replace("[", "[["), Styles.defaultLabel);
+            dl.setFontScale(0.80f);
+            dl.setColor(Pal.remove);
+            dl.setWrap(true);
+            box.add(dl).left().growX().minWidth(0f);
+            arc.scene.ui.ScrollPane sp = new arc.scene.ui.ScrollPane(box, Styles.smallPane);
+            sp.setScrollingDisabled(true, false);
+            sp.setFadeScrollBars(false);
+            dlg.cont.add(sp).width(boxW).maxHeight(Vars.mobile ? 180f : 260f).pad(4f, 8f, 8f, 8f).row();
+        }
+        dlg.buttons.defaults().size(Vars.mobile ? 155f : 200f, 54f).pad(4f);
         dlg.buttons.button(L10n.text("logicsugar.ts.switch.fix", "Fix Errors"), Icon.edit, dlg::hide);
         dlg.buttons.button(L10n.text("logicsugar.ts.switch.discard", "Discard & Switch"), Icon.cancel, () -> {
             dlg.hide();
@@ -2053,6 +2101,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     private void showCodeCloseErrorPrompt(TsDiagnosticsEngine.DeepResult res){
         if(codeClosePromptOpen) return;
+        if(tsCodeView != null) tsCodeView.endMobileIme();
         codeClosePromptOpen = true;
         BaseDialog dlg = new BaseDialog(L10n.text("logicsugar.ts.close.error.title", "Cannot Save TypeScript"));
         dlg.hidden(() -> codeClosePromptOpen = false);
@@ -2061,8 +2110,23 @@ public class SugarLogicDialog extends LogicDialog{
                 "Compiled program exceeds vanilla instruction limit ({0} / {1}).", res.instructionCount, res.instructionLimit)
             : L10n.text("logicsugar.ts.close.error.body",
                 "There are {0} error(s) preventing compilation. Keep editing or save as a local TS draft and close?", res.errorCount);
-        dlg.cont.add(reason).width(Vars.mobile ? 340f : 460f).wrap().pad(8f);
-        dlg.buttons.defaults().size(210f, 54f).pad(4f);
+        float boxW = Vars.mobile ? 340f : 500f;
+        dlg.cont.add(reason).width(boxW).wrap().pad(8f).row();
+        String detailText = formatTopErrorDetails(res);
+        if(!detailText.isEmpty()){
+            Table box = new Table(Styles.black8);
+            box.left().top().margin(8f);
+            arc.scene.ui.Label dl = new arc.scene.ui.Label(detailText.replace("[", "[["), Styles.defaultLabel);
+            dl.setFontScale(0.80f);
+            dl.setColor(Pal.remove);
+            dl.setWrap(true);
+            box.add(dl).left().growX().minWidth(0f);
+            arc.scene.ui.ScrollPane sp = new arc.scene.ui.ScrollPane(box, Styles.smallPane);
+            sp.setScrollingDisabled(true, false);
+            sp.setFadeScrollBars(false);
+            dlg.cont.add(sp).width(boxW).maxHeight(Vars.mobile ? 180f : 260f).pad(4f, 8f, 8f, 8f).row();
+        }
+        dlg.buttons.defaults().size(Vars.mobile ? 155f : 210f, 54f).pad(4f);
         dlg.buttons.button(L10n.text("logicsugar.ts.close.keep_editing", "Keep Editing"), Icon.edit, dlg::hide);
         dlg.buttons.button(L10n.text("logicsugar.ts.close.save_draft", "Save Draft & Close"), Icon.save, () -> {
             dlg.hide();
@@ -2074,6 +2138,7 @@ public class SugarLogicDialog extends LogicDialog{
     }
 
     private void openMlogPreview(){
+        tsCodeView.endMobileIme();
         tsCodeView.hidePopup();
         TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
         if(res.compiledMlog != null){
@@ -2124,6 +2189,7 @@ public class SugarLogicDialog extends LogicDialog{
         if(editorMode != EditorMode.CODE){
             LogicSugarSettings.setCodeStyle(next);
             tsTopBar.updateLanguage(next);
+            if(mobileCodeDialog != null) mobileCodeDialog.updateLanguage(next);
             return;
         }
         tsCodeView.hidePopup();
@@ -2133,7 +2199,8 @@ public class SugarLogicDialog extends LogicDialog{
             LogicSugarSettings.setCodeStyle(next);
             tsCodeView.setLanguage(next);
             tsTopBar.updateLanguage(next);
-            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, next);
+            if(mobileCodeDialog != null) mobileCodeDialog.updateLanguage(next);
+            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, next, tsLabelNames.get(tsDraftKey()));
             tsCodeView.loadCode(emitted.tsCode, false);
             return;
         }
@@ -2142,7 +2209,9 @@ public class SugarLogicDialog extends LogicDialog{
             LogicSugarSettings.setCodeStyle(next);
             tsCodeView.setLanguage(next);
             tsTopBar.updateLanguage(next);
-            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(res.sugarCode, editingPrivileged, next);
+            if(mobileCodeDialog != null) mobileCodeDialog.updateLanguage(next);
+            if(res.labelNamesByIndex != null && !res.labelNamesByIndex.isEmpty()){ tsLabelNames.put(tsDraftKey(), res.labelNamesByIndex); }else{ tsLabelNames.remove(tsDraftKey()); }
+            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(res.sugarCode, editingPrivileged, next, tsLabelNames.get(tsDraftKey()));
             tsCodeView.loadCode(emitted.tsCode, true);
         }else{
             tsCodeView.jumpToFirstError(res.allDiagnostics);

@@ -248,6 +248,7 @@ public final class TsLexer{
                 while(i < len && isIdentPart(src.charAt(i))) i++;
                 int kind = classifyWord(src, start, i, language);
                 out.addToken(kind, start, i);
+
                 continue;
             }
 
@@ -344,7 +345,7 @@ public final class TsLexer{
         out.buildLineIndex();
     }
 
-    private static int classifyWord(String src, int start, int end, CodeLanguage lang){
+    static int classifyWord(String src, int start, int end, CodeLanguage lang){
         String w = src.substring(start, end);
         if(lang == CodeLanguage.PYTHON){
             if("True".equals(w) || "False".equals(w) || "true".equals(w) || "false".equals(w)) return TsTokenBuffer.BOOL;
@@ -369,7 +370,7 @@ public final class TsLexer{
             if("nullptr".equals(w) || "null".equals(w) || "NULL".equals(w)) return TsTokenBuffer.NULL;
             if("auto".equals(w) || "const".equals(w) || "if".equals(w) || "else".equals(w)
                 || "while".equals(w) || "for".equals(w) || "switch".equals(w) || "case".equals(w)
-                || "default".equals(w) || "break".equals(w) || "continue".equals(w) || "return".equals(w) || "constexpr".equals(w) || "co_await".equals(w)){
+                || "default".equals(w) || "break".equals(w) || "continue".equals(w) || "return".equals(w) || "goto".equals(w) || "constexpr".equals(w) || "co_await".equals(w)){
                 return TsTokenBuffer.KEYWORD;
             }
             if("int".equals(w) || "double".equals(w) || "float".equals(w) || "bool".equals(w)

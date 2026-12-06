@@ -4,8 +4,9 @@ import arc.graphics.Color;
 import arc.input.KeyCode;
 import arc.scene.event.InputEvent;
 import arc.scene.event.InputListener;
-import arc.scene.style.Drawable;
+import arc.scene.ui.Button;
 import arc.scene.ui.Dialog;
+import arc.scene.ui.Image;
 import arc.scene.ui.Label;
 import arc.scene.ui.TextButton;
 import arc.scene.ui.layout.Table;
@@ -18,18 +19,17 @@ import mindustry.ui.Styles;
 import mindustry.ui.dialogs.BaseDialog;
 
 /**
- * Dedicated full-screen mobile code editor page modeled after Rustwright's editor layout.
+ * Pixel-faithful Rustwright full-screen mobile code editor page.
  *
- * <p>Keeps mobile code editing on its own opaque full-screen {@link Dialog} with zero
- * {@code LogicDialog} bottom-button chrome or dialog margins:
  * <ol>
- *   <li>Clean single-row top bar: Back-to-Blocks button on the left; Find, Undo, Redo, Save,
- *       and More ({@code ...}) icon actions on the right.</li>
- *   <li>Slim Rustwright-style breadcrumb &amp; status strip: {@code Code View > TS} language
- *       toggle on the left; diagnostics count, instruction budget, and {@code line:col} on the right.</li>
- *   <li>Full-height {@link TsCodeEditorView} (top-docked completion bar, code canvas, right-edge
- *       diagnostic stripe, keyboard-docked symbol bar, and exact IME spacer).</li>
- * </ol></p>
+ *   <li>Row 1 (48dp, {@code #17181B}): thin-stroke Back-to-Blocks button on the left;
+ *       Search, Undo (auto-dimmed when empty), Redo (auto-dimmed when empty), Save,
+ *       mlog Document Preview, and vertical-dots More menu on the right.</li>
+ *   <li>Row 2 (30dp, {@code #1B1C20}): {@code Code View > [TS]} terracotta breadcrumb on the left;
+ *       amber/red diagnostics count, {@code line:col}, instruction budget, and diagnostic
+ *       chevron on the right — all strictly single-line with zero wrapping.</li>
+ *   <li>Body: full-height edge-to-edge {@link TsCodeEditorView} on {@code #18191C} canvas.</li>
+ * </ol>
  */
 public class TsMobileEditorDialog extends Dialog{
     public interface Callbacks{
@@ -43,16 +43,14 @@ public class TsMobileEditorDialog extends Dialog{
         void onToggleGuide();
         void onUndo();
         void onRedo();
+        default boolean canUndo(){ return true; }
+        default boolean canRedo(){ return true; }
         void onAdjustLineSpacing(int deltaPercent);
         int getLineSpacingPercent();
+        default void onBeforeOpenModal(){}
+        default void onPasteClipboard(){}
+        default void onSelectAll(){}
     }
-
-    private static final Color PAGE_BG = Color.valueOf("141518");
-    private static final Color TOPBAR_BG = Color.valueOf("1c1d20");
-    private static final Color STRIP_BG = Color.valueOf("18191d");
-    private static final Color DIVIDER = Color.valueOf("2e3138");
-    private static final Color ACCENT_WARM = Color.valueOf("d4816b");
-    private static final Color MUTED = Color.valueOf("9aa1ad");
 
     private final Callbacks cb;
     private final Table editorHost = new Table();
@@ -60,11 +58,13 @@ public class TsMobileEditorDialog extends Dialog{
     private final TextButton diagBtn;
     private final Label budgetLabel;
     private final Label caretLabel;
+    private final Image undoIcon;
+    private final Image redoIcon;
 
     public TsMobileEditorDialog(Callbacks cb){
         super("", new DialogStyle(){{
             titleFont = mindustry.ui.Fonts.def;
-            background = solidDrawable(PAGE_BG);
+            background = RustwrightTheme.solid(RustwrightTheme.BG_CANVAS);
         }});
         this.cb = cb;
 
@@ -75,44 +75,63 @@ public class TsMobileEditorDialog extends Dialog{
         margin(0f);
         defaults().pad(0f);
 
-        // Row 1: Rustwright-style clean icon top bar
-        table(solidDrawable(TOPBAR_BG), topBar -> {
+        final Image[] undoHolder = new Image[1];
+        final Image[] redoHolder = new Image[1];
+
+        // Row 1: Rustwright-style thin-stroke icon top bar (48dp)
+        table(RustwrightTheme.solid(RustwrightTheme.BG_TOPBAR), topBar -> {
             topBar.left().margin(2f, 6f, 2f, 4f);
 
-            arc.scene.ui.Button backBtn = new arc.scene.ui.Button(Styles.cleart);
+            Button backBtn = new Button(Styles.cleart);
             backBtn.left().margin(0f, 4f, 0f, 8f);
-            backBtn.image(Icon.left).size(18f).color(Color.white).padRight(5f);
+            Image backImg = new Image(RustwrightTheme.icon(RustwrightTheme.Glyph.BACK));
+            backImg.setColor(RustwrightTheme.TEXT_PRIMARY);
+            backBtn.add(backImg).size(22f).padRight(5f);
             Label backLbl = new Label(L10n.text("logicsugar.ts.mode.blocks", "Blocks"), Styles.defaultLabel);
-            backLbl.setFontScale(0.88f);
-            backLbl.setColor(Color.white);
+            backLbl.setFontScale(0.86f);
+            backLbl.setColor(RustwrightTheme.TEXT_PRIMARY);
             backLbl.setWrap(false);
             backBtn.add(backLbl).left();
             backBtn.clicked(() -> {
                 if(cb != null) cb.onBackToBlocks();
             });
-            topBar.add(backBtn).height(40f).padRight(4f);
+            topBar.add(backBtn).height(42f).padRight(4f);
 
             topBar.add().growX();
 
-            topBar.button(Icon.zoomSmall, Styles.clearNonei, () -> {
+            topBar.add(iconButton(RustwrightTheme.Glyph.SEARCH, RustwrightTheme.TEXT_PRIMARY, () -> {
                 if(cb != null) cb.onToggleFind();
-            }).size(40f).padRight(2f);
-            topBar.button(Icon.left, Styles.clearNonei, () -> {
-                if(cb != null) cb.onUndo();
-            }).size(40f).padRight(2f);
-            topBar.button(Icon.rightOpen, Styles.clearNonei, () -> {
-                if(cb != null) cb.onRedo();
-            }).size(40f).padRight(2f);
-            topBar.button(Icon.save, Styles.clearNonei, () -> {
-                if(cb != null) cb.onSaveAndClose();
-            }).size(40f).padRight(2f);
-            topBar.button(Icon.list, Styles.clearNonei, this::openMoreMenu).size(40f);
-        }).growX().minWidth(0f).height(44f).row();
+            }, null)).size(36f).padRight(1f);
 
-        // Row 2: Rustwright-style breadcrumb & status strip (all single-line, zero wrapping)
+            Button undoBtn = iconButton(RustwrightTheme.Glyph.UNDO, RustwrightTheme.TEXT_PRIMARY, () -> {
+                if(cb != null) cb.onUndo();
+            }, undoHolder);
+            topBar.add(undoBtn).size(36f).padRight(1f);
+
+            Button redoBtn = iconButton(RustwrightTheme.Glyph.REDO, RustwrightTheme.TEXT_PRIMARY, () -> {
+                if(cb != null) cb.onRedo();
+            }, redoHolder);
+            topBar.add(redoBtn).size(36f).padRight(1f);
+
+            topBar.add(iconButton(RustwrightTheme.Glyph.SAVE, RustwrightTheme.TEXT_PRIMARY, () -> {
+                if(cb != null) cb.onSaveAndClose();
+            }, null)).size(36f).padRight(1f);
+
+            topBar.add(iconButton(RustwrightTheme.Glyph.DOC, RustwrightTheme.TEXT_PRIMARY, () -> {
+                if(cb != null) cb.onPreviewMlog();
+            }, null)).size(36f).padRight(1f);
+
+            topBar.add(iconButton(RustwrightTheme.Glyph.MORE, RustwrightTheme.TEXT_PRIMARY, this::openMoreMenu, null))
+                .size(36f);
+        }).growX().minWidth(0f).height(48f).row();
+
+        this.undoIcon = undoHolder[0];
+        this.redoIcon = redoHolder[0];
+
+        // Row 2: Rustwright-style breadcrumb & status strip (30dp, strictly single-line)
         langBtn = new TextButton("[TS]", Styles.cleart);
         langBtn.getLabel().setFontScale(0.82f);
-        langBtn.getLabel().setColor(ACCENT_WARM);
+        langBtn.getLabel().setColor(RustwrightTheme.ACCENT_CRUMB);
         langBtn.getLabel().setWrap(false);
         langBtn.getLabelCell().pad(0f, 4f, 0f, 4f);
         langBtn.clicked(() -> {
@@ -129,31 +148,41 @@ public class TsMobileEditorDialog extends Dialog{
         });
 
         budgetLabel = new Label("0/1000", Styles.defaultLabel);
-        budgetLabel.setFontScale(0.78f);
-        budgetLabel.setColor(MUTED);
+        budgetLabel.setFontScale(0.76f);
+        budgetLabel.setColor(RustwrightTheme.TEXT_SUBTLE);
         budgetLabel.setWrap(false);
 
         caretLabel = new Label("1:1", Styles.defaultLabel);
         caretLabel.setFontScale(0.78f);
-        caretLabel.setColor(MUTED);
+        caretLabel.setColor(RustwrightTheme.TEXT_MUTED);
         caretLabel.setWrap(false);
 
-        table(solidDrawable(STRIP_BG), strip -> {
-            strip.left().margin(0f, 10f, 0f, 10f);
+        table(RustwrightTheme.solid(RustwrightTheme.BG_STRIP), strip -> {
+            strip.left().margin(0f, 10f, 0f, 8f);
             Label crumb = new Label(L10n.text("logicsugar.ts.mode.code", "Code View") + " > ", Styles.defaultLabel);
             crumb.setFontScale(0.80f);
-            crumb.setColor(MUTED);
+            crumb.setColor(RustwrightTheme.TEXT_MUTED);
             crumb.setWrap(false);
-            strip.add(crumb).left();
-            strip.add(langBtn).height(26f).padRight(6f);
+            crumb.setEllipsis(true);
+            strip.add(crumb).left().minWidth(0f);
+            strip.add(langBtn).height(28f).padRight(6f);
             strip.add().growX();
-            strip.add(diagBtn).height(26f).padRight(8f);
-            strip.add(budgetLabel).padRight(8f);
-            strip.add(caretLabel).right();
-        }).growX().minWidth(0f).height(28f).row();
+            strip.add(diagBtn).height(28f).padRight(6f);
+            strip.add(caretLabel).padRight(8f);
+            strip.add(budgetLabel).padRight(4f);
+
+            Button diagChev = new Button(Styles.cleart);
+            Image chevImg = new Image(RustwrightTheme.icon(RustwrightTheme.Glyph.CHEVRON_UP));
+            chevImg.setColor(RustwrightTheme.ACCENT_ORANGE);
+            diagChev.add(chevImg).size(15f);
+            diagChev.clicked(() -> {
+                if(cb != null) cb.onToggleDiagnostics();
+            });
+            strip.add(diagChev).size(24f).right();
+        }).growX().minWidth(0f).height(30f).row();
 
         // Hairline divider
-        image(Tex.whiteui).color(DIVIDER).height(1f).growX().row();
+        image(Tex.whiteui).color(RustwrightTheme.DIVIDER).height(1f).growX().row();
 
         // Row 3: Full-height editor host (edge-to-edge down to y=0 / soft keyboard)
         add(editorHost).grow().minWidth(0f);
@@ -184,6 +213,29 @@ public class TsMobileEditorDialog extends Dialog{
         });
     }
 
+    private static Button iconButton(RustwrightTheme.Glyph glyph, Color tint, Runnable action, Image[] outIcon){
+        Button btn = new Button(Styles.cleart);
+        Image img = new Image(RustwrightTheme.icon(glyph));
+        img.setColor(tint);
+        if(outIcon != null && outIcon.length > 0) outIcon[0] = img;
+        btn.add(img).size(20f);
+        btn.clicked(action);
+        return btn;
+    }
+
+    @Override
+    public void act(float delta){
+        super.act(delta);
+        if(cb != null){
+            if(undoIcon != null){
+                undoIcon.setColor(cb.canUndo() ? RustwrightTheme.TEXT_PRIMARY : RustwrightTheme.ICON_DISABLED);
+            }
+            if(redoIcon != null){
+                redoIcon.setColor(cb.canRedo() ? RustwrightTheme.TEXT_PRIMARY : RustwrightTheme.ICON_DISABLED);
+            }
+        }
+    }
+
     public void attachEditor(TsCodeEditorView view){
         editorHost.clearChildren();
         if(view != null){
@@ -200,30 +252,33 @@ public class TsMobileEditorDialog extends Dialog{
     public void updateLanguage(CodeLanguage lang){
         String shortName = lang != null ? "[" + lang.displayName + "]" : "[TS]";
         langBtn.setText(shortName);
-        langBtn.getLabel().setColor(ACCENT_WARM);
+        langBtn.getLabel().setColor(RustwrightTheme.ACCENT_CRUMB);
         langBtn.invalidateHierarchy();
     }
 
     public void updateBudget(int count, int limit, boolean overBudget){
+        if(count < 0){
+            budgetLabel.setText("?/" + limit);
+            budgetLabel.setColor(RustwrightTheme.TEXT_SUBTLE);
+            return;
+        }
         budgetLabel.setText(count + "/" + limit);
         if(overBudget){
-            budgetLabel.setColor(Pal.remove);
+            budgetLabel.setColor(RustwrightTheme.ERR_RED);
         }else if(count >= (int)(limit * 0.85f)){
-            budgetLabel.setColor(Pal.accent);
+            budgetLabel.setColor(RustwrightTheme.WARN_AMBER);
         }else{
-            budgetLabel.setColor(MUTED);
+            budgetLabel.setColor(RustwrightTheme.TEXT_SUBTLE);
         }
     }
 
     public void updateDiagnostics(int errors, int warnings){
         if(errors > 0){
-            String t = L10n.text("logicsugar.ts.diag.errors", "{0} Error(s)", errors);
-            if(warnings > 0) t += " · " + L10n.text("logicsugar.ts.diag.warnings", "{0} Warn", warnings);
-            diagBtn.setText(t);
-            diagBtn.getLabel().setColor(Pal.remove);
+            diagBtn.setText(L10n.text("logicsugar.ts.diag.badge_err", "{0}E {1}W", errors, warnings));
+            diagBtn.getLabel().setColor(RustwrightTheme.ERR_RED);
         }else if(warnings > 0){
-            diagBtn.setText(L10n.text("logicsugar.ts.diag.warnings", "{0} Warn", warnings));
-            diagBtn.getLabel().setColor(Pal.accent);
+            diagBtn.setText(L10n.text("logicsugar.ts.diag.badge_warn", "{0}W", warnings));
+            diagBtn.getLabel().setColor(RustwrightTheme.WARN_AMBER);
         }else{
             diagBtn.setText(L10n.text("logicsugar.ts.diag.ok", "OK"));
             diagBtn.getLabel().setColor(Pal.heal);
@@ -237,6 +292,7 @@ public class TsMobileEditorDialog extends Dialog{
 
     private void openMoreMenu(){
         if(cb == null) return;
+        cb.onBeforeOpenModal();
         BaseDialog menu = new BaseDialog(L10n.text("logicsugar.ts.mode.code", "Code View"));
         menu.cont.defaults().size(260f, 48f).pad(4f);
         menu.cont.button(L10n.text("logicsugar.ts.guide.btn", "Guide"), Icon.bookSmall, Styles.flatBordert, () -> {
@@ -251,14 +307,27 @@ public class TsMobileEditorDialog extends Dialog{
             menu.hide();
             cb.onPreviewMlog();
         }).row();
-        menu.cont.table(Styles.black6, sp -> {
-            sp.left().margin(4f, 8f, 4f, 8f);
+        menu.cont.table(clipRow -> {
+            clipRow.defaults().size(126f, 44f).pad(2f);
+            clipRow.button(L10n.text("logicsugar.ts.sel.paste", "Paste"), Icon.pasteSmall, Styles.flatBordert, () -> {
+                menu.hide();
+                cb.onPasteClipboard();
+            });
+            clipRow.button(L10n.text("logicsugar.ts.sel.all", "Select All"), Icon.listSmall, Styles.flatBordert, () -> {
+                menu.hide();
+                cb.onSelectAll();
+            });
+        }).pad(2f).row();
+        menu.cont.table(RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 8, 1f), sp -> {
+            sp.left().margin(4f, 10f, 4f, 10f);
             Label title = new Label(L10n.text("logicsugar.ts.lineSpacing", "Line Spacing"), Styles.defaultLabel);
             title.setFontScale(0.88f);
+            title.setColor(RustwrightTheme.TEXT_PRIMARY);
             title.setWrap(false);
             sp.add(title).left().growX().padRight(6f);
-            Label valLbl = new Label(cb.getLineSpacingPercent() + "%", Styles.outlineLabel);
-            valLbl.setColor(Pal.accent);
+            Label valLbl = new Label(cb.getLineSpacingPercent() + "%", Styles.defaultLabel);
+            valLbl.setColor(RustwrightTheme.ACCENT_BLUE);
+            valLbl.setWrap(false);
             sp.button("-", Styles.flatBordert, () -> {
                 cb.onAdjustLineSpacing(-10);
                 valLbl.setText(cb.getLineSpacingPercent() + "%");
@@ -271,9 +340,5 @@ public class TsMobileEditorDialog extends Dialog{
         }).size(260f, 46f).pad(4f).row();
         menu.addCloseButton();
         menu.show();
-    }
-
-    private static Drawable solidDrawable(Color color){
-        return Tex.whiteui != null ? ((arc.scene.style.TextureRegionDrawable)Tex.whiteui).tint(color) : Styles.black9;
     }
 }
