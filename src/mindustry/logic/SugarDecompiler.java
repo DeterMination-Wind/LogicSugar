@@ -1175,17 +1175,20 @@ public final class SugarDecompiler{
      * the prologue and the frame parses only the body between them.
      */
     private static final class UnitForItem extends Item{
-        final String count, type, variable;
+        final String count, type, variable, mode;
         BlockEndItem end;
-        UnitForItem(int from, int to, String count, String type, String variable){
+        UnitForItem(int from, int to, String count, String type, String variable, String mode){
             super(from, to);
             this.count = count;
             this.type = type;
             this.variable = variable;
+            this.mode = mode == null ? "normal" : mode;
         }
         @Override void write(StringBuilder out, Emitter emitter){
             out.append("unitfor ").append(count).append(' ').append(type).append(' ')
-                .append(variable).append(' ').append(emitter.itemSlot(end)).append('\n');
+                .append(variable).append(' ').append(emitter.itemSlot(end));
+            if(!"normal".equals(mode)) out.append(' ').append(mode);
+            out.append('\n');
         }
         @Override int priority(){ return 20; }
     }
@@ -1341,7 +1344,7 @@ public final class SugarDecompiler{
          * ({@code unitbind}/{@code unitnext}/{@code unitfree}), while a {@code unitfor} head is
          * written from the three operand fields.
          */
-        String unitCard = "", unitCount = "", unitType = "", unitVariable = "";
+        String unitCard = "", unitCount = "", unitType = "", unitVariable = "", unitMode = "normal";
 
         double recoveryLoss(){
             // Unit cards are matched against the compiler's own private names, i.e. the shape is
@@ -1805,14 +1808,17 @@ public final class SugarDecompiler{
          * failing the gate would cost the program every structure the generic pass recovered.</p>
          */
         private Frame tryUnitCard(int at, int limit){
-            if(!unitCards || at + 4 > limit) return null;
-            if(!unitLine(at, "op", "mul", "__ls_ub_uid", "@thisx", "100000")) return null;
-            if(!unitLine(at + 1, "op", "add", "__ls_ub_uid", "__ls_ub_uid", "@thisy")) return null;
-            if(!unitLine(at + 2, "op", "add", "__ls_ub_uid", "__ls_ub_uid", "1")) return null;
+            if(!unitCards || at + 6 > limit) return null;
+            if(!unitLine(at, "op", "floor", "__ls_ub_x", "@thisx", "0")) return null;
+            if(!unitLine(at + 1, "op", "mul", "__ls_ub_uid", "__ls_ub_x", "1000")) return null;
+            if(!unitLine(at + 2, "op", "floor", "__ls_ub_y", "@thisy", "0")) return null;
+            if(!unitLine(at + 3, "op", "add", "__ls_ub_uid", "__ls_ub_uid", "__ls_ub_y")) return null;
+            if(!unitLine(at + 4, "op", "add", "__ls_ub_uid", "__ls_ub_uid", "1")) return null;
 
-            Statement head = program.statements.get(at + 3);
+            Statement head = program.statements.get(at + 5);
             if(head.kind().equals("ubind")) return unitFreeFrame(at, limit);
-            if(unitTempIndex(at + 3, 1, "n") != null) return unitForFrame(at, limit);
+            if(unitTempIndex(at + 5, 1, "i") != null) return unitForTableFrame(at, limit);
+            if(unitTempIndex(at + 5, 1, "n") != null) return unitForFrame(at, limit);
             if(head.kind().equals("jump")){
                 Frame next = unitNextFrame(at, limit);
                 return next != null ? next : unitBindFrame(at, limit);
@@ -1820,200 +1826,211 @@ public final class SugarDecompiler{
             return null;
         }
 
-        /**
-         * {@code unitfree}: bind the variable, clear the processor's flag and logic control, drop
-         * the variable. The region falls through to the card's own end label.
-         */
+        private String matchCandidateMode(int at, int limit, String flag, String ctrl, int reject, int[] outNext){
+            if(at + 2 <= limit
+                && unitLine(at, "sensor", ctrl, "@unit", "@controlled")
+                && unitJump(at + 1, reject, "greaterThan", ctrl, "1")){
+                outNext[0] = at + 2;
+                return "force";
+            }
+            if(at + 5 <= limit
+                && unitJump(at, reject, "notEqual", flag, "0")
+                && unitLine(at + 1, "sensor", ctrl, "@unit", "@controlled")
+                && unitLine(at + 3, "sensor", flag, "@unit", "@flag")
+                && unitJump(at + 4, reject, "notEqual", flag, "0")){
+                if(unitJump(at + 2, reject, "greaterThan", ctrl, "1")){
+                    outNext[0] = at + 5;
+                    return "normal";
+                }
+                if(unitJump(at + 2, reject, "notEqual", ctrl, "0")){
+                    outNext[0] = at + 5;
+                    return "strict";
+                }
+            }
+            return null;
+        }
+
+        private static String modeSuffix(String mode){
+            return (mode == null || "normal".equals(mode)) ? "" : (" " + mode);
+        }
+
         private Frame unitFreeFrame(int at, int limit){
-            int end = at + 12;
+            int b = at + 5;
+            int end = b + 9;
             if(end > limit) return null;
-            String index = unitTempIndex(at + 5, 1, "d");
+            String index = unitTempIndex(b + 2, 1, "d");
             if(!unitIndexMatches(index)) return null;
             String dead = unitTemp("d", index), flag = unitTemp("f", index);
-            String variable = program.statements.get(at + 3).token(1);
+            String variable = program.statements.get(b).token(1);
             if(!unitOperand(variable)) return null;
-            boolean ok = unitLine(at + 3, "ubind", variable)
-                && unitJump(at + 4, end, "equal", "@unit", "null")
-                && unitLine(at + 5, "sensor", dead, "@unit", "@dead")
-                && unitJump(at + 6, end, "notEqual", dead, "0")
-                && unitLine(at + 7, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 8, end, "notEqual", flag, "__ls_ub_uid")
-                && unitLine(at + 9, "ucontrol", "flag", "0", "0", "0", "0", "0")
-                && unitLine(at + 10, "ucontrol", "unbind", "0", "0", "0", "0", "0")
-                && unitLine(at + 11, "set", variable, "null");
+            boolean ok = unitLine(b, "ubind", variable)
+                && unitJump(b + 1, end, "equal", "@unit", "null")
+                && unitLine(b + 2, "sensor", dead, "@unit", "@dead")
+                && unitJump(b + 3, end, "notEqual", dead, "0")
+                && unitLine(b + 4, "sensor", flag, "@unit", "@flag")
+                && unitJump(b + 5, end, "notEqual", flag, "__ls_ub_uid")
+                && unitLine(b + 6, "ucontrol", "flag", "0", "0", "0", "0", "0")
+                && unitLine(b + 7, "ucontrol", "unbind", "0", "0", "0", "0", "0")
+                && unitLine(b + 8, "set", variable, "null");
             return ok ? unitCardFrame(at, end, "unitfree " + variable) : null;
         }
 
-        /**
-         * {@code unitbind}: claim one unit of the type, or rebind one that already wears the
-         * processor's flag. The region ends at the label both outcomes jump to.
-         */
         private Frame unitBindFrame(int at, int limit){
-            String index = unitTempIndex(at + 3, 3, "h");
+            int b = at + 5;
+            String index = unitTempIndex(b, 3, "h");
             if(!unitIndexMatches(index)) return null;
             String hold = unitTemp("h", index), flag = unitTemp("f", index), dead = unitTemp("d", index),
                 ctrl = unitTemp("c", index), anchor = unitTemp("a", index), steps = unitTemp("s", index);
-            int scan = at + 11, lost = at + 10, loop = at + 13, keep = at + 20,
-                take = at + 39, fail = at + 42, end = at + 44;
+            int scan = b + 8, lost = b + 7, loop = b + 10, keep = b + 17;
+            if(keep + 6 > limit) return null;
+            int[] next = new int[1];
+            String mode = matchCandidateMode(keep + 4, limit, flag, ctrl, loop, next);
+            if(mode == null) return null;
+            int claimAt = next[0];
+            int take = claimAt + 10, fail = take + 3, end = fail + 2;
             if(end > limit) return null;
-            String type = program.statements.get(at + 15).token(1);
-            String variable = program.statements.get(at + 39).token(1);
+            String type = program.statements.get(b + 12).token(1);
+            String variable = program.statements.get(take).token(1);
             if(!unitOperand(variable)) return null;
-            boolean ok = unitJump(at + 3, scan, "equal", hold, "null")
-                && unitLine(at + 4, "ubind", hold)
-                && unitJump(at + 5, lost, "equal", "@unit", "null")
-                && unitLine(at + 6, "sensor", dead, "@unit", "@dead")
-                && unitJump(at + 7, lost, "notEqual", dead, "0")
-                && unitLine(at + 8, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 9, take, "equal", flag, "__ls_ub_uid")
-                && unitLine(at + 10, "set", hold, "null")
-                && unitLine(at + 11, "set", steps, "0")
-                && unitLine(at + 12, "set", anchor, "null")
-                && unitLine(at + 13, "op", "add", steps, steps, "1")
-                && unitJump(at + 14, fail, "greaterThan", steps, "8192")
-                && unitLine(at + 15, "ubind", type)
-                && unitJump(at + 16, fail, "equal", "@unit", "null")
-                && unitJump(at + 17, fail, "equal", "@unit", anchor)
-                && unitJump(at + 18, keep, "notEqual", anchor, "null")
-                && unitLine(at + 19, "set", anchor, "@unit")
-                && unitLine(at + 20, "sensor", dead, "@unit", "@dead")
-                && unitJump(at + 21, loop, "notEqual", dead, "0")
-                && unitLine(at + 22, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 23, take, "equal", flag, "__ls_ub_uid")
-                && unitJump(at + 24, loop, "notEqual", flag, "0")
-                && unitLine(at + 25, "sensor", ctrl, "@unit", "@controlled")
-                && unitJump(at + 26, loop, "notEqual", ctrl, "0")
-                && unitLine(at + 27, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 28, loop, "notEqual", flag, "0")
-                && unitClaim(at + 29, index, loop)
-                && unitLine(at + 39, "set", variable, "@unit")
-                && unitLine(at + 40, "set", hold, "@unit")
-                && unitJump(at + 41, end, "always", "x", "false")
-                && unitLine(at + 42, "set", variable, "null")
-                && unitLine(at + 43, "set", hold, "null");
-            return ok ? unitCardFrame(at, end, "unitbind " + type + " " + variable) : null;
+            boolean ok = unitJump(b, scan, "equal", hold, "null")
+                && unitLine(b + 1, "ubind", hold)
+                && unitJump(b + 2, lost, "equal", "@unit", "null")
+                && unitLine(b + 3, "sensor", dead, "@unit", "@dead")
+                && unitJump(b + 4, lost, "notEqual", dead, "0")
+                && unitLine(b + 5, "sensor", flag, "@unit", "@flag")
+                && unitJump(b + 6, take, "strictEqual", flag, "__ls_ub_uid")
+                && unitLine(b + 7, "set", hold, "null")
+                && unitLine(b + 8, "set", steps, "0")
+                && unitLine(b + 9, "set", anchor, "null")
+                && unitLine(b + 10, "op", "add", steps, steps, "1")
+                && unitJump(b + 11, fail, "greaterThan", steps, "8192")
+                && unitLine(b + 12, "ubind", type)
+                && unitJump(b + 13, fail, "equal", "@unit", "null")
+                && unitJump(b + 14, fail, "equal", "@unit", anchor)
+                && unitJump(b + 15, keep, "notEqual", anchor, "null")
+                && unitLine(b + 16, "set", anchor, "@unit")
+                && unitLine(b + 17, "sensor", dead, "@unit", "@dead")
+                && unitJump(b + 18, loop, "notEqual", dead, "0")
+                && unitLine(b + 19, "sensor", flag, "@unit", "@flag")
+                && unitJump(b + 20, take, "strictEqual", flag, "__ls_ub_uid")
+                && unitClaim(claimAt, index, loop)
+                && unitLine(take, "set", variable, "@unit")
+                && unitLine(take + 1, "set", hold, "@unit")
+                && unitJump(take + 2, end, "always", "x", "false")
+                && unitLine(fail, "set", variable, "null")
+                && unitLine(fail + 1, "set", hold, "null");
+            return ok ? unitCardFrame(at, end, "unitbind " + type + " " + variable + modeSuffix(mode)) : null;
         }
 
-        /**
-         * {@code unitnext}: the same scan loop without accepting a unit that already wears our
-         * flag during the scan. It does keep a one-shot confirmation branch for the unit claimed
-         * on the previous entry, and clears {@code held} when it assigns, so the next call scans
-         * again instead of sticking to the same unit like {@code unitbind}.
-         */
         private Frame unitNextFrame(int at, int limit){
-            String index = unitTempIndex(at + 3, 3, "h");
+            int b = at + 5;
+            String index = unitTempIndex(b, 3, "h");
             if(!unitIndexMatches(index)) return null;
             String hold = unitTemp("h", index), flag = unitTemp("f", index), dead = unitTemp("d", index),
                 ctrl = unitTemp("c", index), anchor = unitTemp("a", index), steps = unitTemp("s", index);
-            int scan = at + 11, lost = at + 10, loop = at + 13, keep = at + 20,
-                take = at + 38, fail = at + 41, end = at + 43;
+            int scan = b + 8, lost = b + 7, loop = b + 10, keep = b + 17;
+            if(keep + 6 > limit) return null;
+            int[] next = new int[1];
+            String mode = matchCandidateMode(keep + 4, limit, flag, ctrl, loop, next);
+            if(mode == null) return null;
+            int claimAt = next[0];
+            int take = claimAt + 10, fail = take + 3, end = fail + 2;
             if(end > limit) return null;
-            String type = program.statements.get(at + 15).token(1);
-            String variable = program.statements.get(at + 38).token(1);
+            String type = program.statements.get(b + 12).token(1);
+            String variable = program.statements.get(take).token(1);
             if(!unitOperand(variable)) return null;
-            boolean ok = unitJump(at + 3, scan, "equal", hold, "null")
-                && unitLine(at + 4, "ubind", hold)
-                && unitJump(at + 5, lost, "equal", "@unit", "null")
-                && unitLine(at + 6, "sensor", dead, "@unit", "@dead")
-                && unitJump(at + 7, lost, "notEqual", dead, "0")
-                && unitLine(at + 8, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 9, take, "equal", flag, "__ls_ub_uid")
-                && unitLine(at + 10, "set", hold, "null")
-                && unitLine(at + 11, "set", steps, "0")
-                && unitLine(at + 12, "set", anchor, "null")
-                && unitLine(at + 13, "op", "add", steps, steps, "1")
-                && unitJump(at + 14, fail, "greaterThan", steps, "8192")
-                && unitLine(at + 15, "ubind", type)
-                && unitJump(at + 16, fail, "equal", "@unit", "null")
-                && unitJump(at + 17, fail, "equal", "@unit", anchor)
-                && unitJump(at + 18, keep, "notEqual", anchor, "null")
-                && unitLine(at + 19, "set", anchor, "@unit")
-                && unitLine(at + 20, "sensor", dead, "@unit", "@dead")
-                && unitJump(at + 21, loop, "notEqual", dead, "0")
-                && unitLine(at + 22, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 23, loop, "notEqual", flag, "0")
-                && unitLine(at + 24, "sensor", ctrl, "@unit", "@controlled")
-                && unitJump(at + 25, loop, "notEqual", ctrl, "0")
-                && unitLine(at + 26, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 27, loop, "notEqual", flag, "0")
-                && unitClaim(at + 28, index, loop)
-                && unitLine(at + 38, "set", variable, "@unit")
-                && unitLine(at + 39, "set", hold, "null")
-                && unitJump(at + 40, end, "always", "x", "false")
-                && unitLine(at + 41, "set", variable, "null")
-                && unitLine(at + 42, "set", hold, "null");
-            return ok ? unitCardFrame(at, end, "unitnext " + type + " " + variable) : null;
+            boolean ok = unitJump(b, scan, "equal", hold, "null")
+                && unitLine(b + 1, "ubind", hold)
+                && unitJump(b + 2, lost, "equal", "@unit", "null")
+                && unitLine(b + 3, "sensor", dead, "@unit", "@dead")
+                && unitJump(b + 4, lost, "notEqual", dead, "0")
+                && unitLine(b + 5, "sensor", flag, "@unit", "@flag")
+                && unitJump(b + 6, take, "strictEqual", flag, "__ls_ub_uid")
+                && unitLine(b + 7, "set", hold, "null")
+                && unitLine(b + 8, "set", steps, "0")
+                && unitLine(b + 9, "set", anchor, "null")
+                && unitLine(b + 10, "op", "add", steps, steps, "1")
+                && unitJump(b + 11, fail, "greaterThan", steps, "8192")
+                && unitLine(b + 12, "ubind", type)
+                && unitJump(b + 13, fail, "equal", "@unit", "null")
+                && unitJump(b + 14, fail, "equal", "@unit", anchor)
+                && unitJump(b + 15, keep, "notEqual", anchor, "null")
+                && unitLine(b + 16, "set", anchor, "@unit")
+                && unitLine(b + 17, "sensor", dead, "@unit", "@dead")
+                && unitJump(b + 18, loop, "notEqual", dead, "0")
+                && unitLine(b + 19, "sensor", flag, "@unit", "@flag")
+                && unitJump(b + 20, loop, "strictEqual", flag, "__ls_ub_uid")
+                && unitClaim(claimAt, index, loop)
+                && unitLine(take, "set", variable, "@unit")
+                && unitLine(take + 1, "set", hold, "null")
+                && unitJump(take + 2, end, "always", "x", "false")
+                && unitLine(fail, "set", variable, "null")
+                && unitLine(fail + 1, "set", hold, "null");
+            return ok ? unitCardFrame(at, end, "unitnext " + type + " " + variable + modeSuffix(mode)) : null;
         }
 
-        /**
-         * {@code unitfor}: the two-phase scan loop, the shared claim protocol, and the author's
-         * body between the delivered unit and the loop's own step. The block's tail (the step
-         * and the back edge) regenerates from the card, so the frame owns it while {@code break}
-         * and {@code continue} inside the body keep targeting the card's exit and step.
-         */
         private Frame unitForFrame(int at, int limit){
-            String index = unitTempIndex(at + 3, 1, "n");
+            int b = at + 5;
+            String index = unitTempIndex(b, 1, "n");
             if(!unitIndexMatches(index)) return null;
             String seen = unitTemp("n", index), phase = unitTemp("p", index), owned = unitTemp("o", index),
                 anchor = unitTemp("a", index), steps = unitTemp("s", index), room = unitTemp("r", index),
-                hold = unitTemp("h", index), flag = unitTemp("f", index), dead = unitTemp("d", index),
-                ctrl = unitTemp("c", index);
-            int scan = at + 8, mark = at + 15, keep = at + 16, ours = at + 40,
-                countLabel = at + 43, give = at + 52, wrap = at + 45;
+                flag = unitTemp("f", index), dead = unitTemp("d", index), ctrl = unitTemp("c", index);
+            int scan = b + 5, mark = b + 12, keep = b + 13;
+            if(keep + 6 > limit) return null;
+            int[] next = new int[1];
+            String mode = matchCandidateMode(keep + 5, limit, flag, ctrl, scan, next);
+            if(mode == null) return null;
+            int limCheck = next[0];
+            int claimAt = limCheck + 2;
+            int ours = claimAt + 12, countLabel = ours + 3, wrap = countLabel + 2, give = wrap + 7;
             if(give + 1 > limit) return null;
-            Statement guard = program.statements.get(at + 9);
+            Statement guard = program.statements.get(b + 6);
             int after = guard.target;
-            // The block's own tail follows the body immediately: the step, the back edge, and
-            // then the label the card's guard jumps to. Anything else is not this lowering.
             int step = after - 2;
             if(after <= give + 2 || after > limit || step < give + 1) return null;
             Statement back = program.statements.get(step + 1);
             if(!back.isAlways() || back.target != scan) return null;
 
-            String type = program.statements.get(at + 10).token(1);
-            String count = program.statements.get(at + 26).token(4);
+            String type = program.statements.get(b + 7).token(1);
+            String count = program.statements.get(limCheck).token(4);
             String variable = program.statements.get(give).token(1);
             if(!unitOperand(variable)) return null;
-            boolean ok = unitLine(at + 3, "set", seen, "0")
-                && unitLine(at + 4, "set", phase, "0")
-                && unitLine(at + 5, "set", owned, "0")
-                && unitLine(at + 6, "set", anchor, "null")
-                && unitLine(at + 7, "set", steps, "0")
-                && unitLine(at + 8, "op", "add", steps, steps, "1")
-                && unitJump(at + 9, after, "greaterThan", steps, "8192")
-                && unitLine(at + 10, "ubind", type)
-                && unitJump(at + 11, wrap, "equal", "@unit", "null")
-                && unitJump(at + 12, mark, "equal", anchor, "null")
-                && unitJump(at + 13, wrap, "equal", "@unit", anchor)
-                && unitJump(at + 14, keep, "always", "x", "false")
-                && unitLine(at + 15, "set", anchor, "@unit")
-                && unitLine(at + 16, "sensor", dead, "@unit", "@dead")
-                && unitJump(at + 17, scan, "notEqual", dead, "0")
-                && unitLine(at + 18, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 19, ours, "equal", flag, "__ls_ub_uid")
-                && unitJump(at + 20, scan, "equal", phase, "0")
-                && unitJump(at + 21, scan, "notEqual", flag, "0")
-                && unitLine(at + 22, "sensor", ctrl, "@unit", "@controlled")
-                && unitJump(at + 23, scan, "notEqual", ctrl, "0")
-                && unitLine(at + 24, "sensor", flag, "@unit", "@flag")
-                && unitJump(at + 25, scan, "notEqual", flag, "0")
-                && unitJump(at + 26, scan, "greaterThanEq", seen, count)
-                && unitJump(at + 27, scan, "lessThanEq", room, "0")
-                && unitClaim(at + 28, index, scan)
-                && unitLine(at + 38, "op", "sub", room, room, "1")
-                && unitJump(at + 39, give, "always", "x", "false")
-                && unitJump(at + 40, countLabel, "equal", phase, "0")
-                && unitJump(at + 41, scan, "greaterThanEq", seen, count)
-                && unitJump(at + 42, give, "always", "x", "false")
-                && unitLine(at + 43, "op", "add", owned, owned, "1")
-                && unitJump(at + 44, scan, "always", "x", "false")
-                && unitJump(at + 45, after, "notEqual", phase, "0")
-                && unitLine(at + 46, "set", phase, "1")
-                && unitLine(at + 47, "set", seen, "0")
-                && unitLine(at + 48, "set", steps, "0")
-                && unitLine(at + 49, "op", "sub", room, count, owned)
-                && unitJump(at + 50, scan, "equal", "@unit", "null")
-                && unitJump(at + 51, keep, "always", "x", "false")
+            boolean ok = unitLine(b, "set", seen, "0")
+                && unitLine(b + 1, "set", phase, "0")
+                && unitLine(b + 2, "set", owned, "0")
+                && unitLine(b + 3, "set", anchor, "null")
+                && unitLine(b + 4, "set", steps, "0")
+                && unitLine(b + 5, "op", "add", steps, steps, "1")
+                && unitJump(b + 6, after, "greaterThan", steps, "8192")
+                && unitLine(b + 7, "ubind", type)
+                && unitJump(b + 8, wrap, "equal", "@unit", "null")
+                && unitJump(b + 9, mark, "equal", anchor, "null")
+                && unitJump(b + 10, wrap, "equal", "@unit", anchor)
+                && unitJump(b + 11, keep, "always", "x", "false")
+                && unitLine(b + 12, "set", anchor, "@unit")
+                && unitLine(b + 13, "sensor", dead, "@unit", "@dead")
+                && unitJump(b + 14, scan, "notEqual", dead, "0")
+                && unitLine(b + 15, "sensor", flag, "@unit", "@flag")
+                && unitJump(b + 16, ours, "strictEqual", flag, "__ls_ub_uid")
+                && unitJump(b + 17, scan, "equal", phase, "0")
+                && unitJump(limCheck, scan, "greaterThanEq", seen, count)
+                && unitJump(limCheck + 1, scan, "lessThanEq", room, "0")
+                && unitClaim(claimAt, index, scan)
+                && unitLine(claimAt + 10, "op", "sub", room, room, "1")
+                && unitJump(claimAt + 11, give, "always", "x", "false")
+                && unitJump(ours, countLabel, "equal", phase, "0")
+                && unitJump(ours + 1, scan, "greaterThanEq", seen, count)
+                && unitJump(ours + 2, give, "always", "x", "false")
+                && unitLine(countLabel, "op", "add", owned, owned, "1")
+                && unitJump(countLabel + 1, scan, "always", "x", "false")
+                && unitJump(wrap, after, "notEqual", phase, "0")
+                && unitLine(wrap + 1, "set", phase, "1")
+                && unitLine(wrap + 2, "set", seen, "0")
+                && unitLine(wrap + 3, "set", steps, "0")
+                && unitLine(wrap + 4, "op", "sub", room, count, owned)
+                && unitJump(wrap + 5, scan, "equal", "@unit", "null")
+                && unitJump(wrap + 6, keep, "always", "x", "false")
                 && unitLine(give, "set", variable, "@unit")
                 && unitLine(step, "op", "add", seen, seen, "1");
             if(!ok) return null;
@@ -2029,18 +2046,119 @@ public final class SugarDecompiler{
             frame.unitCount = count;
             frame.unitType = type;
             frame.unitVariable = variable;
+            frame.unitMode = mode;
             return frame;
         }
 
-        /** The flag claim every unit card shares: write the flag, end the pass, then let the
-         *  card's next entry re-read it. The lowering keeps four `end`s (only the first is
-         *  reachable) as part of the fixed shape that inference matches. */
+        private Frame unitForTableFrame(int at, int limit){
+            int b = at + 5;
+            String index = unitTempIndex(b, 1, "i");
+            if(!unitIndexMatches(index)) return null;
+            String idx = unitTemp("i", index), off = unitTemp("o", index), cd = unitTemp("k", index),
+                anchor = unitTemp("a", index), steps = unitTemp("s", index),
+                flag = unitTemp("f", index), dead = unitTemp("d", index), ctrl = unitTemp("c", index);
+            int disp = b + 1;
+            if(disp + 4 > limit) return null;
+            if(!unitLine(b, "set", idx, "0")
+                || !unitLine(disp, "op", "mul", off, idx, "2")
+                || !unitLine(disp + 1, "op", "add", "@counter", "@counter", off)){
+                return null;
+            }
+            int firstJump = disp + 3;
+            if(firstJump >= limit) return null;
+            int check = program.statements.get(firstJump).target;
+            int table1Start = disp + 2;
+            if(check <= table1Start || (check - table1Start) % 2 != 0) return null;
+            int count = (check - table1Start) / 2;
+            if(count < 1 || count > 16 || check + 18 > limit) return null;
+            for(int k = 0; k < count; k++){
+                String slot = "__ls_ub_u_" + unitPrefix + index + "_" + k;
+                if(!unitLine(table1Start + k * 2, "ubind", slot)
+                    || !unitJump(table1Start + k * 2 + 1, check, "always", "x", "false")){
+                    return null;
+                }
+            }
+            int refill = check + 5;
+            int step = program.statements.get(refill).target;
+            if(step <= refill + 20 || step + 2 > limit) return null;
+            int after = step + 2;
+            if(!unitLine(step, "op", "add", idx, idx, "1")
+                || !unitJump(step + 1, disp, "lessThan", idx, Integer.toString(count))){
+                return null;
+            }
+            int scan = refill + 3, keep = scan + 7;
+            int scanFail = program.statements.get(scan + 1).target;
+            if(scanFail <= keep + 5 || scanFail + 3 > step) return null;
+            int[] next = new int[1];
+            String mode = matchCandidateMode(keep + 4, limit, flag, ctrl, scan, next);
+            if(mode == null) return null;
+            int claimAt = next[0];
+            int writeHead = claimAt + 11;
+            int table2Start = writeHead + 2;
+            int deliver = scanFail + 2;
+            if(table2Start + count * 2 != scanFail || deliver + 1 > step) return null;
+            String type = program.statements.get(scan + 2).token(1);
+            String variable = program.statements.get(deliver).token(1);
+            if(!unitOperand(variable)) return null;
+
+            boolean ok = unitJump(check, refill, "equal", "@unit", "null")
+                && unitLine(check + 1, "sensor", dead, "@unit", "@dead")
+                && unitJump(check + 2, refill, "notEqual", dead, "0")
+                && unitLine(check + 3, "sensor", flag, "@unit", "@flag")
+                && unitJump(check + 4, deliver, "strictEqual", flag, "__ls_ub_uid")
+                && unitJump(refill, step, "greaterThan", cd, "@time")
+                && unitLine(refill + 1, "set", steps, "0")
+                && unitLine(refill + 2, "set", anchor, "null")
+                && unitLine(scan, "op", "add", steps, steps, "1")
+                && unitJump(scan + 1, scanFail, "greaterThan", steps, "8192")
+                && unitLine(scan + 2, "ubind", type)
+                && unitJump(scan + 3, scanFail, "equal", "@unit", "null")
+                && unitJump(scan + 4, scanFail, "equal", "@unit", anchor)
+                && unitJump(scan + 5, keep, "notEqual", anchor, "null")
+                && unitLine(scan + 6, "set", anchor, "@unit")
+                && unitLine(keep, "sensor", dead, "@unit", "@dead")
+                && unitJump(keep + 1, scan, "notEqual", dead, "0")
+                && unitLine(keep + 2, "sensor", flag, "@unit", "@flag")
+                && unitJump(keep + 3, scan, "strictEqual", flag, "__ls_ub_uid")
+                && unitClaim(claimAt, index, scan)
+                && unitLine(claimAt + 10, "set", cd, "0")
+                && unitLine(writeHead, "op", "mul", off, idx, "2")
+                && unitLine(writeHead + 1, "op", "add", "@counter", "@counter", off)
+                && unitLine(scanFail, "op", "add", cd, "@time", "500")
+                && unitJump(scanFail + 1, step, "always", "x", "false")
+                && unitLine(deliver, "set", variable, "@unit");
+            if(!ok) return null;
+            for(int k = 0; k < count; k++){
+                String slot = "__ls_ub_u_" + unitPrefix + index + "_" + k;
+                if(!unitLine(table2Start + k * 2, "set", slot, "@unit")
+                    || !unitJump(table2Start + k * 2 + 1, deliver, "always", "x", "false")){
+                    return null;
+                }
+            }
+
+            Frame frame = new Frame();
+            frame.kind = Frame.Kind.UNIT_FOR;
+            frame.start = at;
+            frame.bodyStart = deliver + 1;
+            frame.bodyEnd = step;
+            frame.exit = after;
+            frame.resume = after;
+            frame.continueTarget = step;
+            frame.unitCount = Integer.toString(count);
+            frame.unitType = type;
+            frame.unitVariable = variable;
+            frame.unitMode = mode;
+            return frame;
+        }
+
         private boolean unitClaim(int at, String index, int reject){
-            String hold = unitTemp("h", index), flag = unitTemp("f", index);
+            String hold = unitTemp("h", index), flag = unitTemp("f", index), tVar = unitTemp("t", index);
             return unitLine(at, "set", hold, "@unit")
                 && unitLine(at + 1, "ucontrol", "flag", "__ls_ub_uid", "0", "0", "0", "0")
-                && unitLine(at + 2, "end") && unitLine(at + 3, "end")
-                && unitLine(at + 4, "end") && unitLine(at + 5, "end")
+                && unitLine(at + 2, "set", tVar, "@time")
+                && unitJump(at + 3, at + 3, "equal", "@time", tVar)
+                && unitLine(at + 4, "set", tVar, "@time")
+                && unitJump(at + 5, at + 5, "equal", "@time", tVar)
                 && unitLine(at + 6, "ubind", hold)
                 && unitJump(at + 7, reject, "equal", "@unit", "null")
                 && unitLine(at + 8, "sensor", flag, "@unit", "@flag")
@@ -2680,7 +2798,7 @@ public final class SugarDecompiler{
                     // item covers it and the frame parses only the author's body. Break and
                     // continue inside the body keep the card's own exit and step targets.
                     UnitForItem header = new UnitForItem(frame.start, frame.bodyStart - 1,
-                        frame.unitCount, frame.unitType, frame.unitVariable);
+                        frame.unitCount, frame.unitType, frame.unitVariable, frame.unitMode);
                     items.add(header);
                     parseRange(frame.bodyStart, frame.bodyEnd, new Context(frame.exit, frame.continueTarget, parent));
                     BlockEndItem end = new BlockEndItem(frame.exit);

@@ -60,9 +60,9 @@ public final class TsCaretContext{
             wordStart--;
         }
 
-        // Check for @-prefixed token (including hyphenated like @silicon-sm)
-        int atScan = wordStart;
-        while(atScan > 0 && (isIdentChar(source.charAt(atScan - 1)) || source.charAt(atScan - 1) == '-')){
+        // Check for @-prefixed token (including hyphenated like @copper-wall and Chinese queries like @黑沙)
+        int atScan = caret;
+        while(atScan > 0 && (isIdentChar(source.charAt(atScan - 1)) || source.charAt(atScan - 1) == '-' || Character.isLetter(source.charAt(atScan - 1)))){
             atScan--;
         }
         if(atScan > 0 && source.charAt(atScan - 1) == '@'){
@@ -110,10 +110,17 @@ public final class TsCaretContext{
         int end = dotPos;
         while(end > 0 && (source.charAt(end - 1) == ' ' || source.charAt(end - 1) == '\t')) end--;
         int start = end;
-        while(start > 0 && (isIdentChar(source.charAt(start - 1)) || source.charAt(start - 1) == '@' || source.charAt(start - 1) == '-')){
-            start--;
+        while(start > 0){
+            char ch = source.charAt(start - 1);
+            if(isIdentChar(ch) || ch == '@' || ch == '-' || ch == '.'){
+                start--;
+            }else{
+                break;
+            }
         }
-        return source.substring(start, end);
+        String raw = source.substring(start, end);
+        while(raw.startsWith(".")) raw = raw.substring(1);
+        return raw;
     }
 
     private static boolean looksLikeTypeColon(String source, int colonPos){

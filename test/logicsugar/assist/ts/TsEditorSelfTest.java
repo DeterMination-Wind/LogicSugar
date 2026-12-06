@@ -32,6 +32,7 @@ public final class TsEditorSelfTest{
         testReviewRegressions();
         testCppAndPythonStyles();
         testReleaseAuditRegressions();
+        testDualJavaSourceAndLogicSyntax();
         testMobileImeBridgeDecisions();
 
 
@@ -593,6 +594,281 @@ public final class TsEditorSelfTest{
         // B-10: // in Sugar expr must not become TS line comment
         String cleanExpr = TsExprBridge.fromSugarExpr("a // 2 == 1");
         assertTrue(!cleanExpr.contains("//"), "fromSugarExpr leaked // comment: " + cleanExpr);
+    }
+
+    private static void testDualJavaSourceAndLogicSyntax(){
+        TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+
+        // 1. Mixed Java-source + classic Logic syntax in the same program compiles cleanly to vanilla mlog
+        String mixed = ""
+            + "let u: Unit = @unit;\n"
+            + "let b: Building = vault1;\n"
+            + "let vx = u.vel.x;\n"
+            + "let vy = u.vel.y;\n"
+            + "let carried = u.stack.amount;\n"
+            + "let itemType: Item = u.stack.item;\n"
+            + "let hs = u.hitSize;\n"
+            + "let mx = u.mineTile.x;\n"
+            + "let cap = u.type.itemCapacity;\n"
+            + "let pcnt = u.payloads.size;\n"
+            + "let tid = u.team.id;\n"
+            + "let flying = u.isFlying();\n"
+            + "let alive = u.isValid();\n"
+            + "let flyLogic = u.flying;\n"
+            + "let totalItems = b.items.total();\n"
+            + "let copperCount = b.items.get(@copper);\n"
+            + "let blk: Block = b.block;\n"
+            + "b.enabled = false;\n"
+            + "b.configure(@copper);\n"
+            + "b.shoot(10, 20, true);\n"
+            + "if (u.isFlying()) { @unit.flag(42); }\n"
+            + "@unit.move(10, 20);\n"
+            + "let near = @unit.within(10, 20, 4);\n"
+            + "control.enabled(b, 1);\n";
+
+        TsDiagnosticsEngine.DeepResult res = TsBridge.compile(mixed, aCtx, cCtx);
+        assertTrue(res.canSave(), "Mixed Java-source + Logic compile failed: " + res.allDiagnostics);
+        String sugar = res.sugarCode;
+        assertTrue(sugar.contains("sensor vx u @velocityX"), "u.vel.x lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor vy u @velocityY"), "u.vel.y lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor carried u @totalItems"), "u.stack.amount lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor itemType u @firstItem"), "u.stack.item lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor hs u @size"), "u.hitSize lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor mx u @mineX"), "u.mineTile.x lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor cap u @itemCapacity"), "u.type.itemCapacity lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor pcnt u @payloadCount"), "u.payloads.size lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor tid u @team"), "u.team.id lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor flying u @flying"), "u.isFlying() lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("u @dead") && sugar.contains("op strictEqual alive "), "u.isValid() lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor flyLogic u @flying"), "Classic u.flying lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor totalItems b @totalItems"), "b.items.total() lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("sensor copperCount b @copper"), "b.items.get(@copper) lowering failed:\n" + sugar);
+
+        // Item/liquid direct sensor property (e.g. let sen = vault1.copper;) must compile & save cleanly
+        // Hyphenated variables (a-if) & Mindustry building names (memory-cell1, item-source1, logic-display1)
+        // must work natively WITHOUT breaking compact subtraction (a-b)!
+        String hyphSrc = ""
+            + "a-if = 123;\n"
+            + "let next = a-if + 1;\n"
+            + "let cop = item-source1.copper;\n"
+            + "let cellVal = memory-cell1[0];\n"
+            + "memory-cell1[0] = a-if;\n"
+            + "drawflush(logic-display1);\n"
+            + "let a = 10;\n"
+            + "let b = 3;\n"
+            + "let diffVal = a-b;\n";
+        TsDiagnosticsEngine.DeepResult hyphRes = TsBridge.compile(hyphSrc, aCtx, cCtx);
+        assertTrue(hyphRes.canSave(), "Hyphenated ident/building compile failed: " + hyphRes.allDiagnostics);
+        assertTrue(hyphRes.sugarCode.contains("set a-if 123"), "a-if assign failed:\n" + hyphRes.sugarCode);
+        assertTrue(hyphRes.sugarCode.contains("op add next a-if 1"), "a-if read failed:\n" + hyphRes.sugarCode);
+        assertTrue(hyphRes.sugarCode.contains("sensor cop item-source1 @copper"), "item-source1.copper failed:\n" + hyphRes.sugarCode);
+        assertTrue(hyphRes.sugarCode.contains("read cellVal memory-cell1 0"), "memory-cell1[0] read failed:\n" + hyphRes.sugarCode);
+        assertTrue(hyphRes.sugarCode.contains("write a-if memory-cell1 0"), "memory-cell1[0] write failed:\n" + hyphRes.sugarCode);
+        assertTrue(hyphRes.sugarCode.contains("drawflush logic-display1"), "logic-display1 arg failed:\n" + hyphRes.sugarCode);
+        assertTrue(hyphRes.sugarCode.contains("op sub diffVal a b"), "Compact subtraction a-b must still work:\n" + hyphRes.sugarCode);
+
+        // Sugar -> TS -> Sugar round-trip preserves a-if & memory-cell1 verbatim
+        SugarToTs.EmitResult hyphEmit = TsBridge.sugarToTs("set a-if 123\nread v memory-cell1 0", false);
+        TsDiagnosticsEngine.DeepResult hyphRt = TsBridge.compile(hyphEmit.tsCode, aCtx, cCtx);
+        assertTrue(hyphRt.canSave() && hyphEmit.tsCode.contains("a-if") && hyphEmit.tsCode.contains("memory-cell1"),
+            "Hyphenated round-trip failed: " + hyphRt.allDiagnostics + "\nTS:\n" + hyphEmit.tsCode);
+
+        TsDiagnosticsEngine.DeepResult senRes = TsBridge.compile("let sen = vault1.copper;\nlet w = tank1.water;\n", aCtx, cCtx);
+        assertTrue(senRes.canSave() && senRes.sugarCode.contains("sensor sen vault1 @copper")
+            && senRes.sugarCode.contains("sensor w tank1 @water"),
+            "vault1.copper / tank1.water sensor failed: " + senRes.allDiagnostics + "\n" + senRes.sugarCode);
+
+        // Critical-review regressions:
+        String subSrc = ""
+            + "let count = 10;\n"
+            + "let y1 = count-1;\n"
+            + "let y2 = x-10;\n"
+            + "let y3 = hp-1.5;\n"
+            + "let y4 = a-u.health;\n"
+            + "let a-if = 10;\n"
+            + "let y5 = a-if * 2 + 1;\n"
+            + "let pf = vault1.phase-fabric;\n"
+            + "let copPlus = vault1.copper + 1;\n"
+            + "let copper = @lead;\n"
+            + "let dynItem = vault1.items.get(copper);\n"
+            + "while (u.isFlying()) { u.flag = 7; }\n"
+            + "if (u.isFlying() && u.health > 50) { let s = Math.sqrt(u.vel.x * u.vel.x + u.vel.y * u.vel.y); }\n";
+        TsDiagnosticsEngine.DeepResult subRes = TsBridge.compile(subSrc, aCtx, cCtx);
+        assertTrue(subRes.canSave(), "Critical-review compiler regressions failed: " + subRes.allDiagnostics);
+        assertTrue(subRes.sugarCode.contains("op sub y1 count 1"), "count-1 hijacked!\n" + subRes.sugarCode);
+        assertTrue(subRes.sugarCode.contains("op sub y2 x 10"), "x-10 hijacked!\n" + subRes.sugarCode);
+        assertTrue(subRes.sugarCode.contains("op sub y3 hp 1.5"), "hp-1.5 hijacked!\n" + subRes.sugarCode);
+        assertTrue(subRes.sugarCode.contains("sensor pf vault1 @phase-fabric"), "vault1.phase-fabric failed!\n" + subRes.sugarCode);
+        assertTrue(subRes.sugarCode.contains("sensor dynItem vault1 copper"), "local var copper hijacked to @copper!\n" + subRes.sugarCode);
+        assertTrue(subRes.sugarCode.contains("ucontrol flag 7 0 0 0 0"), "u.flag = 7 failed!\n" + subRes.sugarCode);
+
+        // Round-2 critical review regression suite:
+        String r2Src = ""
+            + "let x1 = 1; let x2 = 5; let dx = x2-x1;\n"
+            + "let a = 10; let cell1 = 3; let d = a-cell1;\n"
+            + "let mval = memory-cell1[0] + 1;\n"
+            + "let my-unit: Unit = @unit;\n"
+            + "let uv = my-unit.vel.x + 1;\n"
+            + "let uf = my-unit.isFlying() + 1;\n"
+            + "let a-if = 5;\n"
+            + "let ter = a-if > 0 ? a-if + 1 : 0;\n"
+            + "let b: Building = vault1;\n"
+            + "let bs = b.sense(@copper) + 1;\n"
+            + "let out = 0;\n"
+            + "if (x1 > 99) { out = 1; } else if (vault1.copper > 0) { out = 2; }\n"
+            + "while (vault1.copper > 0) { out = 3; break; }\n"
+            + "while (vault1.items.get(@copper) > 0) { out = 4; break; }\n"
+            + "while (a-if + 1 > 0) { out = 5; break; }\n"
+            + "function f(): number { let a-if = 5; return a-if + 1; }\n";
+        TsDiagnosticsEngine.DeepResult r2Res = TsBridge.compile(r2Src, aCtx, cCtx);
+        assertTrue(r2Res.canSave(), "Round-2 compiler regressions failed: " + r2Res.allDiagnostics);
+        assertTrue(r2Res.compiledMlog != null, "Round-2 compiledMlog was null");
+        assertTrue(r2Res.sugarCode.contains("op sub dx x2 x1"), "x2-x1 hijacked!\n" + r2Res.sugarCode);
+        assertTrue(r2Res.sugarCode.contains("op sub d a cell1"), "a-cell1 hijacked!\n" + r2Res.sugarCode);
+        assertTrue(!r2Res.compiledMlog.contains("op sub _0 memory"), "memory-cell1[0] split into op sub!\n" + r2Res.compiledMlog);
+        assertTrue(!r2Res.compiledMlog.contains("op sub _0 my"), "my-unit split into op sub!\n" + r2Res.compiledMlog);
+        assertTrue(!r2Res.compiledMlog.contains("op sub _0 a if"), "a-if split into op sub!\n" + r2Res.compiledMlog);
+        assertTrue(sugar.contains("sensor blk b @type"), "b.block lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("control enabled b false 0 0 0") || sugar.contains("control enabled b 0 0 0 0"),
+            "b.enabled = false lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("control config b @copper 0 0 0"), "b.configure(@copper) lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("control shoot b 10 20"), "b.shoot lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("ucontrol flag 42 0 0 0 0"), "@unit.flag(42) lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("ucontrol move 10 20 0 0 0"), "@unit.move lowering failed:\n" + sugar);
+        assertTrue(sugar.contains("ucontrol within 10 20 4 near 0"), "@unit.within lowering failed:\n" + sugar);
+
+        // 2. Arity checking on Java-source methods
+        String badArity = "let b: Building = vault1;\nb.configure();\n";
+        TsDiagnosticsEngine.FastResult badFast = TsDiagnosticsEngine.analyzeFast(badArity, 1L, aCtx, null);
+        assertTrue(badFast.hasErrors(), "b.configure() with 0 args should emit arity error");
+
+        // 3. Type annotation completion offers PascalCase Mindustry Java types (Unit, Building, Item, Block...)
+        String typeSrc = "let u: ";
+        List<TsCompletionItem> typeItems = TsCompletionEngine.complete(typeSrc, typeSrc.length(), null, aCtx, false);
+        assertTrue(hasLabel(typeItems, "Unit") && hasLabel(typeItems, "Building") && hasLabel(typeItems, "UnitType"),
+            "Type completions should include Unit/Building/UnitType: " + typeItems);
+
+        // 4. Type-aware dual member completion on Unit (filters out Building-only powerNetStored!)
+        String unitSrc = "let u: Unit = @unit;\nu.";
+        TsDiagnosticsEngine.FastResult unitFast = TsDiagnosticsEngine.analyzeFast(unitSrc, 1L, aCtx, null);
+        List<TsCompletionItem> unitMembers = TsCompletionEngine.complete(unitSrc, unitSrc.length(), unitFast, aCtx, true);
+        assertTrue(hasLabel(unitMembers, "vel") && hasLabel(unitMembers, "isFlying()"),
+            "Unit member completion should include Java-source vel & isFlying(): " + unitMembers);
+        assertTrue(!hasLabel(unitMembers, "powerNetStored"),
+            "Unit member completion must NOT leak Building-only powerNetStored");
+
+        // 5. Chained member completion on u.vel. offers ONLY Vec2 (x, y)
+        String velSrc = "let u: Unit = @unit;\nu.vel.";
+        TsDiagnosticsEngine.FastResult velFast = TsDiagnosticsEngine.analyzeFast(velSrc, 1L, aCtx, null);
+        List<TsCompletionItem> velMembers = TsCompletionEngine.complete(velSrc, velSrc.length(), velFast, aCtx, false);
+        assertTrue(velMembers.size() == 2 && hasLabel(velMembers, "x") && hasLabel(velMembers, "y"),
+            "u.vel. should complete only x and y, got: " + velMembers);
+
+        // 6. Chained member completion on b.items. offers ItemModule (total, first(), get())
+        String itemsSrc = "let b: Building = vault1;\nb.items.";
+        TsDiagnosticsEngine.FastResult itemsFast = TsDiagnosticsEngine.analyzeFast(itemsSrc, 1L, aCtx, null);
+        List<TsCompletionItem> itemMembers = TsCompletionEngine.complete(itemsSrc, itemsSrc.length(), itemsFast, aCtx, false);
+        assertTrue(hasLabel(itemMembers, "get()") && hasLabel(itemMembers, "first()"),
+            "b.items. should complete ItemModule methods, got: " + itemMembers);
+
+        // 7. Labels + goto / jump lowering, validation, autocomplete & reverse SugarToTs
+        String jmpSrc = ""
+            + "let x = 0;\n"
+            + "loop:\n"
+            + "x = x + 1;\n"
+            + "jump(done, x >= 5);\n"
+            + "if (x < 10) goto loop;\n"
+            + "done:\n"
+            + "print(x);\n";
+        TsDiagnosticsEngine.DeepResult jmpRes = TsBridge.compile(jmpSrc, aCtx, cCtx);
+        assertTrue(jmpRes.canSave(), "label/goto/jump compile failed: " + jmpRes.allDiagnostics);
+        assertTrue(jmpRes.sugarCode.contains("jump 4 greaterThanEq x 5"),
+            "jump(done, x >= 5) should point to exact index 4:\n" + jmpRes.sugarCode);
+        assertTrue(jmpRes.sugarCode.contains("jump 1 lessThan x 10"),
+            "if (x < 10) goto loop should optimize to 1-instruction jump:\n" + jmpRes.sugarCode);
+
+        // P0-1: jump across complex expression card (# @ls-expr-card comment must NOT shift destIndex!)
+        String exprJmpSrc = "let a = 1; let b = 2;\ngoto after;\nlet x = (a + b) * (a - b) + Math.sin(a);\nafter:\nprint(a);\n";
+        TsDiagnosticsEngine.DeepResult exprJmpRes = TsBridge.compile(exprJmpSrc, aCtx, cCtx);
+        assertTrue(exprJmpRes.canSave(), "jump across complex expr failed: " + exprJmpRes.allDiagnostics);
+        assertTrue(exprJmpRes.compiledMlog != null && exprJmpRes.compiledMlog.contains("print a"),
+            "jump across complex expr lost target:\n" + exprJmpRes.compiledMlog);
+
+        // P0-2: Python mode label + jump
+        TsDiagnosticsEngine.AnalysisContext pyCtx = new TsDiagnosticsEngine.AnalysisContext(
+            false, false, aCtx.linkedBuildings, aCtx.libraryFunctions, aCtx.libraryArity, CodeLanguage.PYTHON);
+        String pyJmp = "x = 0\nloop:\nx = x + 1\njump(loop, x < 5)\n";
+        TsDiagnosticsEngine.DeepResult pyRes = TsBridge.compile(pyJmp, pyCtx, cCtx);
+        assertTrue(pyRes.canSave(), "Python label/jump failed: " + pyRes.allDiagnostics);
+
+        // P0-3: EOF label emits `end` instead of wrapping to 0
+        String eofJmp = "let x = 1;\nif (x > 0) goto finish;\nprint(x);\nfinish:\n";
+        TsDiagnosticsEngine.DeepResult eofRes = TsBridge.compile(eofJmp, aCtx, cCtx);
+        assertTrue(eofRes.canSave() && eofRes.sugarCode.contains("end") && !eofRes.sugarCode.contains("jump 0 "),
+            "EOF label must jump to end, not 0:\n" + eofRes.sugarCode);
+
+        // P0-5: Function-local labels with same name in two functions must NOT collide
+        String twoFn = "function f1(): void { retry: print(1); goto retry; }\nfunction f2(): void { retry: print(2); goto retry; }\nf1();\n";
+        TsDiagnosticsEngine.DeepResult twoFnRes = TsBridge.compile(twoFn, aCtx, cCtx);
+        assertTrue(twoFnRes.canSave(), "Per-function local labels collided: " + twoFnRes.allDiagnostics);
+
+        // P0-4 & P1-6: Penetration into for loop or across functions must be blocked by TsTypeChecker
+        TsDiagnosticsEngine.FastResult intoFor = TsDiagnosticsEngine.analyzeFast(
+            "goto mid;\nfor (let i = 0; i < 5; i++) { mid: print(i); }\n", 1L, aCtx, null);
+        assertTrue(intoFor.hasErrors(), "Jumping into for loop should be rejected");
+        TsDiagnosticsEngine.FastResult dupLbl = TsDiagnosticsEngine.analyzeFast(
+            "a:\nprint(1);\na:\nprint(2);\n", 1L, aCtx, null);
+        assertTrue(dupLbl.hasErrors(), "Duplicate label in same scope should be rejected");
+
+        // Unknown label must emit error
+        TsDiagnosticsEngine.FastResult badLbl = TsDiagnosticsEngine.analyzeFast("goto nope;\n", 1L, aCtx, null);
+        assertTrue(badLbl.hasErrors(), "goto nope should emit unknown-label error");
+
+        // Reverse SugarToTs converts vanilla jump to L<n>: + goto / if (...) goto
+        String rawSugar = "set x 0\nop add x x 1\njump 1 lessThan x 10\njump 0 always x false\n";
+        SugarToTs.EmitResult rev = SugarToTs.emit(rawSugar, false, CodeLanguage.TS);
+        assertTrue(rev.tsCode.contains(":L0") && rev.tsCode.contains(":L1") && rev.tsCode.contains("if (x < 10) goto L1;") && rev.tsCode.contains("goto L0;"),
+            "SugarToTs vanilla jump conversion failed:\n" + rev.tsCode);
+        TsDiagnosticsEngine.DeepResult revBack = TsBridge.compile(rev.tsCode, aCtx, cCtx);
+        assertTrue(revBack.canSave(), "Round-trip vanilla jump failed: " + revBack.allDiagnostics);
+
+        // Prefix-colon `:myLoop` label syntax + custom label name preservation across Code -> Sugar -> Code
+        String prefixLblSrc = "let k = 0;\n:myLoop\nk = k + 1;\nif (k < 5) goto myLoop;\n";
+        TsDiagnosticsEngine.DeepResult prefixRes = TsBridge.compile(prefixLblSrc, aCtx, cCtx);
+        assertTrue(prefixRes.canSave() && "myLoop".equals(prefixRes.labelNamesByIndex.get(1)),
+            "Prefix-colon :myLoop failed: " + prefixRes.allDiagnostics + " labels=" + prefixRes.labelNamesByIndex);
+        SugarToTs.EmitResult preserved = TsBridge.sugarToCode(prefixRes.sugarCode, false, CodeLanguage.TS, prefixRes.labelNamesByIndex);
+        assertTrue(preserved.tsCode.contains(":myLoop") && preserved.tsCode.contains("goto myLoop;"),
+            "Custom label name should be preserved instead of L1:\n" + preserved.tsCode);
+
+        // Full processor save -> reload persistence (simulating restart / schematic share via set __ls_sugar carrier)
+        mindustry.logic.SugarDecompiler.Opening reopened = mindustry.logic.SugarDecompiler.openingSource(prefixRes.compiledMlog, false, false);
+        SugarToTs.EmitResult reopenedCode = SugarToTs.emit(reopened.source, false, CodeLanguage.TS);
+        assertTrue(reopenedCode.tsCode.contains(":myLoop") && reopenedCode.tsCode.contains("goto myLoop;"),
+            "Custom label name must survive full processor save/reopen/restart!\n" + reopenedCode.tsCode);
+
+        // Dedicated printraw(...) raw plain-text statement + strict print(...) + rustc-style error formatting
+        TsDiagnosticsEngine.FastResult strictPrint = TsDiagnosticsEngine.analyzeFast("print(\"a\", 1);\n", 1L, aCtx, null);
+        assertTrue(strictPrint.hasErrors(), "Strict print should reject 2 args");
+        String formattedErr = strictPrint.diagnostics.get(0).formatDetailed("print(\"a\", 1);\n");
+        assertTrue(formattedErr.contains("1 | print(\"a\", 1);") && formattedErr.contains("^"),
+            "High-level diagnostic caret snippet missing:\n" + formattedErr);
+
+        // Lossless __raw round-trip for unquoted block-mode print tokens (never adds/strips quotes)
+        String blockUnquotedPrint = "print 启停6合1：(优先级从左至右)\nprint \"quoted\"\n";
+        SugarToTs.EmitResult unqCode = TsBridge.sugarToCode(blockUnquotedPrint, false, CodeLanguage.TS);
+        assertTrue(unqCode.tsCode.contains("__raw(\"print 启停6合1：(优先级从左至右)\")") && unqCode.tsCode.contains("print(\"quoted\")"),
+            "Unquoted block print must use __raw while quoted stays print():\n" + unqCode.tsCode);
+        TsDiagnosticsEngine.DeepResult unqRes = TsBridge.compile(unqCode.tsCode, aCtx, cCtx);
+        assertTrue(unqRes.canSave() && unqRes.sugarCode.contains("print 启停6合1：(优先级从左至右)"),
+            "Unquoted block print round-trip failed:\n" + unqRes.sugarCode);
+
+        // Zero-temp jump on hyphenated variable: `if (防爆-res == 1) goto loop;` must emit 1 jump, NO `set _t`
+        String hyphenJmp = "let 防爆-res = 1;\n:loop\nif (防爆-res == 1) goto loop;\n";
+        TsDiagnosticsEngine.DeepResult hjRes = TsBridge.compile(hyphenJmp, aCtx, cCtx);
+        assertTrue(hjRes.canSave() && hjRes.sugarCode.contains("jump 1 equal 防爆-res 1") && !hjRes.sugarCode.contains("set _t"),
+            "Hyphenated var jump emitted redundant temp!\n" + hjRes.sugarCode);
     }
 
 }

@@ -1255,16 +1255,56 @@ public final class SugarStatements{
      * and then yields before trusting it, so copies of this processor built in the
      * same tick cannot keep the same unit.
      */
+    public static String nextUnitMode(String current){
+        if("strict".equals(current)) return "force";
+        if("force".equals(current)) return "normal";
+        return "strict";
+    }
+
+    public static String normalizeUnitMode(String raw){
+        if("strict".equals(raw) || "force".equals(raw)) return raw;
+        return "normal";
+    }
+
+    public static String unitModeLabel(String mode){
+        String m = normalizeUnitMode(mode);
+        if("strict".equals(m)) return text("unit.mode.strict", "Strict");
+        if("force".equals(m)) return text("unit.mode.force", "Force");
+        return text("unit.mode.normal", "Normal");
+    }
+
     public static class UnitBindStatement extends SugarStatement{
         public String type = "@poly";
         public String variable = "unit";
+        public String mode = "normal";
 
         @Override
         public void build(Table table){
-            table.add(text("unit.bind", "control one")).self(c -> hint(c, "unit.bind"));
-            field(table, type, value -> type = value).width(90f);
-            table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
-            field(table, variable, value -> variable = value).width(80f);
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("unit.bind", "control one")).self(c -> hint(c, "unit.bind"));
+                    field(row1, type, value -> type = value).width(84f);
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.add(text("unit.as", "as")).self(c -> hint(c, "unit.as"));
+                    field(row2, variable, value -> variable = value).width(76f);
+                    row2.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                        mode = nextUnitMode(mode);
+                    }).height(36f).minWidth(54f).padLeft(6f).color(table.color);
+                }).left().padTop(2f);
+            }else{
+                table.add(text("unit.bind", "control one")).self(c -> hint(c, "unit.bind"));
+                field(table, type, value -> type = value).width(90f);
+                table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
+                field(table, variable, value -> variable = value).width(80f);
+                table.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                    mode = nextUnitMode(mode);
+                }).height(38f).minWidth(56f).padLeft(6f).color(table.color);
+            }
         }
 
         @Override public String name(){ return cardText("unit.bind", "Control One Unit"); }
@@ -1272,6 +1312,8 @@ public final class SugarStatements{
         @Override public String searchTerms(){ return "ubind flag unit poly"; }
         @Override public void write(StringBuilder out){
             out.append("unitbind ").append(type).append(' ').append(variable);
+            String m = normalizeUnitMode(mode);
+            if(!"normal".equals(m)) out.append(' ').append(m);
         }
     }
 
@@ -1284,13 +1326,35 @@ public final class SugarStatements{
     public static class UnitNextStatement extends SugarStatement{
         public String type = "@poly";
         public String variable = "unit";
+        public String mode = "normal";
 
         @Override
         public void build(Table table){
-            table.add(text("unit.next", "control next idle")).self(c -> hint(c, "unit.next"));
-            field(table, type, value -> type = value).width(90f);
-            table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
-            field(table, variable, value -> variable = value).width(80f);
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("unit.next", "control next idle")).self(c -> hint(c, "unit.next"));
+                    field(row1, type, value -> type = value).width(84f);
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.add(text("unit.as", "as")).self(c -> hint(c, "unit.as"));
+                    field(row2, variable, value -> variable = value).width(76f);
+                    row2.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                        mode = nextUnitMode(mode);
+                    }).height(36f).minWidth(54f).padLeft(6f).color(table.color);
+                }).left().padTop(2f);
+            }else{
+                table.add(text("unit.next", "control next idle")).self(c -> hint(c, "unit.next"));
+                field(table, type, value -> type = value).width(90f);
+                table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
+                field(table, variable, value -> variable = value).width(80f);
+                table.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                    mode = nextUnitMode(mode);
+                }).height(38f).minWidth(56f).padLeft(6f).color(table.color);
+            }
         }
 
         @Override public String name(){ return cardText("unit.next", "Control Next Idle Unit"); }
@@ -1298,6 +1362,8 @@ public final class SugarStatements{
         @Override public String searchTerms(){ return "ubind flag idle unit"; }
         @Override public void write(StringBuilder out){
             out.append("unitnext ").append(type).append(' ').append(variable);
+            String m = normalizeUnitMode(mode);
+            if(!"normal".equals(m)) out.append(' ').append(m);
         }
     }
 
@@ -1311,18 +1377,44 @@ public final class SugarStatements{
         public String count = "1";
         public String type = "@poly";
         public String variable = "unit";
+        public String mode = "normal";
 
         @Override
         public void build(Table table){
             table.table(content -> {
+                content.setColor(table.color);
                 content.left();
-                content.add(text("unit.for", "control")).self(c -> hint(c, "unit.for"));
-                field(content, count, value -> count = value).width(50f);
-                content.add(text("unit.for.of", "of")).padLeft(6f);
-                field(content, type, value -> type = value).width(90f);
-                content.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
-                field(content, variable, value -> variable = value).width(80f);
-                foldControl(content);
+                if(SugarCanvas.compactStatementLayout()){
+                    content.table(row1 -> {
+                        row1.setColor(table.color);
+                        row1.left();
+                        row1.add(text("unit.for", "control")).self(c -> hint(c, "unit.for"));
+                        field(row1, count, value -> count = value).width(48f);
+                        row1.add(text("unit.for.of", "of")).padLeft(4f);
+                        field(row1, type, value -> type = value).width(84f);
+                    }).left().row();
+                    content.table(row2 -> {
+                        row2.setColor(table.color);
+                        row2.left();
+                        row2.add(text("unit.as", "as")).self(c -> hint(c, "unit.as"));
+                        field(row2, variable, value -> variable = value).width(76f);
+                        row2.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                            mode = nextUnitMode(mode);
+                        }).height(36f).minWidth(54f).padLeft(6f).color(table.color);
+                        foldControl(row2);
+                    }).left().padTop(2f);
+                }else{
+                    content.add(text("unit.for", "control")).self(c -> hint(c, "unit.for"));
+                    field(content, count, value -> count = value).width(50f);
+                    content.add(text("unit.for.of", "of")).padLeft(6f);
+                    field(content, type, value -> type = value).width(90f);
+                    content.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
+                    field(content, variable, value -> variable = value).width(80f);
+                    content.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                        mode = nextUnitMode(mode);
+                    }).height(38f).minWidth(56f).padLeft(6f).color(table.color);
+                    foldControl(content);
+                }
             }).growX().fillX().left();
         }
 
@@ -1332,6 +1424,8 @@ public final class SugarStatements{
         @Override public void write(StringBuilder out){
             out.append(collapsed ? "unitforc " : "unitfor ").append(count).append(' ')
                 .append(type).append(' ').append(variable).append(' ').append(destIndex);
+            String m = normalizeUnitMode(mode);
+            if(!"normal".equals(m)) out.append(' ').append(m);
         }
     }
 
@@ -1593,6 +1687,7 @@ public final class SugarStatements{
         UnitBindStatement result = new UnitBindStatement();
         result.type = requireToken("unitbind", tokens, 1);
         result.variable = requireToken("unitbind", tokens, 2);
+        if(tokens.length > 3) result.mode = normalizeUnitMode(tokens[3]);
         return result;
     }
 
@@ -1600,6 +1695,7 @@ public final class SugarStatements{
         UnitNextStatement result = new UnitNextStatement();
         result.type = requireToken("unitnext", tokens, 1);
         result.variable = requireToken("unitnext", tokens, 2);
+        if(tokens.length > 3) result.mode = normalizeUnitMode(tokens[3]);
         return result;
     }
 
@@ -1619,6 +1715,7 @@ public final class SugarStatements{
         result.type = requireToken("unitfor", tokens, 2);
         result.variable = requireToken("unitfor", tokens, 3);
         result.destIndex = parseDestIndex(requireToken("unitfor", tokens, 4));
+        if(tokens.length > 5) result.mode = normalizeUnitMode(tokens[5]);
         result.collapsed = collapsed;
         return result;
     }

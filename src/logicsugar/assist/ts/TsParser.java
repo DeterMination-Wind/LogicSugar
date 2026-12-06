@@ -11,6 +11,8 @@ public final class TsParser{
     private final TsTokenBuffer buf;
     private final List<TsDiagnostic> diagnostics;
     private final CodeLanguage lang;
+    private final java.util.Set<String> declaredHyphenIdents = new java.util.HashSet<>();
+    private final java.util.Set<String> declaredSimpleIdents = new java.util.HashSet<>();
     private int pos = 0;
 
     private TsParser(TsTokenBuffer buf, List<TsDiagnostic> diagnostics, CodeLanguage lang){
@@ -30,6 +32,7 @@ public final class TsParser{
     }
 
     private TsAst.Program parseProgram(){
+        prescanDeclaredHyphenIdents();
         TsAst.Program prog = new TsAst.Program();
         int guard = 0;
         while(pos < buf.count && guard++ < 100000){
@@ -98,11 +101,12 @@ public final class TsParser{
                 advance();
             }
             int nameTok = isIdentLike(peekKind(), pos) ? advance() : pos;
-            String name = text(nameTok);
+            String name = consumeHyphenIdent(nameTok, true);
+            int nameEndTok = Math.max(nameTok, pos - 1);
             TsAst.Expr init = null;
             if(peekKind() == TsTokenBuffer.ASSIGN){ advance(); init = parseExpression(); }
             consumeOptionalSemi();
-            return new TsAst.VarDeclStmt(lineOf(nameTok), colOf(nameTok), endColOf(nameTok), true, name, null, init);
+            return new TsAst.VarDeclStmt(lineOf(nameTok), colOf(nameTok), endColOf(nameEndTok), true, name, null, init);
         }
         if(k == TsTokenBuffer.IDENT && peekText("worker") && peekKindAt(1) == TsTokenBuffer.LPAREN){
             return parseWorkerBlock();
@@ -146,6 +150,9 @@ public final class TsParser{
                 consumeOptionalSemi();
                 return new TsAst.ContinueStmt(lineOf(tok), colOf(tok), endColOf(tok));
             }
+            if(peekText("goto")){
+                return parseGoto();
+            }
             if(peekText("type")){
                 // Skip type alias declaration cleanly: type Foo = ...;
                 advance();
@@ -155,6 +162,22 @@ public final class TsParser{
                 consumeOptionalSemi();
                 return null;
             }
+        }
+
+        // Prefix-colon label statement: `:loop` (must be on the same line so stray ':' never eats next line)
+        if(k == TsTokenBuffer.COLON && pos + 1 < buf.count && lineOf(pos) == lineOf(pos + 1)
+            && isIdentLike(peekKindAt(1), pos + 1)){
+            int colonTok = advance();
+            int lblTok = advance();
+            return new TsAst.LabelStmt(lineOf(colonTok), colOf(colonTok), endColOf(lblTok), text(lblTok));
+        }
+
+        // Postfix-colon label statement: `loop:` (IDENT followed by ':' and not a Python typed var `x: int = 1`)
+        if(k == TsTokenBuffer.IDENT && peekKindAt(1) == TsTokenBuffer.COLON
+            && !(peekText("case") || peekText("default"))){
+            int lblTok = advance();
+            advance(); // consume ':'
+            return new TsAst.LabelStmt(lineOf(lblTok), colOf(lblTok), endColOf(lblTok), text(lblTok));
         }
 
         // Destructuring assignment: [a, b, c] = expr;
@@ -173,13 +196,26 @@ public final class TsParser{
         return new TsAst.ExprStmt(expr.line, expr.column, expr.endColumn, expr);
     }
 
+    private void skipHyphenTail(int lastTok){
+        while(pos + 1 < buf.count
+            && buf.kinds[pos] == TsTokenBuffer.MINUS
+            && buf.starts[pos] == buf.ends[lastTok]
+            && buf.starts[pos + 1] == buf.ends[pos]
+            && isHyphenWordSegment(buf.kinds[pos + 1])){
+            advance();
+            lastTok = advance();
+        }
+    }
+
     private boolean looksLikeDestructureAssign(){
         int save = pos;
         if(peekKind() != TsTokenBuffer.LBRACKET) return false;
         advance();
         boolean ok = false;
         while(!isAtEnd() && peekKind() != TsTokenBuffer.RBRACKET){
-            if(isIdentLike(peekKind(), pos) || peekKind() == TsTokenBuffer.COMMA){
+            if(isIdentLike(peekKind(), pos)){
+                skipHyphenTail(advance());
+            }else if(peekKind() == TsTokenBuffer.COMMA){
                 advance();
             }else{
                 pos = save;
@@ -207,7 +243,7 @@ public final class TsParser{
             return new TsAst.ErrorStmt(lineOf(kw), colOf(kw), endColOf(kw), text(kw));
         }
         int nameTok = advance();
-        String name = text(nameTok);
+        String name = consumeHyphenIdent(nameTok, true);
         TsAst.TypeRef type = null;
         if(peekKind() == TsTokenBuffer.COLON){
             type = parseTypeAnnotation();
@@ -218,7 +254,7 @@ public final class TsParser{
             init = parseExpression();
         }
         consumeOptionalSemi();
-        return new TsAst.VarDeclStmt(lineOf(kw), colOf(kw), endColOf(nameTok), isConst, name, type, init);
+        return new TsAst.VarDeclStmt(lineOf(kw), colOf(kw), endColOf(pos - 1), isConst, name, type, init);
     }
 
     private TsAst.Stmt parseDestructureAssign(boolean isDecl, boolean isConst){
@@ -226,7 +262,7 @@ public final class TsParser{
         List<String> targets = new ArrayList<>();
         while(!isAtEnd() && peekKind() != TsTokenBuffer.RBRACKET){
             if(isIdentLike(peekKind(), pos)){
-                targets.add(text(advance()));
+                targets.add(consumeHyphenIdent(advance(), true));
             }else if(peekKind() == TsTokenBuffer.COMMA){
                 targets.add("_");
             }else{
@@ -368,7 +404,7 @@ public final class TsParser{
                 advance();
             }
             int varTok = advance();
-            String varName = text(varTok);
+            String varName = consumeHyphenIdent(varTok, true);
             if(lang != CodeLanguage.CPP && peekKind() == TsTokenBuffer.COLON){
                 parseTypeAnnotation();
             }
@@ -379,12 +415,16 @@ public final class TsParser{
             TsAst.BlockStmt body = parseBlockOrSingle();
             TsAst.Expr countExpr = new TsAst.NumberLit(lineOf(kw), colOf(kw), endColOf(kw), "1");
             TsAst.Expr typeExpr = new TsAst.AtIdentExpr(lineOf(kw), colOf(kw), endColOf(kw), "@poly");
+            String unitMode = "normal";
             if(iterExpr instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "unitfor".equals(id.name)){
                 if(call.args.size() >= 1) countExpr = call.args.get(0);
                 if(call.args.size() >= 2) typeExpr = call.args.get(1);
-                if(call.args.size() != 2){
+                if(call.args.size() >= 3 && call.args.get(2) instanceof TsAst.StringLit sl){
+                    unitMode = mindustry.logic.SugarStatements.normalizeUnitMode(sl.value);
+                }
+                if(call.args.size() < 2 || call.args.size() > 3){
                     errorAt(kw, "ts.parse.unitfor-args", "logicsugar.ts.diag.unitfor_args",
-                        "unitfor(count, type) requires 2 arguments");
+                        "unitfor(count, type[, mode]) requires 2 or 3 arguments");
                 }
             }else if(iterExpr instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "pfor".equals(id.name)){
                 TsAst.Expr sExpr = call.args.size() >= 1 ? call.args.get(0) : new TsAst.NumberLit(lineOf(kw), colOf(kw), endColOf(kw), "0");
@@ -395,7 +435,7 @@ public final class TsParser{
                 errorAt(kw, "ts.parse.forof-only-unitfor", "logicsugar.ts.diag.forof_only_unitfor",
                     "for..of only supports unitfor(count, @unitType) or pfor(start, end, pool) in LogicSugar");
             }
-            return new TsAst.UnitForStmt(lineOf(kw), colOf(kw), endColOf(kw), varName, countExpr, typeExpr, body);
+            return new TsAst.UnitForStmt(lineOf(kw), colOf(kw), endColOf(kw), varName, countExpr, typeExpr, unitMode, body);
         }
 
         // Standard C-style for (init; cond; update)
@@ -437,7 +477,15 @@ public final class TsParser{
             pos = save;
             return false;
         }
-        advance();
+        int lastTok = advance();
+        while(pos + 1 < buf.count
+            && buf.kinds[pos] == TsTokenBuffer.MINUS
+            && buf.starts[pos] == buf.ends[lastTok]
+            && buf.starts[pos + 1] == buf.ends[pos]
+            && isHyphenWordSegment(buf.kinds[pos + 1])){
+            advance();
+            lastTok = advance();
+        }
         if(lang != CodeLanguage.CPP && peekKind() == TsTokenBuffer.COLON){
             advance();
             if(peekKind() == TsTokenBuffer.IDENT || peekKind() == TsTokenBuffer.TYPE_KEYWORD) advance();
@@ -455,6 +503,7 @@ public final class TsParser{
             return new TsAst.ErrorStmt(lineOf(kw), colOf(kw), endColOf(kw), text(kw));
         }
         int nameTok = advance();
+        String varName = consumeHyphenIdent(nameTok, true);
         TsAst.TypeRef type = null;
         if(peekKind() == TsTokenBuffer.COLON){
             type = parseTypeAnnotation();
@@ -464,7 +513,7 @@ public final class TsParser{
             advance();
             init = parseExpression();
         }
-        return new TsAst.VarDeclStmt(lineOf(kw), colOf(kw), endColOf(nameTok), isConst, text(nameTok), type, init);
+        return new TsAst.VarDeclStmt(lineOf(kw), colOf(kw), endColOf(pos - 1), isConst, varName, type, init);
     }
 
     private TsAst.Stmt parseSwitch(){
@@ -514,6 +563,31 @@ public final class TsParser{
             if(st != null) sc.body.add(st);
             if(pos == before && !isAtEnd()) advance();
         }
+    }
+
+    private TsAst.Stmt parseGoto(){
+        int kw = advance(); // consume 'goto'
+        String targetLabel = null;
+        int targetIndex = -1;
+        int endCol = endColOf(kw);
+        if(peekKind() == TsTokenBuffer.NUMBER){
+            int numTok = advance();
+            endCol = endColOf(numTok);
+            try{
+                targetIndex = (int)Double.parseDouble(text(numTok));
+            }catch(NumberFormatException ignored){
+                targetIndex = 0;
+            }
+        }else if(isIdentLike(peekKind(), pos)){
+            int lblTok = advance();
+            targetLabel = text(lblTok);
+            endCol = endColOf(lblTok);
+        }else{
+            errorAtCurrent("ts.parse.goto-target", "logicsugar.ts.err.goto_target",
+                "Expected label name or line index after ''goto''");
+        }
+        consumeOptionalSemi();
+        return new TsAst.GotoStmt(lineOf(kw), colOf(kw), endCol, targetLabel, targetIndex, null);
     }
 
     private TsAst.Stmt parseReturn(){
@@ -673,7 +747,8 @@ public final class TsParser{
                 }else if(peekKind() == TsTokenBuffer.IDENT || peekKind() == TsTokenBuffer.TYPE_KEYWORD
                     || peekKind() == TsTokenBuffer.KEYWORD){
                     int m = advance();
-                    expr = new TsAst.MemberExpr(expr.line, expr.column, endColOf(m), expr, text(m), false, false);
+                    String memberName = consumeHyphenSensorMember(m);
+                    expr = new TsAst.MemberExpr(expr.line, expr.column, endColOf(pos - 1), expr, memberName, false, false);
                 }else{
                     // Mid-typing recovery: `ucontrol.` -> IncompleteMemberExpr
                     errorAt(dot, "ts.parse.expected-member", "logicsugar.ts.diag.expected_member",
@@ -769,9 +844,11 @@ public final class TsParser{
                 advance();
                 return new TsAst.AtIdentExpr(lineOf(tok), colOf(tok), endColOf(tok), text(tok));
             case TsTokenBuffer.IDENT:
-            case TsTokenBuffer.TYPE_KEYWORD:
+            case TsTokenBuffer.TYPE_KEYWORD: {
                 advance();
-                return new TsAst.IdentExpr(lineOf(tok), colOf(tok), endColOf(tok), text(tok));
+                String merged = consumeHyphenIdent(tok, false);
+                return new TsAst.IdentExpr(lineOf(tok), colOf(tok), endColOf(pos - 1), merged);
+            }
             case TsTokenBuffer.KEYWORD:
                 if(peekText("await") || peekText("co_await")){
                     int aw = advance();
@@ -879,6 +956,221 @@ public final class TsParser{
         return buf.lineOf(buf.starts[tokenIdx]) > buf.lineOf(buf.ends[prev]);
     }
 
+    /** Pre-scans declarations and assignment LHS for both simple and hyphenated variable names. */
+    private void prescanDeclaredHyphenIdents(){
+        for(int i = 0; i < buf.count; i++){
+            int k = buf.kinds[i];
+            if(k != TsTokenBuffer.IDENT && k != TsTokenBuffer.TYPE_KEYWORD) continue;
+
+            boolean afterDeclKw = i > 0 && (
+                (buf.kinds[i - 1] == TsTokenBuffer.KEYWORD
+                    && (buf.equalsText(i - 1, "let") || buf.equalsText(i - 1, "const") || buf.equalsText(i - 1, "var") || buf.equalsText(i - 1, "auto")))
+                || buf.kinds[i - 1] == TsTokenBuffer.TYPE_KEYWORD);
+
+            if(i + 2 < buf.count
+                && buf.kinds[i + 1] == TsTokenBuffer.MINUS && buf.starts[i + 1] == buf.ends[i]
+                && buf.starts[i + 2] == buf.ends[i + 1] && isHyphenWordSegment(buf.kinds[i + 2])){
+                int scan = i + 1;
+                int lastTok = i;
+                StringBuilder sb = new StringBuilder(text(i));
+                while(scan + 1 < buf.count
+                    && buf.kinds[scan] == TsTokenBuffer.MINUS
+                    && buf.starts[scan] == buf.ends[lastTok]
+                    && buf.starts[scan + 1] == buf.ends[scan]
+                    && isHyphenWordSegment(buf.kinds[scan + 1])){
+                    sb.append('-').append(text(scan + 1));
+                    lastTok = scan + 1;
+                    scan += 2;
+                }
+                int nextPos = scan;
+                while(nextPos < buf.count && buf.kinds[nextPos] == TsTokenBuffer.COMMENT) nextPos++;
+                int nk = nextPos < buf.count ? buf.kinds[nextPos] : TsTokenBuffer.EOF;
+                boolean beforeAssign = (nk == TsTokenBuffer.ASSIGN || nk == TsTokenBuffer.PLUS_ASSIGN
+                    || nk == TsTokenBuffer.MINUS_ASSIGN || nk == TsTokenBuffer.STAR_ASSIGN
+                    || nk == TsTokenBuffer.SLASH_ASSIGN || nk == TsTokenBuffer.PERCENT_ASSIGN);
+                if(!beforeAssign && (nk == TsTokenBuffer.COMMA || nk == TsTokenBuffer.RBRACKET)){
+                    int line0 = lineOf(i);
+                    boolean isIndexExpr = false;
+                    int bScan = i - 1;
+                    while(bScan >= 0 && lineOf(bScan) == line0){
+                        int bk = buf.kinds[bScan];
+                        if(bk == TsTokenBuffer.LBRACKET){
+                            int prev = bScan - 1;
+                            if(prev >= 0 && lineOf(prev) == line0){
+                                int pk = buf.kinds[prev];
+                                if(pk == TsTokenBuffer.IDENT || pk == TsTokenBuffer.TYPE_KEYWORD
+                                    || pk == TsTokenBuffer.AT_IDENT || pk == TsTokenBuffer.RBRACKET
+                                    || pk == TsTokenBuffer.RPAREN || pk == TsTokenBuffer.NUMBER
+                                    || pk == TsTokenBuffer.STRING){
+                                    isIndexExpr = true;
+                                }
+                            }
+                            break;
+                        }
+                        if(bk == TsTokenBuffer.ASSIGN || bk == TsTokenBuffer.SEMI || bk == TsTokenBuffer.LBRACE) break;
+                        bScan--;
+                    }
+                    if(!isIndexExpr){
+                        int kScan = nextPos;
+                        while(kScan < buf.count && lineOf(kScan) == line0){
+                            int tk = buf.kinds[kScan];
+                            if(tk == TsTokenBuffer.ASSIGN){ beforeAssign = true; break; }
+                            if(tk == TsTokenBuffer.LPAREN || tk == TsTokenBuffer.RPAREN || tk == TsTokenBuffer.SEMI) break;
+                            kScan++;
+                        }
+                    }
+                }
+                if(afterDeclKw || beforeAssign){
+                    declaredHyphenIdents.add(sb.toString());
+                }
+                i = lastTok;
+                continue;
+            }
+
+            // Record simple declared variables / assignment LHS so `x2-x1` or `a-cell1` is never misread as a building
+            int nextPos = i + 1;
+            while(nextPos < buf.count && buf.kinds[nextPos] == TsTokenBuffer.COMMENT) nextPos++;
+            int nk = nextPos < buf.count ? buf.kinds[nextPos] : TsTokenBuffer.EOF;
+            boolean beforeAssign = (nk == TsTokenBuffer.ASSIGN || nk == TsTokenBuffer.PLUS_ASSIGN
+                || nk == TsTokenBuffer.MINUS_ASSIGN || nk == TsTokenBuffer.STAR_ASSIGN
+                || nk == TsTokenBuffer.SLASH_ASSIGN || nk == TsTokenBuffer.PERCENT_ASSIGN);
+            if(afterDeclKw || beforeAssign){
+                declaredSimpleIdents.add(text(i));
+            }
+        }
+    }
+
+    private String consumeHyphenSensorMember(int memberTok){
+        String base = text(memberTok);
+        if(pos >= buf.count || buf.kinds[pos] != TsTokenBuffer.MINUS || buf.starts[pos] != buf.ends[memberTok]){
+            return base;
+        }
+        int scan = pos;
+        int lastTok = memberTok;
+        StringBuilder sb = new StringBuilder(base);
+        while(scan + 1 < buf.count
+            && buf.kinds[scan] == TsTokenBuffer.MINUS
+            && buf.starts[scan] == buf.ends[lastTok]
+            && buf.starts[scan + 1] == buf.ends[scan]
+            && isHyphenWordSegment(buf.kinds[scan + 1])){
+            sb.append('-').append(text(scan + 1));
+            lastTok = scan + 1;
+            scan += 2;
+        }
+        String candidate = sb.toString();
+        if(lastTok != memberTok && TsCatalog.isSensorProperty(candidate)){
+            pos = scan;
+            return candidate;
+        }
+        return base;
+    }
+
+    private String consumeHyphenIdent(int startTok, boolean forceDeclaration){
+        String base = text(startTok);
+        if(pos >= buf.count || buf.kinds[pos] != TsTokenBuffer.MINUS) return base;
+        if(buf.starts[pos] != buf.ends[startTok]) return base;
+
+        // Only merge non-numeric word segments (never pure NUMBER tokens like `count-1` or `hp-1.5`!)
+        int scan = pos;
+        int lastTok = startTok;
+        StringBuilder sb = new StringBuilder(base);
+        while(scan + 1 < buf.count
+            && buf.kinds[scan] == TsTokenBuffer.MINUS
+            && buf.starts[scan] == buf.ends[lastTok]
+            && buf.starts[scan + 1] == buf.ends[scan]
+            && isHyphenWordSegment(buf.kinds[scan + 1])){
+            sb.append('-').append(text(scan + 1));
+            lastTok = scan + 1;
+            scan += 2;
+        }
+        if(lastTok == startTok) return base;
+
+        String candidate = sb.toString();
+        if(forceDeclaration){
+            pos = scan;
+            declaredHyphenIdents.add(candidate);
+            return candidate;
+        }
+
+        int nextPos = scan;
+        while(nextPos < buf.count && buf.kinds[nextPos] == TsTokenBuffer.COMMENT) nextPos++;
+        int nextKind = nextPos < buf.count ? buf.kinds[nextPos] : TsTokenBuffer.EOF;
+
+        boolean isAssignLhs = (nextKind == TsTokenBuffer.ASSIGN || nextKind == TsTokenBuffer.PLUS_ASSIGN
+            || nextKind == TsTokenBuffer.MINUS_ASSIGN || nextKind == TsTokenBuffer.STAR_ASSIGN
+            || nextKind == TsTokenBuffer.SLASH_ASSIGN || nextKind == TsTokenBuffer.PERCENT_ASSIGN);
+        boolean isKnownDeclared = declaredHyphenIdents.contains(candidate);
+        boolean bothSidesDeclaredVar = declaredSimpleIdents.contains(base) && declaredSimpleIdents.contains(text(lastTok));
+        boolean isBuildingName = !bothSidesDeclaredVar && looksLikeMindustryBuilding(candidate);
+
+        if(isAssignLhs || isKnownDeclared || isBuildingName){
+            pos = scan;
+            if(isAssignLhs) declaredHyphenIdents.add(candidate);
+            return candidate;
+        }
+        return base;
+    }
+
+    private static boolean isHyphenWordSegment(int kind){
+        return kind == TsTokenBuffer.IDENT || kind == TsTokenBuffer.TYPE_KEYWORD
+            || kind == TsTokenBuffer.KEYWORD || kind == TsTokenBuffer.BOOL
+            || kind == TsTokenBuffer.NULL;
+    }
+
+    private static final java.util.Set<String> KNOWN_HYPHEN_BLOCKS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "memory-cell", "memory-bank", "logic-display", "large-logic-display", "tile-logic-display",
+        "micro-processor", "logic-processor", "hyper-processor", "world-processor", "world-cell", "world-message", "world-switch",
+        "reinforced-message", "reinforced-vault", "reinforced-container", "reinforced-liquid-container", "reinforced-liquid-tank",
+        "item-source", "item-void", "liquid-source", "liquid-void", "power-source", "power-void", "heat-source",
+        "power-node", "power-node-large", "surge-tower", "battery-large", "solar-panel", "solar-panel-large",
+        "beam-node", "beam-tower", "beam-link",
+        "combustion-generator", "thermal-generator", "steam-generator", "differential-generator", "rtg-generator",
+        "thorium-reactor", "impact-reactor", "turbine-condenser", "chemical-combustion-chamber", "pyrolysis-generator",
+        "flux-reactor", "neoplasia-reactor",
+        "mechanical-drill", "pneumatic-drill", "laser-drill", "airblast-drill", "water-extractor", "oil-extractor",
+        "cliff-crusher", "plasma-bore", "large-plasma-bore", "impact-drill", "eruption-drill",
+        "graphite-press", "multi-press", "silicon-smelter", "silicon-crucible", "kiln", "plastanium-compressor",
+        "phase-weaver", "surge-smelter", "cryofluid-mixer", "pyratite-mixer", "blast-mixer", "spore-press",
+        "coal-centrifuge", "silicon-arc-furnace", "electrolyzer", "atmospheric-concentrator", "oxidation-chamber",
+        "electric-heater", "slag-heater", "phase-heater", "heat-redirector", "heat-router", "slag-incinerator",
+        "carbide-crucible", "slag-centrifuge", "surge-crucible", "cyanogen-synthesizer", "phase-synthesizer",
+        "liquid-container", "liquid-tank", "liquid-router", "liquid-junction", "bridge-conduit", "phase-conduit",
+        "plated-conduit", "pulse-conduit", "reinforced-conduit", "reinforced-pump", "reinforced-bridge-conduit",
+        "reinforced-liquid-router", "reinforced-liquid-junction", "rotary-pump", "impulse-pump",
+        "titanium-conveyor", "plastanium-conveyor", "armored-conveyor", "bridge-conveyor", "phase-conveyor",
+        "overflow-gate", "underflow-gate", "inverted-sorter", "mass-driver", "duct-bridge", "duct-router",
+        "duct-unloader", "surge-conveyor", "surge-router", "armored-duct", "overflow-duct", "underflow-duct",
+        "payload-conveyor", "payload-router", "payload-loader", "payload-unloader", "payload-mass-driver",
+        "large-payload-mass-driver", "payload-source", "payload-void",
+        "ground-factory", "air-factory", "naval-factory", "additive-reconstructor", "multiplicative-reconstructor",
+        "exponential-reconstructor", "tetrative-reconstructor", "tank-fabricator", "ship-fabricator", "mech-fabricator",
+        "tank-refabricator", "mech-refabricator", "ship-refabricator", "prime-refabricator",
+        "tank-assembler", "ship-assembler", "mech-assembler", "basic-assembler-module", "unit-repair-tower",
+        "unit-cargo-loader", "unit-cargo-unload-point",
+        "repair-point", "repair-turret", "mend-projector", "overdrive-projector", "overdrive-dome",
+        "force-projector", "shock-mine", "build-tower", "regen-projector", "launch-pad", "interplanetary-accelerator",
+        "copper-wall-large", "titanium-wall-large", "plastanium-wall-large", "thorium-wall-large",
+        "phase-wall-large", "surge-wall-large", "beryllium-wall-large", "tungsten-wall-large", "carbide-wall-large",
+        "shielded-wall", "door-large", "core-shard", "core-foundation", "core-nucleus", "core-bastion", "core-citadel", "core-acropolis"
+    ));
+
+    private static boolean looksLikeMindustryBuilding(String full){
+        if(full == null || full.length() < 5) return false;
+        int end = full.length();
+        while(end > 0 && full.charAt(end - 1) >= '0' && full.charAt(end - 1) <= '9') end--;
+        if(end == full.length() || end < 3) return false; // must end with >=1 digit
+        String prefix = full.substring(0, end);
+        if(prefix.indexOf('-') < 0) return false;
+        if(KNOWN_HYPHEN_BLOCKS.contains(prefix)) return true;
+        try{
+            if(mindustry.Vars.content != null && mindustry.Vars.content.blocks() != null){
+                return mindustry.Vars.content.block(prefix) != null;
+            }
+        }catch(Throwable ignored){
+        }
+        return false;
+    }
+
     private void synchronizeStatement(){
         while(!isAtEnd()){
             int k = peekKind();
@@ -979,7 +1271,8 @@ public final class TsParser{
             return parseDestructureAssign(true, isConst);
         }
         int nameTok = advance();
-        String name = text(nameTok);
+        String name = consumeHyphenIdent(nameTok, true);
+        int nameEndTok = pos - 1;
         // Function definition: `int add(int a, int b) { ... }`
         if(peekKind() == TsTokenBuffer.LPAREN){
             advance(); // '('
@@ -1015,7 +1308,7 @@ public final class TsParser{
         consumeOptionalSemi();
         TsAst.TypeRef tr = "auto".equals(typeName) ? null
             : new TsAst.TypeRef(lineOf(typeTok), colOf(typeTok), endColOf(typeTok), normalizeCppType(typeName), false);
-        return new TsAst.VarDeclStmt(lineOf(startTok), colOf(startTok), endColOf(nameTok), isConst, name, tr, init);
+        return new TsAst.VarDeclStmt(lineOf(startTok), colOf(startTok), endColOf(nameEndTok), isConst, name, tr, init);
     }
 
     private static String normalizeCppType(String t){
@@ -1032,12 +1325,12 @@ public final class TsParser{
         int save = pos;
         if(!isIdentLike(peekKind(), pos)) return false;
         int line = lineOf(pos);
-        advance();
+        skipHyphenTail(advance());
         if(peekKind() != TsTokenBuffer.COMMA){ pos = save; return false; }
         while(!isAtEnd() && lineOf(pos) == line && peekKind() == TsTokenBuffer.COMMA){
             advance();
             if(!isIdentLike(peekKind(), pos)){ pos = save; return false; }
-            advance();
+            skipHyphenTail(advance());
         }
         boolean ok = !isAtEnd() && lineOf(pos) == line && peekKind() == TsTokenBuffer.ASSIGN;
         pos = save;
@@ -1047,10 +1340,10 @@ public final class TsParser{
     private TsAst.Stmt parsePythonTupleAssign(){
         int startTok = pos;
         List<String> targets = new ArrayList<>();
-        targets.add(text(advance()));
+        targets.add(consumeHyphenIdent(advance(), true));
         while(peekKind() == TsTokenBuffer.COMMA){
             advance();
-            targets.add(text(advance()));
+            targets.add(consumeHyphenIdent(advance(), true));
         }
         expect(TsTokenBuffer.ASSIGN, "ts.parse.expected-assign", "logicsugar.ts.diag.expected_token", "Expected ''=''");
         TsAst.Expr init = parseExpression();
@@ -1063,7 +1356,18 @@ public final class TsParser{
         if(!isIdentLike(peekKind(), pos)) return false;
         int line = lineOf(pos);
         advance();
-        boolean ok = !isAtEnd() && lineOf(pos) == line && peekKind() == TsTokenBuffer.COLON;
+        boolean ok = false;
+        if(!isAtEnd() && lineOf(pos) == line && peekKind() == TsTokenBuffer.COLON){
+            advance();
+            // Only treat as Python typed var when followed on the same line by a known type name (e.g. `x: int = 1`)
+            if(!isAtEnd() && lineOf(pos) == line){
+                int tk = peekKind();
+                String tName = text(pos);
+                ok = tk == TsTokenBuffer.TYPE_KEYWORD || TsCatalog.TYPE_KEYWORDS.contains(tName)
+                    || "int".equals(tName) || "float".equals(tName) || "str".equals(tName)
+                    || "bool".equals(tName) || "Final".equals(tName);
+            }
+        }
         pos = save;
         return ok;
     }
@@ -1198,7 +1502,7 @@ public final class TsParser{
         int headerIndent = colOf(kw);
         int headerLine = lineOf(kw);
         int varTok = isIdentLike(peekKind(), pos) ? advance() : kw;
-        String varName = text(varTok);
+        String varName = varTok != kw ? consumeHyphenIdent(varTok, true) : text(varTok);
         if(peekKind() == TsTokenBuffer.KEYWORD && peekText("in")){
             advance();
         }else{
@@ -1210,9 +1514,15 @@ public final class TsParser{
 
         // for u in unitfor(count, @poly):
         if(iter instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "unitfor".equals(id.name)){
+            if(call.args.size() < 2 || call.args.size() > 3){
+                errorAt(kw, "ts.parse.unitfor-args", "logicsugar.ts.diag.unitfor_args",
+                    "unitfor(count, type[, mode]) requires 2 or 3 arguments");
+            }
             TsAst.Expr cnt = call.args.size() >= 1 ? call.args.get(0) : new TsAst.NumberLit(headerLine, headerIndent, headerIndent + 1, "1");
             TsAst.Expr typ = call.args.size() >= 2 ? call.args.get(1) : new TsAst.AtIdentExpr(headerLine, headerIndent, headerIndent + 1, "@poly");
-            return new TsAst.UnitForStmt(headerLine, headerIndent, endColOf(kw), varName, cnt, typ, body);
+            String unitMode = (call.args.size() >= 3 && call.args.get(2) instanceof TsAst.StringLit sl)
+                ? mindustry.logic.SugarStatements.normalizeUnitMode(sl.value) : "normal";
+            return new TsAst.UnitForStmt(headerLine, headerIndent, endColOf(kw), varName, cnt, typ, unitMode, body);
         }
 
         // for k in pfor(start, end, pool):

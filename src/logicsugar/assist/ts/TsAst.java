@@ -171,13 +171,19 @@ public final class TsAst{
         public final String varName;
         public final Expr count;
         public final Expr unitType;
+        public final String mode;
         public final BlockStmt body;
 
         public UnitForStmt(int line, int column, int endColumn, String varName, Expr count, Expr unitType, BlockStmt body){
+            this(line, column, endColumn, varName, count, unitType, "normal", body);
+        }
+
+        public UnitForStmt(int line, int column, int endColumn, String varName, Expr count, Expr unitType, String mode, BlockStmt body){
             super(line, column, endColumn);
             this.varName = varName;
             this.count = count;
             this.unitType = unitType;
+            this.mode = mode == null ? "normal" : mode;
             this.body = body;
         }
     }
@@ -256,6 +262,28 @@ public final class TsAst{
     public static final class ContinueStmt extends Stmt{
         public ContinueStmt(int line, int column, int endColumn){
             super(line, column, endColumn);
+        }
+    }
+
+    public static final class LabelStmt extends Stmt{
+        public final String name;
+
+        public LabelStmt(int line, int column, int endColumn, String name){
+            super(line, column, endColumn);
+            this.name = name;
+        }
+    }
+
+    public static final class GotoStmt extends Stmt{
+        public final String targetLabel; // null if numeric targetIndex >= 0
+        public final int targetIndex;    // >= 0 if numeric literal target
+        public final Expr condition;     // null for unconditional always-jump
+
+        public GotoStmt(int line, int column, int endColumn, String targetLabel, int targetIndex, Expr condition){
+            super(line, column, endColumn);
+            this.targetLabel = targetLabel;
+            this.targetIndex = targetIndex;
+            this.condition = condition;
         }
     }
 

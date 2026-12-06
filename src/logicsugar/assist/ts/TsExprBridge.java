@@ -49,9 +49,18 @@ public final class TsExprBridge{
         }
 
         if(expr instanceof TsAst.MemberExpr mem){
+            if(!mem.hasAt && mem.object instanceof TsAst.MemberExpr inner && !inner.hasAt){
+                String chained = MindustryJavaApi.resolveChainedSensor(inner.member, mem.member);
+                if(chained != null){
+                    return toSugarExpr(inner.object) + ".@" + chained;
+                }
+            }
             String obj = toSugarExpr(mem.object);
             if(mem.member == null || mem.member.isEmpty()) return obj;
-            // Sensor shorthand: building.health or building.@health -> sensor(building, @health)
+            String alias = mem.hasAt ? null : MindustryJavaApi.resolveSingleSensorAlias(mem.member);
+            if(alias != null){
+                return obj + ".@" + alias;
+            }
             if(mem.hasAt || TsCatalog.isSensorProperty(mem.member)){
                 return obj + ".@" + mem.member;
             }
@@ -59,6 +68,25 @@ public final class TsExprBridge{
         }
 
         if(expr instanceof TsAst.CallExpr call){
+            if(call.callee instanceof TsAst.MemberExpr outer && outer.object instanceof TsAst.MemberExpr inner && call.args.isEmpty()){
+                if("items".equals(inner.member) && "total".equals(outer.member)){
+                    return toSugarExpr(inner.object) + ".@totalItems";
+                }
+                if("items".equals(inner.member) && "first".equals(outer.member)){
+                    return toSugarExpr(inner.object) + ".@firstItem";
+                }
+                if("liquids".equals(inner.member) && "total".equals(outer.member)){
+                    return toSugarExpr(inner.object) + ".@totalLiquids";
+                }
+            }
+            if(call.callee instanceof TsAst.MemberExpr mem && call.args.isEmpty()
+                && !(mem.object instanceof TsAst.IdentExpr ns && (TsCatalog.isNamespace(ns.name) || "Math".equals(ns.name)))){
+                MindustryJavaApi.MemberSpec getter = MindustryJavaApi.GETTER_METHOD_MAP.get(mem.member);
+                if(getter != null && getter.sensorAccess != null){
+                    String base = toSugarExpr(mem.object) + ".@" + getter.sensorAccess;
+                    return getter.invertSensor ? ("(" + base + " === 0)") : base;
+                }
+            }
             // Math.fn(a, b) -> fn(a, b) for ExprCompiler intrinsics
             if(call.callee instanceof TsAst.MemberExpr m
                 && m.object instanceof TsAst.IdentExpr id

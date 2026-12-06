@@ -394,6 +394,21 @@ public final class TsCodeGuideCatalog{
                 zh ? "Mindustry v160+ 内存越界 read 返回 null（Python 视图为 None）。" : "Out-of-bounds memory reads return null (None in Python).",
                 "codeview");
         }
+        if("goto".equals(sym) || "jump".equals(sym) || "label".equals(sym)){
+            String syn = l == CodeLanguage.PYTHON
+                ? "loop:\n  x = x + 1\n  jump(loop, x < 10)"
+                : "loop:\n  x = x + 1;\n  if (x < 10) goto loop;\n  // 或 jump(loop, x < 10);";
+            return new GuideDoc(sym,
+                zh ? "标签跳转 (goto / jump)" : "Label Jump (goto / jump)",
+                l.displayName + " · control",
+                syn,
+                zh ? "支持 `:标签名`（前置冒号无语法冲突）或 `标签名:` 定义零指令跳转目标，再用 `goto 标签;` 或 `jump(标签, 条件);` 编译为原版 `jump`。"
+                   : "Define a zero-cost target with `label:` and jump via `goto label;` or `jump(label, cond);` (lowers directly to vanilla `jump`).",
+                syn,
+                zh ? "也支持 `if (x > 0) goto done;` 或按行号 `jump(0)`；画布中原版 jump 积木切到代码视图会自动生成 `L行号:` 标签。"
+                   : "Supports `if (cond) goto label;` and numeric `jump(0)`; vanilla jump blocks convert to `L<n>:` labels automatically.",
+                "jump");
+        }
         if("switch".equals(sym) || "match".equals(sym) || "case".equals(sym) || "default".equals(sym)){
             String syn = l == CodeLanguage.PYTHON ? "match tier:\n  case 3:\n    print(\"High\")\n  case _:\n    print(\"Low\")"
                 : "switch (tier) {\n  case 3:\n    print(\"High\");\n    break;\n  default:\n    print(\"Low\");\n}";
