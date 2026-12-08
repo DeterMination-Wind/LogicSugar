@@ -7,7 +7,7 @@ Big features grab headlines, but day-to-day productivity comes from the small th
 ## 1. Three New Sugar Features That Save Instructions Immediately
 
 - **Compile-time Constants (`const`)**: `const LIMIT 10` emits **zero runtime instructions**—`ConstRegistry` inlines `10` directly into expressions and conditions. Do not try to reassign a `const`.
-- **Template Formatting (`printfmt`)**: `printfmt "HP: {hp} / {maxHp}"` expands at compile time into vanilla `print` instructions with zero runtime parsing cost. Escape literal braces with `{{` / `}}`. Everything else follows vanilla string rules verbatim: a backslash is written once (`printfmt "C:\{dir}"` prints `C:\7`—do **not** double it, that prints two backslashes), and a newline becomes `\n`, the only sequence the vanilla assembler undoes. Vanilla mlog strings have no escapes at all, so a template cannot carry a literal `"` (type `~q` in the card; compiling it reports that the literal is not representable).
+- **Template Formatting (`printfmt`)**: `printfmt "HP: {hp} / {maxHp}"` expands at compile time into vanilla `print` instructions with zero runtime parsing cost. Escape literal braces with `{{` / `}}`.
 - **Ternary Operator (`?:`)**: `tier = hp > 500 ? 2 : 1` lowers to Mindustry `v160`'s native `select` instruction—faster and more compact than `if`/`else` jumps.
 
 ## 2. IDE Tools, Onboarding & Safe Fallback

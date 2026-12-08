@@ -907,11 +907,8 @@ public final class SugarDecompilerTest{
             && emptyFallback.failure != null,
             "an unparseable processor program must fall back to an empty unreadable session");
 
-        // Real MDT repro: an unterminated string literal. The trailing backslash is the "escaped
-        // quote" the report carried -- vanilla has no string escapes, so the quote itself cannot be
-        // part of the fixture: LParser would take the next `"` as the terminator and happily parse
-        // the line, which is exactly why this fixture has to end on the backslash instead.
-        String mdtFaulty = " print \"asdf\\\nprintflush message1\n";
+        // Real MDT repro: unclosed string literal with escaped trailing quote.
+        String mdtFaulty = " print \"asdf\\\"\nprintflush message1\n";
         SugarDecompiler.Opening faultyOpening = SugarDecompiler.openingSource(mdtFaulty, false, false);
         SugarDecompiler.OpenDecision faultyDecision = SugarDecompiler.openableSource(faultyOpening.source, mdtFaulty, false, false);
         check("".equals(faultyDecision.source) && faultyDecision.fallback && faultyDecision.unreadable

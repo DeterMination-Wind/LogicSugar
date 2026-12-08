@@ -1439,9 +1439,6 @@ public final class SugarCompiler{
                                 invalid[i] = true;
                                 break;
                             }
-                            // A literal quote cannot be written into a vanilla string at all, so the
-                            // card is red here instead of saving a print line nothing can parse.
-                            if("lit".equals(part[0])) SugarStatements.PrintFmtStatement.printLiteral(part[1]);
                         }
                     }catch(Exception ignored){ invalid[i] = true; }
                 }

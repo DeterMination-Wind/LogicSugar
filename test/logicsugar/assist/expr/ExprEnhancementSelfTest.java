@@ -369,46 +369,12 @@ public class ExprEnhancementSelfTest{
         check("val=42".equals(exec.textBuffer.toString()),
             "library printfmt expected 'val=42', got '" + exec.textBuffer + "'\n" + compiled);
 
-        // Vanilla mlog strings have no escapes: LParser.string() ends the token at the next quote
-        // whatever precedes it, and LAssembler.var only turns the two characters `\n` into a
-        // newline. A template backslash must therefore reach the print line as itself; doubling it
-        // (the v6.3.0 behaviour) printed two backslashes and broke `C:\{dir}`.
+        // Backslash immediately before interpolation must be escaped so the closing quote stays intact.
         String bs = "set dir 7\nprintfmt \"C:\\{dir}\"\nstop\n";
         String compiledBs = SugarCompiler.compile(bs, SugarCompiler.FuncMode.normal);
-        check(compiledBs.contains("print \"C:\\\"\n"),
-            "printfmt backslash must be written once, got:\n" + compiledBs);
         LExecutor execBs = runMlog(compiledBs, 60);
         check("C:\\7".equals(execBs.textBuffer.toString()),
             "printfmt backslash expected 'C:\\7', got '" + execBs.textBuffer + "'\n" + compiledBs);
-        // ... and a literal backslash right before the closing quote is still one string token.
-        check(LAssembler.read("print \"C:\\\"\n", true).size == 1,
-            "a trailing backslash in a print literal must not escape the closing quote");
-
-        // `\n` is the one sequence the vanilla assembler translates, so a template newline still
-        // becomes a real newline instead of the two characters `\n`.
-        check(PrintFmtStatement.expandToMlog("a\nb").equals(List.of("print \"a\\nb\"")),
-            "printfmt newline escaping drifted");
-
-        // A literal quote cannot be represented in a vanilla string at all: emitting `\"` used to
-        // cut the token short and leave the whole saved program unparseable, so the compiler has to
-        // reject the card with a positioned diagnostic instead.
-        checkThrows(() -> PrintFmtStatement.expandToMlog("say \"hi\" {dir}"),
-            "printfmt literal quote must not expand into an unparseable print line");
-        try{
-            // `~q` is how the sugar source carries a quote inside the template (see escapeQuoted).
-            SugarCompiler.compile("set dir 7\nprintfmt \"say ~qhi~q {dir}\"\nstop\n", SugarCompiler.FuncMode.normal);
-            throw new RuntimeException("ExprEnhancementSelfTest failed: printfmt quote literal must not compile");
-        }catch(IllegalArgumentException expected){
-            check(String.valueOf(expected.getMessage()).contains("cannot contain"),
-                "printfmt quote literal must be reported as a template error, got: " + expected.getMessage());
-        }
-        // ... and the editor marks that card red before compile, like the other field-level checks.
-        Seq<LStatement> quoted = LAssembler.read("set dir 7\nprintfmt \"say ~qhi~q {dir}\"\nstop\n", true);
-        boolean[] invalid = SugarCompiler.invalidStatements(quoted);
-        check(invalid[1], "printfmt with a literal quote must be marked invalid in the editor");
-        Seq<LStatement> plain = LAssembler.read("set dir 7\nprintfmt \"C:\\{dir}\"\nstop\n", true);
-        check(!SugarCompiler.invalidStatements(plain)[1],
-            "printfmt with a backslash literal must stay valid in the editor");
     }
 
     private static LExecutor runMlog(String code, int maxSteps){

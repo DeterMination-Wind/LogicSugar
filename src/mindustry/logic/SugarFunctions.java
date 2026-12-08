@@ -2336,7 +2336,15 @@ public final class SugarFunctions{
         String pfmtDest = "__ls_" + (prefix == null ? "" : prefix.replace('-', '_')) + "pfmt_v";
         for(String[] part : parts){
             if("lit".equals(part[0])){
-                out.append("print \"").append(SugarStatements.PrintFmtStatement.printLiteral(part[1])).append("\"\n");
+                StringBuilder escaped = new StringBuilder(part[1].length() + 4);
+                for(int k = 0; k < part[1].length(); k++){
+                    char ch = part[1].charAt(k);
+                    if(ch == '\\') escaped.append("\\\\");
+                    else if(ch == '"') escaped.append("\\\"");
+                    else if(ch == '\n') escaped.append("\\n");
+                    else if(ch != '\r') escaped.append(ch);
+                }
+                out.append("print \"").append(escaped).append("\"\n");
             }else{
                 List<ExprCompiler.Line> lines = ExprCompiler.compile(pfmtDest, part[1], null,
                     assertEmit == SugarCompiler.AssertEmit.emit);
