@@ -119,8 +119,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private int findActiveIdx = -1;
     private static final Color COL_FIND_MATCH = Color.valueOf("ffd37f").a(0.22f);
     private static final Color COL_FIND_ACTIVE = Color.valueOf("ffd37f").a(0.48f);
-    private static final Color COL_BRACKET_BG = Color.valueOf("58a6ff").a(0.22f);
-    private static final Color COL_BRACKET_BORDER = Color.valueOf("58a6ff").a(0.78f);
+    private static final Color COL_BRACKET_CHAR = Color.valueOf("ffe066");
 
     public static final String PREF_BLOCK_GUIDE_COLOR = "logicsugar.ts.blockGuideColor";
     public static final String DEFAULT_BLOCK_GUIDE_HEX = "58a6ff";
@@ -1268,8 +1267,8 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         // 1c. Draw block vertical guide lines (Python indent blocks & TS/C++ brace blocks)
         drawBlockGuides(font, x, y, lh, firstVis, lastVis);
 
-        // 1d. Draw matching bracket pair highlight (TS / C++ / Python, skipping strings & comments)
-        drawMatchingBrackets(x, y, lh, firstVis, lastVis);
+        // 1d. Update matching bracket pair offsets (highlighted directly on the bracket glyphs below)
+        updateMatchingBrackets();
 
         // 2. Draw diagnostic 2px underlines using Tex.whiteui (no jagged Lines batch flushes)
         for(int i = 0; i < diagnostics.size(); i++){
@@ -1314,8 +1313,15 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                     drawTokenSpan(font, src, x, lineY, lineStart, cursorDraw, ts);
                 }
 
-                font.setColor(colorForToken(t));
-                drawTokenSpan(font, src, x, lineY, lineStart, ts, te);
+                boolean matchedBracket = (ts == cachedBracketOpen || ts == cachedBracketClose) && te == ts + 1;
+                if(matchedBracket){
+                    font.setColor(COL_BRACKET_CHAR);
+                    drawTokenSpan(font, src, x, lineY, lineStart, ts, te);
+                    drawTokenSpan(font, src, x + 0.6f, lineY, lineStart, ts, te);
+                }else{
+                    font.setColor(colorForToken(t));
+                    drawTokenSpan(font, src, x, lineY, lineStart, ts, te);
+                }
                 cursorDraw = te;
             }
 
@@ -1487,8 +1493,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     // ===== Bracket Pair Matching =====
 
-    private void drawMatchingBrackets(float x, float y, float lh, int firstVis, int lastVis){
-        if(highlightTokens == null || highlightTokens.source == null) return;
+    private void updateMatchingBrackets(){
+        if(highlightTokens == null || highlightTokens.source == null){
+            cachedBracketOpen = -1;
+            cachedBracketClose = -1;
+            return;
+        }
         String src = highlightTokens.source;
         int cur = Math.max(0, Math.min(getCursorPosition(), src.length()));
         if(cachedBracketSource != src || cachedBracketCursor != cur){
@@ -1503,29 +1513,6 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                 cachedBracketClose = -1;
             }
         }
-        if(cachedBracketOpen < 0 || cachedBracketClose < 0) return;
-        drawSingleBracketBox(cachedBracketOpen, x, y, lh, firstVis, lastVis);
-        drawSingleBracketBox(cachedBracketClose, x, y, lh, firstVis, lastVis);
-        Draw.color();
-    }
-
-    private void drawSingleBracketBox(int off, float x, float y, float lh, int firstVis, int lastVis){
-        if(off < 0 || off >= highlightTokens.source.length()) return;
-        int line0 = Math.max(0, Math.min(highlightTokens.lineOf(off) - 1, highlightTokens.lineCount - 1));
-        if(line0 < firstVis || line0 > lastVis) return;
-        int ls = highlightTokens.lineStarts[line0];
-        float bx0 = x + glyphX(ls, off);
-        float bx1 = x + glyphX(ls, off + 1);
-        float bw = Math.max(6f, bx1 - bx0);
-        float botY = y - (line0 + 1) * lh;
-        float t = Math.max(1f, arc.scene.ui.layout.Scl.scl(1f));
-        Draw.color(COL_BRACKET_BG);
-        Tex.whiteui.draw(bx0, botY, bw, lh);
-        Draw.color(COL_BRACKET_BORDER);
-        Tex.whiteui.draw(bx0, botY, bw, t);
-        Tex.whiteui.draw(bx0, botY + lh - t, bw, t);
-        Tex.whiteui.draw(bx0, botY, t, lh);
-        Tex.whiteui.draw(bx0 + bw - t, botY, t, lh);
     }
 
     /**
