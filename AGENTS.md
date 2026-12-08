@@ -25,6 +25,7 @@ Mindustry Java mod：在逻辑编辑器里提供 `for` / `while` / `switch` / �
 - **反编译 verify 门**：`SugarDecompiler` 只有把恢复源码重新编译、与输入归一化可执行指令流比对通过后
   才能返回；未识别的保持原版。新恢复模式一律放在门后；`backtrack` 只在贪心候选失败后运行且同样过门。
   细节见 [重建规则](docs/reconstruction.md)「安全门」。
+- **文档同步**：每次代码/行为/编译产物/语法/卡片/UI 改动后，必须在同一次提交中同步更新受影响的 `docs/`（包括 `docs/spec.md`、`docs/architecture.md` 以及对应中英文 `docs/tutorials/`），严禁代码已改而文档仍停留在旧实现。
 - **上游基线**：断言/断点等 Mlog Dev Tools（MDT）重叠功能已解耦移除（阶段 A）：运行时卡片、Vars/快照、
   Profiler 不再由本模组提供，只剩 `SugarDebugLines` 的**文本直通层**保证存档里已有的调试行仍可解析、可回写。
   独立形态首次启动会弹一次 MDT 推荐（中国 IP 走镜像下载并重启，其它地区转模组浏览器；聚合形态不弹，
@@ -79,4 +80,4 @@ Mindustry Java mod：在逻辑编辑器里提供 `for` / `while` / `switch` / �
 
 - 提交前 `git status --short` 与 `git diff --check` 干净；只 stage 本次相关文件，不提交 `build/`、`构建/` 等产物。
 - 不 push；不修改上级工作区根 `AGENTS.md` 或其他兄弟仓库。
-- 实现/命令事实以代码、`build.gradle`、docs 为准；AGENTS 只约束代理行为与流程，发现文档过时同步修正。
+- 实现/命令事实以代码、`build.gradle`、docs 为准；AGENTS 只约束代理行为与流程。每次变更提交前必须复核并同步 `docs/` 中涉及的规范与教程。

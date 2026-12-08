@@ -68,8 +68,8 @@
 | `ifbegin[c] <val> <op> <cmp> <destIndex>`<br>`ifbegin[c] expr\|exprsc "<cond>" <destIndex>` | 条件分支起点；简单比较（除 `strictEqual` 外）取反条件单跳；`expr` 求值后判 `equal 0`；`exprsc` 编译为纯跳转短路控制流 |
 | `elif <val> <op> <cmp>` / `elif expr\|exprsc "<cond>"` | 仅合法位于 `ifbegin` 顶层体内且在 `else` 之前 |
 | `else` | 仅合法位于 `ifbegin` 顶层体内，每个 `if` 至多一个 |
-| `whilebegin[c] <val> <op> <cmp> <destIndex>`<br>`whilebegin[c] expr\|exprsc "<cond>" <destIndex>` | 前测循环；支持 `break` 与 `continue` |
-| `forbegin[c] <var> <init\|~> <step\|~> <op> <cmp> <destIndex>`<br>`forbegin[c] <var> <init\|~> <step\|~> expr\|exprsc "<cond>" <destIndex>` | 计数循环；`init` 与 `step` 可省略（`~`）；`continue` 跳至步进标签（按需发射以节省 500 标签上限） |
+| `whilebegin[c] <val> <op> <cmp> <destIndex>`<br>`whilebegin[c] expr\|exprsc "<cond>" <destIndex>` | 循环（动态边界编译为守卫式底部倒置，`while(true)` 编译为 `whilebegin x always false` 0 头部跳）；支持 `break` 与 `continue` |
+| `forbegin[c] <var> <init\|~> <step\|~> <op> <cmp> <destIndex>`<br>`forbegin[c] <var> <init\|~> <step\|~> expr\|exprsc "<cond>" <destIndex>` | 计数循环（静态非空为底部单跳倒置，动态边界为守卫式底部倒置）；`init`/`step` 可省略（`~`）；`if` + 单行 `continue`/`break` 折叠为单条正向条件跳 |
 | `switchbegin[c] <val> <destIndex> [raw \| stride <n> <tmp> abs\|rel]` | 多分支分发；`case <val>` 与 `default`（至多一个）仅合法位于 `switch` 内 |
 | `break` / `continue` / `blockend` | `break` 跳出最近循环或 `switch`；`continue` 仅用于循环；`blockend` 闭合最近结构块 |
 
@@ -84,7 +84,7 @@
 - **调用**：`funccall <name> "<args>" <result\|~>`（也可在 Expr 内以 `name(args...)` 调用）。
 - **返回**：`return "<expr>"`（空串 `""` 表示无返回值）。
 - **两种展开模式**：
-  - `FuncMode.normal`（默认）：将可达函数提升至主程序尾部共享子程序，调用点保存返回地址 `set __ls_func_<f>_ret @counter` → `op add ... 2` → `jump __ls_func_<f>_entry`，返回 `set @counter __ls_func_<f>_ret`。
+  - `FuncMode.normal`（默认）：将可达函数提升至主程序尾部共享子程序，调用点保存返回地址已合并为 2 行 `op add __ls_func_<f>_ret @counter 1` → `jump __ls_func_<f>_entry`（反编译器同时兼容旧 3 行前导），返回 `set @counter __ls_func_<f>_ret`。
   - `FuncMode.inline`：按调用点原地展开，局部临时名添加 `__ls_i_<callId>_` 前缀以避免冲突。
 - **库函数隔离**：库函数内部写入的变量与参数自动重整为 `__ls_func_<fn>_<var>`；`@` 系统变量及 `cellN`/`bankN`/`memoryN` 链接设备豁免重整。
 
@@ -93,7 +93,9 @@
 LogicSugar **不提供通用 `foreach` 语句**；单位控制由四张专用语句提供，并通过处理器坐标唯一 flag `__ls_ub_uid = @thisx * 100000 + @thisy + 1`（`0` 表示空闲）避免多处理器争抢同一单位：
 - `unitbind <type> <var>`：绑定并持久认领 1 个空闲单位（重入时优先复核已持有单位）。
 - `unitnext <type> <var>`：认领下一个空闲单位并在交付后释放本地引用（一次性分派）。
-- `unitfor[c] <count> <type> <var> <destIndex>`：在循环体内依次遍历并认领至多 `count` 个指定类型单位。
+- `unitfor[c] <count> <type> <var> <destIndex>`：在循环体内依次遍历并认领至多 `count` 个指定类型单位（常量 `1..16` 走 O(1) `@counter` 槽位跳表 + 500ms 补员冷却；认领让出采用 2 次原地 `@time` 等帧，不再发射 `end`）。
+- `unitpool <name> <unitType> <size> [flagMode]`：声明编译期单位池（0 运行时指令；`size <= 4` 用无分支 `select` 链，`size >= 5` 用共享 `@counter` 跳表子程序），可作为与 `span` 平级的虚拟内存源直接 `read`/`write`，并支持 `bind`/`get`/`set`/`readFlag`/`writeFlag`/`syncTo`/`syncFrom`。
+- `flaglayout <name> "<spec>"`：声明 `@unit.flag` 53 位二进制或 `dec` 15 位十进制位段布局（0 运行时指令），支持 `get`/`extract`/`set`/`pack` 安全位段读写。
 - `unitfree <var>`：释放指定单位的 flag（清零为 `0`）。
 
 ---

@@ -93,13 +93,15 @@ print health
 ```mlog
 set held @unit
 ucontrol flag myFlag 0 0 0 0
-end
-end
-end
-end
+set __ls_ub_t_0 @time
+__ls_ub_y1_0_0:
+jump __ls_ub_y1_0_0 equal @time __ls_ub_t_0
+set __ls_ub_t_0 @time
+__ls_ub_y2_0_0:
+jump __ls_ub_y2_0_0 equal @time __ls_ub_t_0
 ```
 
-这里只截了“记下候选、写 flag、结束本轮执行”的核心片段；完整产物前后还包着扫描、复核与跳转。**重点注意 `end` 的真实行为**：原版 `end` 负责立刻结束本轮执行、让程序回到顶部，和 `sleep` / 等待完全两码事。在默认 1 条/tick 的处理器上，第一个 `end` 执行完后，下一 tick 就会从程序第 0 行重新跑起，等执行流再次走到这张卡时才做复核；如果你调高了每 tick 指令数，甚至可能在同一 tick 的剩余额度里就从顶部接着跑。这四行里后面三个 `end` 没有任何跳转指向。真正敲定认领的是下一次进入这张卡时的 `held` 分支——`ubind held`、重读 flag，确认依然等于 `myFlag` 才正式 `take`。逐行拆解详见[编译篇](unit-control-compilation.md)。
+这里截出的是“记下候选、写 flag、原地等 2 帧再复核”的核心片段（`myFlag` 由 `floor(@thisx) * 1000 + floor(@thisy) + 1` 生成并以 `strictEqual` 校验）。当前版本已**不再发射 `end`**，而是原地等待两次 `@time` 变化，既防多处理器同帧抢单位，又不会重置 `@counter`，因此可以在循环和函数内无缝使用。逐行拆解详见[编译篇](unit-control-compilation.md)。
 
 ## `unitnext`：换下一只空闲单位
 
@@ -217,7 +219,9 @@ blockend
 - **`@controlled` 只拦截“认领”，不拦截“复用”。** 已经贴上 `myFlag` 的单位，哪怕被玩家或指挥系统接管，`unitbind` 照样复用、`unitfor` 照样投递；只有在“决定要不要拉一只陌生单位入队”时才会查 `@controlled`。另外要清楚，flag 归你和实际控制权归你是两码事——被玩家接管的单位会直接忽略你的 `ucontrol` 指令。
 - **挪动处理器位置会改变 `myFlag`。** `myFlag` 由 `@thisx` 和 `@thisy` 实时算出来；把处理器拆掉换个格子重建后，旧单位身上还贴着旧工牌，新位置的卡片会把它们当成别人家的队伍。搬家前记得先解控，或手动清一次 flag。
 - **变量可能为 `null` 或保留旧值。** `unitbind` 找不到单位时把变量置为 `null`；`unitfor` 没单位时变量保持旧值。发 `ucontrol` 之前一定要做判空保护。
-- **`end` 负责结束本轮并回到顶部，和 `sleep` 无关。** 原版 `end` 把 `@counter` 直接推到指令末尾，下一次 `runOnce` 从程序第 0 行重新开始。默认 1 条/tick 时表现为下一 tick 从头跑；调高每 tick 指令数且还有剩余额度时，同一 tick 内就会从顶部接着执行。认领段里四个 `end` 只有第一个会跑，后面三个没有跳转指向，四个 `end` 也不代表等四个 tick。真正的认领复核落在下一次进入卡片时的复用或统计分支（`unitbind` / `unitnext` 的 `held`，或 `unitfor` 的重新统计）。完整原理见[编译篇](unit-control-compilation.md)。
+- **原地 `@time` 等帧不重置 `@counter`**：当前认领握手采用 2 次原地 `@time` 等帧（已取代早期的 4 个 `end`），只在首次抓新单位或阵亡补员时触发，稳态复用缓存槽位时 0 等待开销。
+- **常量 `unitfor`（1..16）自动走 O(1) `@counter` 槽位跳表**：当 `count` 为 `1..16` 常量时，`unitfor` 会直接缓存各槽位单位句柄并按跳表 O(1) 切换，缺员补扫带 500ms `@time` 冷却；动态 `count` 或超过 16 时走两阶段扫描。
+- **进阶：单位池（`unitpool`）与标记布局（`flaglayout`）**：若需要在多处按编号随机读写/切换单位，或把 53-bit `@unit.flag` 拆成多字段结构体（如 `owner:16, slot:6, state:4, task:7, tx:10, ty:10` 或十进制 `dec owner:6, slot:2, state:2, task:5`），可使用 `unitpool` 与 `flaglayout` 卡片；`unitpool` 同时是与 `span`（合并内存）平级的虚拟内存源，支持 `read`/`write` 零 `ubind` 读 flag 以及 `syncTo`/`syncFrom` 与合并内存脏检查同步。
 - **联机与原版完全兼容，但视图不同。** 保存产物是纯原版 mlog，联机队友无需安装模组；但四张卡片界面只存在于 LogicSugar 编辑器中，纯原版客户端打开时会看到展开后的一长串原版指令。
 - **重载处理器不会保留隐藏变量，也不会清单位 flag。** `held` 等 `__ls_ub_*` 只是普通变量，处理器重新载入或更换后会归零重置，但单位身上的 flag 依然留在那里。千万别把“重载处理器”当成解控手段。
 

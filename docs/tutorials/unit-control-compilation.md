@@ -620,7 +620,11 @@ set __ls_sugar "<Base64 of the Sugar source>"
 
 最后提醒一句：`set @counter 0` 同样属于产物契约的一部分。删掉它会导致指令流与编译器预期失配，引发载体校验失败，无载体推断通常也会拒绝还原。除非你在做专门调试，否则**不要**手动改动尾部结构。
 
-## 四个 `end` 的语义读法
+## 认领让出：2 次原地 `@time` 等帧（已取代早期四个 `end`）
+
+> **版本同步说明**：早期版本曾在认领段生成 4 条连续 `end`，现已全面替换为 `SugarFunctions.emitClaimYield` 的 **2 次原地 `@time` 等帧**（`set t @time; y1: jump y1 equal @time t; set t @time; y2: jump y2 equal @time t`），不再重置 `@counter`；同时 `myFlag` 改为 `floor(@thisx) * 1000 + floor(@thisy) + 1`（`strictEqual` 校验），常量 `count ∈ [1..16]` 的 `unitfor` 新增 O(1) `@counter` 槽位跳表快路径（带 500ms `@time` 补员冷却）。下方保留原四 `end` 历史分析供旧存档对照：
+
+### 历史参考：早期四个 `end` 的语义读法
 
 这里是阅读整份 lowering 时最容易卡壳的地方，笔者建议您务必结合原版执行器机制来读，切忌按高级语言的顺序执行直觉硬套。
 
