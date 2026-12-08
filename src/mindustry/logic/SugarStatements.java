@@ -1161,6 +1161,35 @@ public final class SugarStatements{
         }
 
         /**
+         * Escapes one literal segment of a template into the body of a vanilla {@code print "..."}
+         * line. Vanilla mlog has no string escapes: {@code LParser.string()} ends the token at the
+         * next {@code "} whatever precedes it, and {@code LAssembler.var} only turns the two
+         * characters {@code \n} into a newline. So a backslash is written as itself (doubling it
+         * would print two backslashes, the v6.3.0 bug), a newline becomes {@code \n}, and a literal
+         * {@code "} cannot be represented at all -- emitting {@code \"} used to cut the token short
+         * and leave the whole saved program unparseable, so it is rejected as a template error
+         * instead (the compile path turns it into a positioned diagnostic).
+         */
+        public static String printLiteral(String value){
+            if(value == null || value.isEmpty()) return "";
+            StringBuilder out = new StringBuilder(value.length() + 4);
+            for(int i = 0; i < value.length(); i++){
+                char c = value.charAt(i);
+                if(c == '\n'){
+                    out.append("\\n");
+                }else if(c == '\r'){
+                    // newlines are normalised to \n; a stray CR inside a print token is dropped
+                }else if(c == '"'){
+                    throw new IllegalArgumentException(
+                        "printfmt literal text cannot contain '\"' (vanilla mlog strings have no escapes)");
+                }else{
+                    out.append(c);
+                }
+            }
+            return out.toString();
+        }
+
+        /**
          * Expands a {@code printfmt} template into vanilla mlog lines ({@code print "..."},
          * compiled expression instructions, and {@code print <val>}).
          * {@code {{} and {@code }}} escape literal {@code {} and {@code }} characters.
@@ -1248,22 +1277,7 @@ public final class SugarStatements{
 
         private static void flushPrintLiteral(List<String> out, StringBuilder literal){
             if(literal.length() == 0) return;
-            StringBuilder escaped = new StringBuilder(literal.length() + 4);
-            for(int i = 0; i < literal.length(); i++){
-                char c = literal.charAt(i);
-                if(c == '\\'){
-                    escaped.append("\\\\");
-                }else if(c == '"'){
-                    escaped.append("\\\"");
-                }else if(c == '\n'){
-                    escaped.append("\\n");
-                }else if(c == '\r'){
-                    // skip CR
-                }else{
-                    escaped.append(c);
-                }
-            }
-            out.add("print \"" + escaped + "\"");
+            out.add("print \"" + printLiteral(literal.toString()) + "\"");
             literal.setLength(0);
         }
 
