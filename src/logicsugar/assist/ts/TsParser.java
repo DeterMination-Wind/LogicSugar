@@ -49,10 +49,10 @@ public final class TsParser{
     }
 
     private TsAst.Stmt parseStatement(){
-        while(pos < buf.count && buf.kinds[pos] == TsTokenBuffer.COMMENT){
+        if(pos < buf.count && buf.kinds[pos] == TsTokenBuffer.COMMENT){
             boolean standalone = (pos == 0 || lineOf(pos) != lineOf(pos - 1));
+            int tok = pos++;
             if(standalone){
-                int tok = pos++;
                 String raw = text(tok);
                 String body = raw;
                 if(body.startsWith("//")) body = body.substring(2).trim();
@@ -60,7 +60,7 @@ public final class TsParser{
                 else if(body.startsWith("/*") && body.endsWith("*/") && body.length() >= 4) body = body.substring(2, body.length() - 2).trim();
                 return new TsAst.CommentStmt(lineOf(tok), colOf(tok), endColOf(tok), body);
             }
-            pos++;
+            return null;
         }
         if(isAtEnd()) return null;
 
@@ -164,20 +164,27 @@ public final class TsParser{
             }
         }
 
-        // Prefix-colon label statement: `:loop` (must be on the same line so stray ':' never eats next line)
-        if(k == TsTokenBuffer.COLON && pos + 1 < buf.count && lineOf(pos) == lineOf(pos + 1)
-            && isIdentLike(peekKindAt(1), pos + 1)){
+        // Prefix-colon label statement: `:loop` or `:loop-top` (same line so stray ':' never eats next line)
+        if(k == TsTokenBuffer.COLON && nextNonCommentPos() + 1 < buf.count
+            && lineOf(nextNonCommentPos()) == lineOf(nextNonCommentPos() + 1)
+            && isIdentLike(peekKindAt(1), nextNonCommentPos() + 1)){
             int colonTok = advance();
-            int lblTok = advance();
-            return new TsAst.LabelStmt(lineOf(colonTok), colOf(colonTok), endColOf(lblTok), text(lblTok));
+            int lblStart = nextNonCommentPos();
+            String lblName = consumeHyphenIdent(advance(), true);
+            return new TsAst.LabelStmt(lineOf(colonTok), colOf(colonTok), endColOf(Math.max(lblStart, pos - 1)), lblName);
         }
 
-        // Postfix-colon label statement: `loop:` (IDENT followed by ':' and not a Python typed var `x: int = 1`)
-        if(k == TsTokenBuffer.IDENT && peekKindAt(1) == TsTokenBuffer.COLON
-            && !(peekText("case") || peekText("default"))){
-            int lblTok = advance();
-            advance(); // consume ':'
-            return new TsAst.LabelStmt(lineOf(lblTok), colOf(lblTok), endColOf(lblTok), text(lblTok));
+        // Postfix-colon label statement: `loop:` or `loop-top:` (not a Python typed var `x: int = 1`)
+        if(k == TsTokenBuffer.IDENT && !(peekText("case") || peekText("default"))){
+            int saveLbl = pos;
+            int lblStart = nextNonCommentPos();
+            String lblName = consumeHyphenIdent(advance(), true);
+            if(peekKind() == TsTokenBuffer.COLON && !(lang == CodeLanguage.PYTHON && looksLikePythonTypedVarAfterColon())){
+                int endTok = Math.max(lblStart, pos - 1);
+                advance(); // consume ':'
+                return new TsAst.LabelStmt(lineOf(lblStart), colOf(lblStart), endColOf(endTok), lblName);
+            }
+            pos = saveLbl;
         }
 
         // Destructuring assignment: [a, b, c] = expr;
@@ -313,9 +320,9 @@ public final class TsParser{
         int kw = advance(); // function
         String name = "";
         int nameTok = kw;
-        if(isIdentLike(peekKind(), pos)){
-            nameTok = advance();
-            name = text(nameTok);
+        if(isIdentLike(peekKind(), nextNonCommentPos())){
+            nameTok = nextNonCommentPos();
+            name = consumeHyphenIdent(advance(), true);
         }else{
             errorAtCurrent("ts.parse.expected-func-name", "logicsugar.ts.diag.expected_func_name",
                 "Expected function name");
@@ -578,10 +585,10 @@ public final class TsParser{
             }catch(NumberFormatException ignored){
                 targetIndex = 0;
             }
-        }else if(isIdentLike(peekKind(), pos)){
-            int lblTok = advance();
-            targetLabel = text(lblTok);
-            endCol = endColOf(lblTok);
+        }else if(isIdentLike(peekKind(), nextNonCommentPos())){
+            int lblStart = nextNonCommentPos();
+            targetLabel = consumeHyphenIdent(advance(), true);
+            endCol = endColOf(Math.max(lblStart, pos - 1));
         }else{
             errorAtCurrent("ts.parse.goto-target", "logicsugar.ts.err.goto_target",
                 "Expected label name or line index after ''goto''");
@@ -614,11 +621,15 @@ public final class TsParser{
     private TsAst.BlockStmt parseBlock(){
         int lb = advance(); // '{'
         TsAst.BlockStmt block = new TsAst.BlockStmt(lineOf(lb), colOf(lb), endColOf(lb));
-        while(!isAtEnd() && peekKind() != TsTokenBuffer.RBRACE){
+        while(pos < buf.count){
+            if(buf.kinds[pos] != TsTokenBuffer.COMMENT && peekKind() == TsTokenBuffer.RBRACE) break;
             int before = pos;
             TsAst.Stmt st = parseStatement();
             if(st != null) block.statements.add(st);
-            if(pos == before && !isAtEnd()) advance();
+            if(pos == before && pos < buf.count){
+                if(buf.kinds[pos] == TsTokenBuffer.COMMENT) pos++;
+                else advance();
+            }
         }
         expect(TsTokenBuffer.RBRACE, "ts.parse.expected-rbrace", "logicsugar.ts.diag.expected_token",
             "Expected ''}'' to close block");
@@ -682,14 +693,37 @@ public final class TsParser{
             int prec = precedence(opKind);
             if(prec < minPrec) break;
             int opTok = advance();
+            String opText = text(opTok);
+            if(lang == CodeLanguage.PYTHON && opKind == TsTokenBuffer.KEYWORD && "is".equals(opText)){
+                if(peekKind() == TsTokenBuffer.BANG && peekText("not")){
+                    advance();
+                    opKind = TsTokenBuffer.STRICT_NEQ;
+                    opText = "!==";
+                }else{
+                    opKind = TsTokenBuffer.STRICT_EQ;
+                    opText = "===";
+                }
+            }
             int nextMin = (opKind == TsTokenBuffer.POW) ? prec : prec + 1;
             TsAst.Expr right = parseBinary(nextMin);
-            left = new TsAst.BinaryExpr(left.line, left.column, right.endColumn, opKind, text(opTok), left, right);
+            left = new TsAst.BinaryExpr(left.line, left.column, right.endColumn, opKind, opText, left, right);
         }
         return left;
     }
 
+    private boolean looksLikePythonTypedVarAfterColon(){
+        int p = nextNonCommentPos();
+        if(p >= buf.count || buf.kinds[p] != TsTokenBuffer.COLON) return false;
+        int t = p + 1;
+        while(t < buf.count && buf.kinds[t] == TsTokenBuffer.COMMENT) t++;
+        if(t >= buf.count) return false;
+        return buf.kinds[t] == TsTokenBuffer.TYPE_KEYWORD || (buf.kinds[t] == TsTokenBuffer.IDENT && buf.equalsText(t, "Final"));
+    }
+
     private int precedence(int kind){
+        if(lang == CodeLanguage.PYTHON && kind == TsTokenBuffer.KEYWORD && peekText("is")){
+            return 6;
+        }
         switch(kind){
             case TsTokenBuffer.OR_OR: return 1;
             case TsTokenBuffer.AND_AND: return 2;
@@ -912,32 +946,36 @@ public final class TsParser{
         }
     }
 
+    private int nextNonCommentPos(){
+        int p = pos;
+        while(p < buf.count && buf.kinds[p] == TsTokenBuffer.COMMENT) p++;
+        return p;
+    }
+
     private boolean isAtEnd(){
-        skipComments();
-        return pos >= buf.count;
+        return nextNonCommentPos() >= buf.count;
     }
 
     private int peekKind(){
-        skipComments();
-        return pos < buf.count ? buf.kinds[pos] : TsTokenBuffer.EOF;
+        int p = nextNonCommentPos();
+        return p < buf.count ? buf.kinds[p] : TsTokenBuffer.EOF;
     }
 
     private boolean peekText(String lit){
-        skipComments();
-        return pos < buf.count && buf.equalsText(pos, lit);
+        int p = nextNonCommentPos();
+        return p < buf.count && buf.equalsText(p, lit);
     }
 
     private int advance(){
         skipComments();
         int cur = pos;
         if(pos < buf.count) pos++;
-        skipComments();
         return cur;
     }
 
     private void consumeOptionalSemi(){
-        if(peekKind() == TsTokenBuffer.SEMI){
-            advance();
+        if(pos < buf.count && buf.kinds[pos] == TsTokenBuffer.SEMI){
+            pos++;
         }
     }
 
@@ -1391,28 +1429,40 @@ public final class TsParser{
 
     private TsAst.BlockStmt parsePythonSuite(int headerIndent, int headerLine){
         TsAst.BlockStmt block = new TsAst.BlockStmt(headerLine, headerIndent, headerIndent + 1);
-        skipComments();
-        if(isAtEnd()) return block;
+        // Skip only inline trailing comments on the header line (e.g. `if x > 0: # note`)
+        while(pos < buf.count && buf.kinds[pos] == TsTokenBuffer.COMMENT && lineOf(pos) == headerLine){
+            pos++;
+        }
+        if(pos >= buf.count) return block;
         // Same-line single statement: `if x > 0: print(x)`
         if(lineOf(pos) == headerLine){
             TsAst.Stmt single = parseStatement();
             if(single != null) block.statements.add(single);
             return block;
         }
-        int bodyIndent = colOf(pos);
+        // Determine bodyIndent from the first non-comment token (or comment if comment-only at EOF)
+        int probe = pos;
+        while(probe < buf.count && buf.kinds[probe] == TsTokenBuffer.COMMENT) probe++;
+        int bodyIndent = probe < buf.count ? colOf(probe) : colOf(pos);
         if(bodyIndent <= headerIndent){
             return block;
         }
         int guard = 0;
-        while(!isAtEnd() && guard++ < 10000){
-            skipComments();
-            if(isAtEnd()) break;
-            int curIndent = colOf(pos);
-            if(curIndent < bodyIndent) break;
+        while(pos < buf.count && guard++ < 10000){
+            int nextCode = pos;
+            while(nextCode < buf.count && buf.kinds[nextCode] == TsTokenBuffer.COMMENT) nextCode++;
+            if(buf.kinds[pos] == TsTokenBuffer.COMMENT){
+                if(colOf(pos) < bodyIndent && (nextCode >= buf.count || colOf(nextCode) < bodyIndent)) break;
+            }else{
+                if(colOf(pos) < bodyIndent) break;
+            }
             int before = pos;
             TsAst.Stmt st = parseStatement();
             if(st != null) block.statements.add(st);
-            if(pos == before && !isAtEnd()) advance();
+            if(pos == before && pos < buf.count){
+                if(buf.kinds[pos] == TsTokenBuffer.COMMENT) pos++;
+                else advance();
+            }
         }
         return block;
     }
@@ -1589,9 +1639,10 @@ public final class TsParser{
                 TsAst.BlockStmt cBody = parsePythonSuite(caseIndent, cLine);
                 TsAst.SwitchCase sc = new TsAst.SwitchCase(cLine, caseIndent, endColOf(cTok), matchExpr);
                 sc.body.addAll(cBody.statements);
-                // Python match cases do not fall through, so append implicit break if last stmt isn't break/return
-                if(sc.body.isEmpty() || (!(sc.body.get(sc.body.size() - 1) instanceof TsAst.BreakStmt)
-                    && !(sc.body.get(sc.body.size() - 1) instanceof TsAst.ReturnStmt))){
+                // Python match cases do not fall through when non-empty; keep empty cases falling through
+                // so TS/C++ `case 0: case 1:` round-trips cleanly through Python `match`.
+                if(!sc.body.isEmpty() && !(sc.body.get(sc.body.size() - 1) instanceof TsAst.BreakStmt)
+                    && !(sc.body.get(sc.body.size() - 1) instanceof TsAst.ReturnStmt)){
                     sc.body.add(new TsAst.BreakStmt(cLine, caseIndent, caseIndent + 1));
                 }
                 sw.cases.add(sc);

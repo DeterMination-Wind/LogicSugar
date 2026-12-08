@@ -830,7 +830,7 @@ public final class SugarDecompilerTest{
         SugarDecompiler.Result loopResult = SugarDecompiler.decompile(
             stripGenerated(SugarCompiler.compile(loopSource, SugarCompiler.FuncMode.normal)));
         check(loopResult.verified, "loop-in-function candidate did not recompile identically: " + loopResult.notes);
-        check(loopResult.sugar.contains("funcdef f") && loopResult.sugar.contains("whilebegin"),
+        check(loopResult.sugar.contains("funcdef f") && (loopResult.sugar.contains("whilebegin") || loopResult.sugar.contains("forbegin")),
             "loop inside a function was not recovered: " + loopResult.sugar);
 
         String nestedSource = "funcdef f a 2\nreturn \"a + 1\"\nblockend\n"

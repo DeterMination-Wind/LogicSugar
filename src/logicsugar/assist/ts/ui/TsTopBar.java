@@ -143,6 +143,7 @@ public class TsTopBar extends Table{
                 valLbl.setText(cb.getLineSpacingPercent() + "%");
             }).size(36f, 34f);
         }).size(240f, 46f).pad(4f).row();
+        CodeTextArea.buildBlockGuideColorRow(menu.cont, false);
         menu.addCloseButton();
         menu.show();
     }
@@ -246,7 +247,8 @@ public class TsTopBar extends Table{
                 }).height(32f).minWidth(92f).padRight(4f);
                 codeTools.button(L10n.text("logicsugar.ts.action.mlog", "mlog"), Icon.eyeSmall, Styles.flatBordert, () -> {
                     if(cb != null) cb.onPreviewMlog();
-                }).height(32f).minWidth(84f);
+                }).height(32f).minWidth(84f).padRight(4f);
+                codeTools.button(Icon.list, Styles.flati, this::openMobileMoreMenu).size(34f, 32f);
             }
 
             add(codeTools).growX().minWidth(0f);

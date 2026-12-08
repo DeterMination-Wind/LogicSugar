@@ -459,6 +459,21 @@ public final class SugarCompiler{
                 leaveApi(previous);
             }
         }
+        // Fallback 0: retry with legacy 2-jump while/for loop headers so schematics saved before
+        // the 1-jump negated loop header optimization still verify cleanly.
+        boolean previousLegacyLoop = SugarFunctions.enterLegacyTwoJumpLoopHeader(true);
+        try{
+            for(Api attempt : Api.values()){
+                Api previous = enterApi(attempt);
+                try{
+                    if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                }finally{
+                    leaveApi(previous);
+                }
+            }
+        }finally{
+            SugarFunctions.leaveLegacyTwoJumpLoopHeader(previousLegacyLoop);
+        }
         // Fallback 1: toggle v160 explicit-NaN container sentinel mode so schematics saved under
         // either the legacy read -1 lowering or the v160 __ls_builtin_ctread lowering still verify.
         boolean previousSentinel = ContainerIntrinsics.enterExplicitNaNSentinel(!ContainerIntrinsics.explicitNaNSentinel());

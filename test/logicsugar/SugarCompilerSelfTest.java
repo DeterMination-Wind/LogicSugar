@@ -127,7 +127,7 @@ public class SugarCompilerSelfTest{
         check(compiled.contains("# @logic-sugar-line forbeginc"), "collapsed state was not persisted");
 
         Seq<LStatement> lowered = LAssembler.read(compiled, true);
-        check(lowered.size == 17, "unexpected lowered instruction count: " + lowered.size + " (16 lowered incl. the entry skip + 1 persistence carrier)");
+        check(lowered.size == 14, "unexpected lowered instruction count: " + lowered.size + " (13 lowered incl. the entry skip + 1 persistence carrier)");
         for(LStatement statement : lowered){
             check(statement.getClass().getEnclosingClass() != SugarStatements.class, "compiled program contains a sugar statement");
         }
@@ -254,7 +254,7 @@ public class SugarCompilerSelfTest{
 
         // legacy single-value while still maps to "!= false"
         String legacy = loweredCode(SugarCompiler.compile("whilebegin a 2\nset y 1\nblockend\n"));
-        check(legacy.contains("jump __ls_while_body_0 notEqual a false"), "legacy while condition not mapped");
+        check(legacy.contains("jump __ls_stmt_3 equal a false"), "legacy while condition not mapped");
 
         // elif/else outside an if are rejected
         expectFailure("elif a equal 0\n", "elif outside an if");
@@ -573,7 +573,7 @@ public class SugarCompilerSelfTest{
         check(labels <= SugarCompiler.MAX_JUMP_LOCATIONS,
             "120 plain fors used " + labels + " jump locations");
         try{
-            SugarCompiler.compile(repeatedFors(130, true));
+            SugarCompiler.compile(repeatedFors(170, true));
             throw new AssertionError("fors with a continue label were accepted past the vanilla jump cap");
         }catch(IllegalArgumentException expected){
             check(expected.getMessage().contains("jump locations"),
@@ -1221,8 +1221,7 @@ public class SugarCompilerSelfTest{
             funccall f "5" ~
             """, SugarCompiler.FuncMode.normal));
         check(compiled.contains("set a 5"), "normal call did not bind the argument");
-        check(compiled.contains("set __ls_func_f_ret @counter"), "normal call did not save the return address");
-        check(compiled.contains("op add __ls_func_f_ret __ls_func_f_ret 2"), "normal call did not compute the return offset");
+        check(compiled.contains("op add __ls_func_f_ret @counter 1"), "normal call did not compute compact 1-instruction return address");
         check(compiled.contains("jump __ls_func_f_entry always x false"), "normal call did not jump to the entry");
         check(compiled.contains("__ls_func_f_entry:\nprint a\n"), "function body was not hoisted");
         check(compiled.contains("set @counter __ls_func_f_ret"), "function body does not return through the saved address");
@@ -1304,7 +1303,7 @@ public class SugarCompilerSelfTest{
             funccall f "" ~
             """, SugarCompiler.FuncMode.normal));
         check(normal.contains("__ls_func_g_entry:") && normal.contains("__ls_func_f_entry:"), "nested functions were not hoisted");
-        check(normal.contains("set __ls_func_g_ret @counter"), "call inside a function body did not use the callee return slot");
+        check(normal.contains("op add __ls_func_g_ret @counter 1"), "call inside a function body did not use the callee return slot");
     }
 
     private static void functionCallBeforeDefinition(){

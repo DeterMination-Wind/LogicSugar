@@ -50,8 +50,11 @@ public final class TsEditorSelfTest{
         assertTrue(pyMlog != null && pyMlog.contains("jump ") && !pyMlog.contains("\nifbegin ") && !pyMlog.contains(" and "), "compiledMlog must be real compiled mlog, not raw sugar: " + pyMlog);
 
         SugarToTs.EmitResult pyForLe = TsBridge.sugarToCode("forbegin i 0 2 lessThanEq 10 2\nprint i\nblockend\n", false, CodeLanguage.PYTHON);
-        assertTrue(pyForLe.tsCode.contains("while i <= 10:") && pyForLe.tsCode.contains("i += 2"),
-            "Python fallback while loop must preserve step update: " + pyForLe.tsCode);
+        assertTrue(pyForLe.tsCode.contains("for i in range(0, 10 + 1, 2):"),
+            "Python lessThanEq for should emit range(0, 10 + 1, 2): " + pyForLe.tsCode);
+        SugarToTs.EmitResult pyForGt = TsBridge.sugarToCode("forbegin i 10 -2 greaterThan 0 2\nprint i\nblockend\n", false, CodeLanguage.PYTHON);
+        assertTrue(pyForGt.tsCode.contains("while i > 0:") && pyForGt.tsCode.contains("i -= 2"),
+            "Python fallback while loop must preserve step update: " + pyForGt.tsCode);
 
         SugarToTs.EmitResult pyWordBoundary = TsBridge.sugarToCode("ifbegin expr \"is_true && msg == \\\"true\\\"\" 2\nprint 1\nblockend\n", false, CodeLanguage.PYTHON);
         assertTrue(pyWordBoundary.tsCode.contains("is_true") && pyWordBoundary.tsCode.contains("\"true\""),
@@ -869,6 +872,202 @@ public final class TsEditorSelfTest{
         TsDiagnosticsEngine.DeepResult hjRes = TsBridge.compile(hyphenJmp, aCtx, cCtx);
         assertTrue(hjRes.canSave() && hjRes.sugarCode.contains("jump 1 equal 防爆-res 1") && !hjRes.sugarCode.contains("set _t"),
             "Hyphenated var jump emitted redundant temp!\n" + hjRes.sugarCode);
+
+        // Persistent TsDraftStore round-trip (Unicode, newlines, pipes, language preservation)
+        java.util.Map<String, TsDraftStore.Entry> draftMap = new java.util.LinkedHashMap<>();
+        draftMap.put("proc:map:测试|图:micro-processor:12,34",
+            new TsDraftStore.Entry("jump()\nprint(\"草稿|测试\")", "print \"old\"\nend", CodeLanguage.PYTHON));
+        draftMap.put("lib", new TsDraftStore.Entry("function foo() {", "", CodeLanguage.CPP));
+        String serialized = TsDraftStore.serialize(draftMap);
+        java.util.Map<String, TsDraftStore.Entry> restored = TsDraftStore.deserialize(serialized);
+        assertTrue(restored.size() == 2, "TsDraftStore size mismatch: " + restored.size());
+        TsDraftStore.Entry e1 = restored.get("proc:map:测试|图:micro-processor:12,34");
+        assertTrue(e1 != null && e1.language == CodeLanguage.PYTHON
+            && "jump()\nprint(\"草稿|测试\")".equals(e1.tsCode)
+            && "print \"old\"\nend".equals(e1.baseOpenedCode),
+            "TsDraftStore processor entry corrupted");
+        TsDraftStore.Entry e2 = restored.get("lib");
+        assertTrue(e2 != null && e2.language == CodeLanguage.CPP && "".equals(e2.baseOpenedCode),
+            "TsDraftStore library entry corrupted");
+
+        // Comments preserved across TS & Python (top-level and inside blocks)
+        String cmtTs = "let a = 1;\n// top comment\nif (a > 0) {\n  // inside if\n  print(a);\n}\n";
+        TsDiagnosticsEngine.DeepResult cmtTsRes = TsBridge.compile(cmtTs, aCtx, cCtx);
+        assertTrue(cmtTsRes.canSave() && cmtTsRes.sugarCode.contains("comment \"top comment\"")
+            && cmtTsRes.sugarCode.contains("comment \"inside if\""),
+            "TS comments must survive into Sugar comment blocks:\n" + cmtTsRes.sugarCode);
+        String cmtPy = "a = 1\n# py top\nif a > 0:\n    # py inner\n    print(a)\n";
+        TsDiagnosticsEngine.DeepResult cmtPyRes = TsBridge.compile(cmtPy, pyCtx, cCtx);
+        assertTrue(cmtPyRes.canSave() && cmtPyRes.sugarCode.contains("comment \"py top\"")
+            && cmtPyRes.sugarCode.contains("comment \"py inner\""),
+            "Python comments must survive into Sugar comment blocks:\n" + cmtPyRes.sugarCode);
+
+        // Hyphenated var in if/while emits ZERO _t0 temp + empty else: pass emits NO dead jump
+        String pyHyphen = "rec-u = null\nif @unit != rec-u:\n    ubind(@navanax)\nelse:\n    pass\n";
+        TsDiagnosticsEngine.DeepResult pyHyphenRes = TsBridge.compile(pyHyphen, pyCtx, cCtx);
+        assertTrue(pyHyphenRes.canSave()
+            && !pyHyphenRes.sugarCode.contains("_t0")
+            && !pyHyphenRes.sugarCode.contains("\nelse\n")
+            && pyHyphenRes.sugarCode.contains("ifbegin @unit notEqual rec-u"),
+            "Hyphenated if/empty-else emitted redundant temp or else:\n" + pyHyphenRes.sugarCode);
+
+        // Bottom-tested 1-jump loop inversion for statically non-empty `for (let i = 0; i <= 10; i++)`
+        String loopSrc = "for (let i = 0; i <= 10; i++) {\n  print(i);\n}\n";
+        TsDiagnosticsEngine.DeepResult loopRes = TsBridge.compile(loopSrc, aCtx, cCtx);
+        assertTrue(loopRes.canSave() && loopRes.compiledMlog.contains("lessThanEq i 10")
+            && !loopRes.compiledMlog.contains("always x false") && !loopRes.compiledMlog.contains("for_body_"),
+            "statically non-empty for loop should compile to 1-jump bottom-tested loop:\n" + loopRes.compiledMlog);
+
+        // Dynamic-bound `for (let i = 0; i < n; i++)` uses 1-jump negated exit header (no 2-jump header)
+        String dynLoopSrc = "let n = 5;\nfor (let i = 0; i < n; i++) {\n  print(i);\n}\n";
+        TsDiagnosticsEngine.DeepResult dynLoopRes = TsBridge.compile(dynLoopSrc, aCtx, cCtx);
+        assertTrue(dynLoopRes.canSave() && dynLoopRes.compiledMlog.contains("greaterThanEq i n")
+            && dynLoopRes.compiledMlog.contains("lessThan i n"),
+            "dynamic-bound for loop should compile to guarded bottom-tested loop (1 jump/iter):\n" + dynLoopRes.compiledMlog);
+
+        // Phase 1+2 regression tests:
+        // 1) Python goto + is / is not
+        String pyGoto = "x = 0\n:loop-top\nx = x + 1\nif x < 5:\n  goto loop-top\n";
+        TsDiagnosticsEngine.DeepResult pyGotoRes = TsBridge.compile(pyGoto, pyCtx, cCtx);
+        assertTrue(pyGotoRes.canSave() && pyGotoRes.sugarCode.contains("jump 1 lessThan x 5")
+            && pyGotoRes.sugarCode.contains("# @ls-label 1 loop-top"),
+            "Python goto + hyphenated label failed:\n" + pyGotoRes.sugarCode);
+        String pyIsNone = "u = @unit\nif u is None:\n  print(1)\n";
+        TsDiagnosticsEngine.DeepResult pyIsRes = TsBridge.compile(pyIsNone, pyCtx, cCtx);
+        assertTrue(pyIsRes.canSave() && pyIsRes.sugarCode.contains("ifbegin u strictEqual null"),
+            "Python `is None` failed:\n" + pyIsRes.sugarCode);
+
+        // 2) Inline trailing comment right before '}' must not fail parsing
+        String inlineCmtBlock = "let a = 1;\nif (a > 0) {\n  let x = 1; // note\n}\n";
+        TsDiagnosticsEngine.DeepResult icRes = TsBridge.compile(inlineCmtBlock, aCtx, cCtx);
+        assertTrue(icRes.canSave(), "Inline trailing comment before '}' failed: " + icRes.allDiagnostics);
+
+        // 3) while (true) emits zero-overhead `whilebegin x always false` (no dead header jump!)
+        String infWhile = "while (true) {\n  print(1);\n  break;\n}\n";
+        TsDiagnosticsEngine.DeepResult infRes = TsBridge.compile(infWhile, aCtx, cCtx);
+        assertTrue(infRes.canSave() && infRes.sugarCode.contains("whilebegin x always false")
+            && !infRes.compiledMlog.contains("equal true false"),
+            "while(true) emitted dead header jump:\n" + infRes.compiledMlog);
+
+        // 4) Bare ident & unary ! conditions + ternary !== select (1 instruction!)
+        String directCond = "let flag = 1;\nlet u = @unit;\nif (flag) { print(1); }\nif (!flag) { print(2); }\nlet r = (u !== null) ? 1 : 0;\n";
+        TsDiagnosticsEngine.DeepResult dcRes = TsBridge.compile(directCond, aCtx, cCtx);
+        assertTrue(dcRes.canSave() && dcRes.sugarCode.contains("ifbegin flag notEqual 0")
+            && dcRes.sugarCode.contains("ifbegin flag equal 0")
+            && dcRes.sugarCode.contains("select r strictEqual u null 0 1"),
+            "Direct bare/! condition or !== select failed:\n" + dcRes.sugarCode);
+
+        // 5) Hyphenated for loop stays canonical `forbegin`
+        String hypFor = "for (let rec-i = 0; rec-i < 5; rec-i++) {\n  print(rec-i);\n}\n";
+        TsDiagnosticsEngine.DeepResult hfRes = TsBridge.compile(hypFor, aCtx, cCtx);
+        assertTrue(hfRes.canSave() && hfRes.sugarCode.contains("forbegin rec-i 0 1 lessThan 5"),
+            "Hyphenated for loop degraded to while:\n" + hfRes.sugarCode);
+
+        // Batch 2 regression tests:
+        // B2-1) Direct & indirect recursion detected at exact call-site line with Python indentation hint
+        String pyRec = "def find_unit():\n  x = 1\n  y = 2\n  z = 3\n  find_unit()\n";
+        TsDiagnosticsEngine.FastResult pyRecFast = TsDiagnosticsEngine.analyzeFast(pyRec, 1L, pyCtx, null);
+        assertTrue(pyRecFast.hasErrors(), "Python direct recursion must produce error");
+        TsDiagnostic pyRecDiag = null;
+        for(TsDiagnostic d : pyRecFast.diagnostics){
+            if("ts.sem.recursion".equals(d.code)){ pyRecDiag = d; break; }
+        }
+        assertTrue(pyRecDiag != null && pyRecDiag.line == 5 && "logicsugar.ts.diag.recursion_py".equals(pyRecDiag.bundleKey),
+            "Python recursion must point to line 5 with recursion_py key, got: " + pyRecFast.diagnostics);
+
+        String tsIndirect = "function fa() {\n  fb();\n}\nfunction fb() {\n  fa();\n}\n";
+        TsDiagnosticsEngine.FastResult tsIndFast = TsDiagnosticsEngine.analyzeFast(tsIndirect, 1L, aCtx, null);
+        boolean foundLine2 = false, foundLine5 = false;
+        for(TsDiagnostic d : tsIndFast.diagnostics){
+            if("ts.sem.recursion".equals(d.code)){
+                if(d.line == 2) foundLine2 = true;
+                if(d.line == 5) foundLine5 = true;
+            }
+        }
+        assertTrue(foundLine2 && foundLine5, "Indirect recursion must flag exact call lines 2 and 5: " + tsIndFast.diagnostics);
+
+        // B2-2) if + single continue / break folds to a single forward conditional jump
+        String foldSrc = "for (let i = 0; i < 10; i++) {\n  if (@unit === null) continue;\n  if (i == 5) break;\n  print(i);\n}\n";
+        TsDiagnosticsEngine.DeepResult foldRes = TsBridge.compile(foldSrc, aCtx, cCtx);
+        assertTrue(foldRes.canSave(), "Folded if+continue/break must compile cleanly: " + foldRes.allDiagnostics);
+        int jumpCount = 0;
+        boolean hasStrictEqJump = false, hasBreakEqJump = false;
+        for(String line : foldRes.compiledMlog.split("\n")){
+            String t = line.trim();
+            if(t.startsWith("jump ")){
+                jumpCount++;
+                if(t.contains(" strictEqual @unit null")) hasStrictEqJump = true;
+                if(t.contains(" equal i 5")) hasBreakEqJump = true;
+            }
+        }
+        assertTrue(hasStrictEqJump && hasBreakEqJump && jumpCount == 3,
+            "if+continue/break should fold to 1 jump each (+1 bottom-tested for back-edge = 3 jumps total), got "
+            + jumpCount + ":\n" + foldRes.compiledMlog);
+
+        // B2-3) Zero-arg void function call must NOT inject `0` on round-trip
+        String zeroArgPy = "def helper():\n  print(1)\nhelper()\n";
+        TsDiagnosticsEngine.DeepResult zaPy = TsBridge.compile(zeroArgPy, pyCtx, cCtx);
+        assertTrue(zaPy.canSave(), "Zero-arg Python function should compile: " + zaPy.allDiagnostics);
+        SugarToTs.EmitResult zaBackPy = TsBridge.sugarToCode(zaPy.sugarCode, false, CodeLanguage.PYTHON);
+        assertTrue(zaBackPy.tsCode.contains("helper()") && !zaBackPy.tsCode.contains("helper(0)"),
+            "Zero-arg Python call must round-trip as helper(), not helper(0):\n" + zaBackPy.tsCode);
+        SugarToTs.EmitResult zaBackTs = TsBridge.sugarToCode(zaPy.sugarCode, false, CodeLanguage.TS);
+        assertTrue(zaBackTs.tsCode.contains("helper();") && !zaBackTs.tsCode.contains("helper(0)"),
+            "Zero-arg TS call must round-trip as helper();, not helper(0):\n" + zaBackTs.tsCode);
+
+        // B2-4) Bracket pair matching skips strings & comments and handles adjacent & enclosing cursors
+        String brSrc = "let s = \"(\"; // (\nfoo(arr[0], bar(1));\n";
+        TsTokenBuffer brBuf = new TsTokenBuffer();
+        TsLexer.lexInto(brSrc, brBuf, new ArrayList<>(), CodeLanguage.TS);
+        int fooOpen = brSrc.indexOf("foo(") + 3;
+        int fooClose = brSrc.lastIndexOf(')');
+        int[] p1 = logicsugar.assist.ts.ui.CodeTextArea.findMatchingBrackets(brSrc, brBuf, fooOpen + 1);
+        assertTrue(p1 != null && p1[0] == fooOpen && p1[1] == fooClose, "Cursor after '(' should match outer pair");
+        int[] p2 = logicsugar.assist.ts.ui.CodeTextArea.findMatchingBrackets(brSrc, brBuf, fooClose + 1);
+        assertTrue(p2 != null && p2[0] == fooOpen && p2[1] == fooClose, "Cursor after ')' should match outer pair");
+        int afterBracket = brSrc.indexOf(", bar");
+        int[] p3Adj = logicsugar.assist.ts.ui.CodeTextArea.findMatchingBrackets(brSrc, brBuf, afterBracket);
+        assertTrue(p3Adj != null && p3Adj[0] == brSrc.indexOf('[') && p3Adj[1] == brSrc.indexOf(']'),
+            "Cursor right after ']' should match '[0]'");
+        int[] p3 = logicsugar.assist.ts.ui.CodeTextArea.findMatchingBrackets(brSrc, brBuf, afterBracket + 1);
+        assertTrue(p3 != null && p3[0] == fooOpen && p3[1] == fooClose, "Cursor inside foo(...) should match enclosing pair");
+        int insideStrParen = brSrc.indexOf("\"(\"") + 1;
+        int[] p4 = logicsugar.assist.ts.ui.CodeTextArea.findMatchingBrackets(brSrc, brBuf, insideStrParen + 1);
+        assertTrue(p4 == null, "Bracket inside string literal must not match");
+
+        // B2-5) Block vertical guide lines (Python indent & TS/C++ braces) + color settings
+        String pyGuideSrc = "def outer():\n  if a > 0:\n    print(a)\n  print(1)\n";
+        TsTokenBuffer pyGBuf = new TsTokenBuffer();
+        TsLexer.lexInto(pyGuideSrc, pyGBuf, new ArrayList<>(), CodeLanguage.PYTHON);
+        int innerPrintOff = pyGuideSrc.indexOf("print(a)");
+        List<logicsugar.assist.ts.ui.CodeTextArea.BlockGuide> pyGuides =
+            logicsugar.assist.ts.ui.CodeTextArea.computeBlockGuides(pyGuideSrc, pyGBuf, CodeLanguage.PYTHON, innerPrintOff);
+        assertTrue(pyGuides.size() == 2, "Python nested block should yield 2 guides, got: " + pyGuides.size());
+        int activeCount = 0;
+        for(logicsugar.assist.ts.ui.CodeTextArea.BlockGuide g : pyGuides){
+            if(g.active){
+                activeCount++;
+                assertTrue(g.startLine0 == 1 && g.indentCols == 2, "Inner Python guide should start at line 1, col 2");
+            }else{
+                assertTrue(g.startLine0 == 0 && g.indentCols == 0, "Outer Python guide should start at line 0, col 0");
+            }
+        }
+        assertTrue(activeCount == 1, "Exactly one Python guide must be active");
+
+        String tsGuideSrc = "function f() {\n  if (a > 0) {\n    print(a);\n  }\n}\n";
+        TsTokenBuffer tsGBuf = new TsTokenBuffer();
+        TsLexer.lexInto(tsGuideSrc, tsGBuf, new ArrayList<>(), CodeLanguage.TS);
+        int tsInnerOff = tsGuideSrc.indexOf("print(a)");
+        List<logicsugar.assist.ts.ui.CodeTextArea.BlockGuide> tsGuides =
+            logicsugar.assist.ts.ui.CodeTextArea.computeBlockGuides(tsGuideSrc, tsGBuf, CodeLanguage.TS, tsInnerOff);
+        assertTrue(tsGuides.size() == 2, "TS nested braces should yield 2 guides, got: " + tsGuides.size());
+
+        assertTrue(logicsugar.assist.ts.ui.CodeTextArea.setBlockGuideColorHex("#ff8800"), "Valid custom hex should be accepted");
+        assertTrue("ff8800".equals(logicsugar.assist.ts.ui.CodeTextArea.getBlockGuideColorHex()), "Custom hex must persist");
+        assertTrue(!logicsugar.assist.ts.ui.CodeTextArea.setBlockGuideColorHex("zzzzzz"), "Invalid hex must be rejected");
+        assertTrue(logicsugar.assist.ts.ui.CodeTextArea.setBlockGuideColorHex("none") && !logicsugar.assist.ts.ui.CodeTextArea.isBlockGuideEnabled(),
+            "'none' should disable block guides");
+        logicsugar.assist.ts.ui.CodeTextArea.setBlockGuideColorHex(logicsugar.assist.ts.ui.CodeTextArea.DEFAULT_BLOCK_GUIDE_HEX);
     }
 
 }

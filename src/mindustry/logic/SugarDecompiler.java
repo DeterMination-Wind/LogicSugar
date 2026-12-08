@@ -113,6 +113,11 @@ public final class SugarDecompiler{
         if(isBlankCode(code)){
             return new Opening("", OpeningMode.stored);
         }
+        // Preserve explicit manual labeled jumps authored in Code View (# @ls-label) instead of
+        // destructively rewriting them into inferred if/for/while blocks on reopen.
+        if(!SugarCompiler.isSugarProgram(code) && code.contains("# @ls-label ")){
+            return new Opening(code, OpeningMode.stored);
+        }
 
         String restored = SugarCompiler.restore(code, librarySession);
         boolean verified;
@@ -1427,16 +1432,37 @@ public final class SugarDecompiler{
 
             Map<String, Integer> entries = new HashMap<>();
             List<Integer> preludePositions = new ArrayList<>();
-            for(int i = 0; i + 2 < program.statements.size(); i++){
-                Statement set = program.statements.get(i);
-                if(!set.kind().equals("set") || set.tokens.length < 3 || !set.token(1).startsWith("__ls_func_")
-                    || !set.token(2).equals("@counter")) continue;
-                String name = functionNameFromReturn(set.token(1));
-                if(name == null || isInjectedBuiltin(name) || !matches(i + 1, "op", "add", set.token(1), set.token(1), "2")) continue;
-                Statement jump = program.statements.get(i + 2);
-                if(!jump.isAlways() || jump.target < 0 || !tails.containsKey(name)) continue;
-                entries.putIfAbsent(name, jump.target);
-                if(entries.get(name) == jump.target) preludePositions.add(i);
+            Map<Integer, Integer> preludeLengths = new HashMap<>();
+            for(int i = 0; i + 1 < program.statements.size(); i++){
+                Statement first = program.statements.get(i);
+                // New 2-instruction prelude: `op add __ls_func_<name>_ret @counter 1; jump entry always`
+                if(first.kind().equals("op") && first.tokens.length >= 5
+                    && first.token(1).equals("add") && first.token(2).startsWith("__ls_func_")
+                    && first.token(3).equals("@counter") && first.token(4).equals("1")){
+                    String name = functionNameFromReturn(first.token(2));
+                    Statement jump = program.statements.get(i + 1);
+                    if(name != null && !isInjectedBuiltin(name) && jump.isAlways() && jump.target >= 0 && tails.containsKey(name)){
+                        entries.putIfAbsent(name, jump.target);
+                        if(entries.get(name) == jump.target){
+                            preludePositions.add(i);
+                            preludeLengths.put(i, 2);
+                        }
+                    }
+                    continue;
+                }
+                // Legacy 3-instruction prelude: `set ret @counter; op add ret ret 2; jump entry always`
+                if(i + 2 < program.statements.size() && first.kind().equals("set") && first.tokens.length >= 3
+                    && first.token(1).startsWith("__ls_func_") && first.token(2).equals("@counter")){
+                    String name = functionNameFromReturn(first.token(1));
+                    if(name == null || isInjectedBuiltin(name) || !matches(i + 1, "op", "add", first.token(1), first.token(1), "2")) continue;
+                    Statement jump = program.statements.get(i + 2);
+                    if(!jump.isAlways() || jump.target < 0 || !tails.containsKey(name)) continue;
+                    entries.putIfAbsent(name, jump.target);
+                    if(entries.get(name) == jump.target){
+                        preludePositions.add(i);
+                        preludeLengths.put(i, 3);
+                    }
+                }
             }
             if(entries.isEmpty()) return;
 
@@ -1461,9 +1487,12 @@ public final class SugarDecompiler{
             // one mimic shape abandons the whole recovery instead of structuring around it.
             Map<Integer, Integer> preludeJumps = new HashMap<>();
             for(int position : preludePositions){
-                String preludeName = functionNameFromReturn(program.statements.get(position).token(1));
+                int len = preludeLengths.getOrDefault(position, 3);
+                Statement headStmt = program.statements.get(position);
+                String retTok = len == 2 ? headStmt.token(2) : headStmt.token(1);
+                String preludeName = functionNameFromReturn(retTok);
                 Integer preludeEntry = preludeName == null ? null : entries.get(preludeName);
-                if(preludeEntry != null) preludeJumps.put(position + 2, preludeEntry);
+                if(preludeEntry != null) preludeJumps.put(position + len - 1, preludeEntry);
             }
             String zoneViolation = functionZoneViolation(found, preludeJumps);
             if(zoneViolation != null){
@@ -1557,7 +1586,9 @@ public final class SugarDecompiler{
          *  region falls back to raw vanilla statements. */
         private CallSite makeCallSite(int position){
             Statement setRet = program.statements.get(position);
-            FunctionInfo function = functionByName(functionNameFromReturn(setRet.token(1)));
+            boolean compactPrelude = setRet.kind().equals("op") && setRet.tokens.length >= 5 && setRet.token(1).equals("add");
+            String retTok = compactPrelude ? setRet.token(2) : setRet.token(1);
+            FunctionInfo function = functionByName(functionNameFromReturn(retTok));
             if(function == null) return null;
 
             Set<String> bodyNames = bodyNames(function);
@@ -1583,7 +1614,7 @@ public final class SugarDecompiler{
             }
             if(function.params.isEmpty() && !params.isEmpty()) function.params = String.join(",", params);
 
-            int end = position + 2;
+            int end = compactPrelude ? (position + 1) : (position + 2);
             String result = "";
             if(position + 3 < program.statements.size()){
                 Statement copy = program.statements.get(position + 3);
@@ -2706,6 +2737,28 @@ public final class SugarDecompiler{
                         items.add(new ContinueItem(index)); structured++; return;
                     }
                 }
+                if(!s.isAlways() && s.isConditional() && context != null){
+                    if(s.target == context.nearestBreak()){
+                        IfItem header = new IfItem(index, index, new Condition(s.token(3), s.token(2), s.token(4)));
+                        BlockEndItem end = new BlockEndItem(index + 1);
+                        header.end = end;
+                        items.add(header);
+                        items.add(new BreakItem(index));
+                        items.add(end);
+                        structured += 2;
+                        return;
+                    }
+                    if(s.target == context.nearestContinue()){
+                        IfItem header = new IfItem(index, index, new Condition(s.token(3), s.token(2), s.token(4)));
+                        BlockEndItem end = new BlockEndItem(index + 1);
+                        header.end = end;
+                        items.add(header);
+                        items.add(new ContinueItem(index));
+                        items.add(end);
+                        structured += 2;
+                        return;
+                    }
+                }
                 items.add(new JumpItem(index, s.target, s.isAlways() ? "always" : s.token(2), s.token(3), s.token(4)));
                 passthrough++;
             }else if(s.kind().equals("end")){
@@ -3089,6 +3142,7 @@ public final class SugarDecompiler{
                 }
             }
             String text = tree.print();
+            if(initial.isEmpty() && step.isEmpty()) return null;
             Frame frame = new Frame();
             frame.kind = Frame.Kind.FOR;
             frame.start = at;
@@ -3150,6 +3204,10 @@ public final class SugarDecompiler{
         private Frame tryFor(int at, int limit){
             if(at >= limit) return null;
             int init = -1;
+            if(isInitialSet(at)){
+                Frame bottom = tryBottomTestedFor(at, limit);
+                if(bottom != null) return bottom;
+            }
             ConditionParse condition = readCondition(at, limit);
             if(condition == null && isInitialSet(at)){
                 init = at;
@@ -3157,22 +3215,37 @@ public final class SugarDecompiler{
             }
             if(condition == null) return null;
             if(condition.condition.expression && init < 0) return null; // variable cannot be recovered safely
+            int exit;
+            int body;
+            Condition resolvedCond = condition.condition;
             int exitJumpIndex = condition.jump + 1;
-            if(exitJumpIndex >= limit || !program.statements.get(exitJumpIndex).isAlways()) return null;
-            int exit = program.statements.get(exitJumpIndex).target;
-            int body = condition.body;
+            if(exitJumpIndex < limit && program.statements.get(exitJumpIndex).isAlways()
+                && condition.body == exitJumpIndex + 1){
+                exit = program.statements.get(exitJumpIndex).target;
+                body = condition.body;
+            }else{
+                ConditionParse negated = withIfPolarity(condition);
+                resolvedCond = negated.condition;
+                exit = condition.falseTarget;
+                body = condition.jump + 1;
+            }
             if(exit <= body || exit > limit) return null;
             int back = exit - 1;
             if(back < body) return null;
             Statement backJump = program.statements.get(back);
-            if(!backJump.isAlways() || backJump.target != condition.start) return null;
+            boolean guardedBottom = !backJump.isAlways() && backJump.isConditional()
+                && backJump.target == body && !resolvedCond.expression
+                && resolvedCond.operation.equals(backJump.token(2))
+                && resolvedCond.value.equals(backJump.token(3))
+                && resolvedCond.compare.equals(backJump.token(4));
+            if(!guardedBottom && (!backJump.isAlways() || backJump.target != condition.start)) return null;
 
             String variable;
             String initial;
             if(init >= 0){ variable = program.statements.get(init).token(1); initial = program.statements.get(init).token(2); }
             else{
-                if(condition.condition.expression) return null;
-                variable = condition.condition.value;
+                if(resolvedCond.expression) return null;
+                variable = resolvedCond.value;
                 initial = "";
             }
             String step = "";
@@ -3184,31 +3257,86 @@ public final class SugarDecompiler{
                     bodyEnd = back - 1;
                 }
             }
+            if(initial.isEmpty() && step.isEmpty()) return null;
             Frame frame = new Frame();
             frame.kind = Frame.Kind.FOR;
             frame.start = init >= 0 ? init : condition.start;
             frame.bodyStart = body; frame.bodyEnd = bodyEnd;
             frame.exit = exit; frame.resume = exit; frame.continueTarget = step.isEmpty() ? back : bodyEnd;
-            frame.variable = variable; frame.initial = initial; frame.step = step; frame.condition = condition.condition;
+            frame.variable = variable; frame.initial = initial; frame.step = step; frame.condition = resolvedCond;
             return frame;
+        }
+
+        private Frame tryBottomTestedFor(int at, int limit){
+            int bodyStart = at + 1;
+            if(bodyStart >= limit) return null;
+            Statement initStmt = program.statements.get(at);
+            String variable = initStmt.token(1);
+            String initial = initStmt.token(2);
+            for(int back = limit - 1; back > bodyStart; back--){
+                Statement st = program.statements.get(back);
+                if(!st.isConditional() || st.target != bodyStart) continue;
+                if(!variable.equals(st.token(3))) continue;
+                ConditionOp opKind = op(st.token(2));
+                if(opKind == null || opKind == ConditionOp.always) continue;
+                String step = "";
+                int bodyEnd = back;
+                if(back - 1 >= bodyStart){
+                    Statement inc = program.statements.get(back - 1);
+                    if(isIncrement(inc, variable)){
+                        step = inc.token(4);
+                        bodyEnd = back - 1;
+                    }
+                }
+                int exit = back + 1;
+                Frame frame = new Frame();
+                frame.kind = Frame.Kind.FOR;
+                frame.start = at;
+                frame.bodyStart = bodyStart;
+                frame.bodyEnd = bodyEnd;
+                frame.exit = exit;
+                frame.resume = exit;
+                frame.continueTarget = step.isEmpty() ? back : bodyEnd;
+                frame.variable = variable;
+                frame.initial = initial;
+                frame.step = step;
+                frame.condition = new Condition(variable, opKind.name(), st.token(4));
+                return frame;
+            }
+            return null;
         }
 
         private Frame tryWhile(int at, int limit){
             ConditionParse condition = readCondition(at, limit);
             if(condition == null) return null;
+            int exit;
+            int body;
+            Condition resolvedCond = condition.condition;
             int exitJumpIndex = condition.jump + 1;
-            if(exitJumpIndex >= limit || !program.statements.get(exitJumpIndex).isAlways()) return null;
-            int exit = program.statements.get(exitJumpIndex).target;
-            int body = condition.body;
+            if(exitJumpIndex < limit && program.statements.get(exitJumpIndex).isAlways()
+                && condition.body == exitJumpIndex + 1){
+                exit = program.statements.get(exitJumpIndex).target;
+                body = condition.body;
+            }else{
+                ConditionParse negated = withIfPolarity(condition);
+                resolvedCond = negated.condition;
+                exit = condition.falseTarget;
+                body = condition.jump + 1;
+            }
             if(exit <= body || exit > limit) return null;
             int back = exit - 1;
             Statement backJump = program.statements.get(back);
-            if(!backJump.isAlways() || backJump.target != condition.start) return null;
+            boolean guardedBottom = !backJump.isAlways() && backJump.isConditional()
+                && backJump.target == body && !resolvedCond.expression
+                && resolvedCond.operation.equals(backJump.token(2))
+                && resolvedCond.value.equals(backJump.token(3))
+                && resolvedCond.compare.equals(backJump.token(4));
+            if(!guardedBottom && (!backJump.isAlways() || backJump.target != condition.start)) return null;
             Frame frame = new Frame();
             frame.kind = Frame.Kind.WHILE;
             frame.start = condition.start; frame.bodyStart = body; frame.bodyEnd = back;
-            frame.exit = exit; frame.resume = exit; frame.continueTarget = condition.start;
-            frame.condition = condition.condition;
+            frame.exit = exit; frame.resume = exit; frame.continueTarget = guardedBottom ? back : condition.start;
+            frame.condition = resolvedCond;
             return frame;
         }
 

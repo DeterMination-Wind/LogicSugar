@@ -234,16 +234,24 @@ public final class SugarToTs{
             return;
         }
         if("elif".equals(op)){
+            if(lang == CodeLanguage.PYTHON && !blockHasBody){
+                writeLine("pass", -1);
+            }
             indent = Math.max(0, indent - 1);
             String cond = parseSugarCond(tok, 1);
             writeLine(lang == CodeLanguage.PYTHON ? ("elif " + pyCond(cond) + ":") : ("} else if (" + cond + ") {"), sugarIdx);
             indent++;
+            blockHasBody = false;
             return;
         }
         if("else".equals(op)){
+            if(lang == CodeLanguage.PYTHON && !blockHasBody){
+                writeLine("pass", -1);
+            }
             indent = Math.max(0, indent - 1);
             writeLine(lang == CodeLanguage.PYTHON ? "else:" : "} else {", sugarIdx);
             indent++;
+            blockHasBody = false;
             return;
         }
         if("whilebegin".equals(op) || "whilebeginc".equals(op)){
@@ -259,11 +267,12 @@ public final class SugarToTs{
             String step = get(tok, 3, "~");
             String mode = get(tok, 4, "lessThan");
             declaredVars.add(var);
-            if(lang == CodeLanguage.PYTHON && "lessThan".equals(mode) && !"~".equals(init)){
+            if(lang == CodeLanguage.PYTHON && ("lessThan".equals(mode) || "lessThanEq".equals(mode)) && !"~".equals(init)){
                 String cmp = get(tok, 5, "0");
+                String upper = "lessThanEq".equals(mode) ? (cmp + " + 1") : cmp;
                 String rangeArgs = "1".equals(step) || "~".equals(step)
-                    ? (init + ", " + cmp)
-                    : (init + ", " + cmp + ", " + step);
+                    ? (init + ", " + upper)
+                    : (init + ", " + upper + ", " + step);
                 writeLine("for " + var + " in range(" + rangeArgs + "):", sugarIdx);
             }else if(lang == CodeLanguage.PYTHON){
                 String condPart = ("expr".equals(mode) || "exprsc".equals(mode))
@@ -383,7 +392,8 @@ public final class SugarToTs{
         }
         if("funccall".equals(op)){
             String name = get(tok, 1, "func");
-            String args = TsExprBridge.fromSugarExpr(unquote(get(tok, 2, "")));
+            String rawArgs = unquote(get(tok, 2, "")).trim();
+            String args = rawArgs.isEmpty() ? "" : TsExprBridge.fromSugarExpr(rawArgs);
             String res = get(tok, 3, "~");
             if("~".equals(res) || res.isEmpty()){
                 writeLine(name + "(" + args + ");", sugarIdx);
@@ -396,7 +406,8 @@ public final class SugarToTs{
             // Real DataCallStatement format: datacall <operation> <destination|~> "<arguments>"
             String operation = get(tok, 1, "op");
             String res = get(tok, 2, "~");
-            String args = TsExprBridge.fromSugarExpr(unquote(get(tok, 3, "")));
+            String rawArgs = unquote(get(tok, 3, "")).trim();
+            String args = rawArgs.isEmpty() ? "" : TsExprBridge.fromSugarExpr(rawArgs);
             int comma = findTopLevelComma(args);
             String callExpr;
             if(comma > 0){
@@ -1342,7 +1353,7 @@ public final class SugarToTs{
         }
         String op = get(tok, start + 1, "notEqual");
         String rhs = get(tok, start + 2, "false");
-        if("true".equals(first) && "notEqual".equals(op) && "false".equals(rhs)){
+        if("always".equals(op) || ("true".equals(first) && "notEqual".equals(op) && "false".equals(rhs))){
             return "true";
         }
         return first + " " + TsExprBridge.fromConditionOp(op) + " " + rhs;
@@ -1428,6 +1439,8 @@ public final class SugarToTs{
                     if(c < '0' || c > '9'){ allDigits = false; break; }
                 }
                 if(allDigits) tok.set(i, "_tmp" + t.substring(1));
+            }else if(t.startsWith("__ls_") && t.length() > 5){
+                tok.set(i, "_ls_" + t.substring(5));
             }
         }
     }

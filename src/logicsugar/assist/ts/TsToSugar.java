@@ -104,19 +104,26 @@ public final class TsToSugar{
         return true;
     }
 
+    private final List<Integer> lineStmtIndices = new ArrayList<>();
+
     private int emitLine(int tsLine, String mlog){
         int idx = lines.size();
         lines.add(mlog);
+        int stmtIdx = sugarStmtCount;
         if(mlog != null && !mlog.startsWith("#")){
             sugarStmtCount++;
         }
-        sourceMap.add(tsLine, idx, idx + 1);
+        lineStmtIndices.add(stmtIdx);
+        sourceMap.add(tsLine, stmtIdx, stmtIdx + 1);
         return idx;
     }
 
-    private void patchDest(int lineIndex, int targetIndex){
+    private void patchDest(int lineIndex, int endLineIndex){
+        int stmtTarget = (endLineIndex >= 0 && endLineIndex < lineStmtIndices.size())
+            ? lineStmtIndices.get(endLineIndex)
+            : endLineIndex;
         String line = lines.get(lineIndex);
-        lines.set(lineIndex, line.replace("__DEST__", String.valueOf(targetIndex)));
+        lines.set(lineIndex, line.replace("__DEST__", String.valueOf(stmtTarget)));
     }
 
     private void patchPendingLabels(){
@@ -286,7 +293,7 @@ public final class TsToSugar{
             }
             boolean anyElifHoist = false;
             for(TsAst.ElseIfBranch eb : ifs.elseIfs){
-                if(needsExprHoisting(eb.condition)){
+                if(!isDirectComparison(eb.condition) && needsExprHoisting(eb.condition)){
                     anyElifHoist = true;
                     break;
                 }
@@ -306,7 +313,7 @@ public final class TsToSugar{
                         }
                     }
                 }
-                if(ifs.elseBranch != null){
+                if(ifs.elseBranch != null && !ifs.elseBranch.statements.isEmpty()){
                     emitLine(ifs.elseBranch.line, "else");
                     for(TsAst.Stmt inner : ifs.elseBranch.statements){
                         emitStmt(inner);
@@ -325,7 +332,7 @@ public final class TsToSugar{
                         }
                     }
                 }
-                if(ifs.elseBranch != null){
+                if(ifs.elseBranch != null && !ifs.elseBranch.statements.isEmpty()){
                     emitLine(ifs.elseBranch.line, "else");
                     for(TsAst.Stmt inner : ifs.elseBranch.statements){
                         emitStmt(inner);
@@ -342,8 +349,8 @@ public final class TsToSugar{
         }
 
         if(st instanceof TsAst.WhileStmt ws){
-            if(needsExprHoisting(ws.condition)){
-                int headIdx = emitLine(ws.line, "whilebegin true notEqual false __DEST__");
+            if(!isDirectComparison(ws.condition) && needsExprHoisting(ws.condition)){
+                int headIdx = emitLine(ws.line, "whilebegin x always false __DEST__");
                 String condTmp = nextTemp();
                 emitAssignToVar(condTmp, ws.condition, ws.line);
                 int breakIf = emitLine(ws.line, "ifbegin " + condTmp + " equal 0 __DEST__");
@@ -486,7 +493,7 @@ public final class TsToSugar{
             }
         }
 
-        if(matchedCanonical && fs.condition != null && !needsExprHoisting(fs.condition)){
+        if(matchedCanonical && fs.condition != null && (isDirectComparison(fs.condition) || !needsExprHoisting(fs.condition))){
             String condPart = formatForCondition(varName, fs.condition);
             if(condPart != null){
                 int headIdx = emitLine(fs.line, "forbegin " + varName + " " + initVal + " " + stepVal + " " + condPart + " __DEST__");
@@ -503,10 +510,11 @@ public final class TsToSugar{
 
         // General fallback: emit init, then whilebegin(cond) { body; update; }
         if(fs.init != null) emitStmt(fs.init);
-        if(fs.condition != null && needsExprHoisting(fs.condition)){
-            String firstFlag = fs.update != null ? nextTemp() : null;
+        if(fs.condition != null && !isDirectComparison(fs.condition) && needsExprHoisting(fs.condition)){
+            boolean needsFirstFlag = fs.update != null && containsContinue(fs.body);
+            String firstFlag = needsFirstFlag ? nextTemp() : null;
             if(firstFlag != null) emitLine(fs.line, "set " + firstFlag + " 1");
-            int headIdx = emitLine(fs.line, "whilebegin true notEqual false __DEST__");
+            int headIdx = emitLine(fs.line, "whilebegin x always false __DEST__");
             if(firstFlag != null){
                 int updIf = emitLine(fs.line, "ifbegin " + firstFlag + " equal 0 __DEST__");
                 emitExprStmt(fs.update, fs.update.line);
@@ -525,11 +533,14 @@ public final class TsToSugar{
                     emitStmt(inner);
                 }
             }
+            if(!needsFirstFlag && fs.update != null){
+                emitExprStmt(fs.update, fs.update.line);
+            }
             int endIdx = emitLine(fs.line, "blockend");
             patchDest(headIdx, endIdx);
             return;
         }
-        String cond = fs.condition == null ? "true notEqual false" : formatCondition(fs.condition);
+        String cond = fs.condition == null ? "x always false" : formatCondition(fs.condition);
         int headIdx = emitLine(fs.line, "whilebegin " + cond + " __DEST__");
         if(fs.body != null){
             for(TsAst.Stmt inner : fs.body.statements){
@@ -569,22 +580,96 @@ public final class TsToSugar{
         }
         if(cond instanceof TsAst.BinaryExpr b){
             String cop = TsExprBridge.toConditionOp(b.opKind);
-            if(cop != null && ((b.left instanceof TsAst.CallExpr || b.left instanceof TsAst.MemberExpr)
-                || (b.right instanceof TsAst.CallExpr || b.right instanceof TsAst.MemberExpr))){
-                String l = operand(b.left, cond.line);
-                String r = operand(b.right, cond.line);
-                return l + " " + cop + " " + r;
+            if(cop != null){
+                String sl = TsExprBridge.toMlogOperand(b.left);
+                String sr = TsExprBridge.toMlogOperand(b.right);
+                if(sl != null && sr != null){
+                    return sl + " " + cop + " " + sr;
+                }
+                if((b.left instanceof TsAst.CallExpr || b.left instanceof TsAst.MemberExpr)
+                    || (b.right instanceof TsAst.CallExpr || b.right instanceof TsAst.MemberExpr)){
+                    String l = operand(b.left, cond.line);
+                    String r = operand(b.right, cond.line);
+                    return l + " " + cop + " " + r;
+                }
             }
+        }
+        if(isDirectComparison(cond)){
+            return formatCondition(cond);
         }
         return formatCondition(hoistForExprCompiler(cond, cond.line));
     }
 
+    private static boolean containsContinue(TsAst.Stmt st){
+        if(st == null) return false;
+        if(st instanceof TsAst.ContinueStmt) return true;
+        if(st instanceof TsAst.BlockStmt b){
+            for(TsAst.Stmt inner : b.statements) if(containsContinue(inner)) return true;
+            return false;
+        }
+        if(st instanceof TsAst.IfStmt ifs){
+            if(containsContinue(ifs.thenBranch)) return true;
+            for(TsAst.ElseIfBranch eb : ifs.elseIfs) if(containsContinue(eb.body)) return true;
+            return containsContinue(ifs.elseBranch);
+        }
+        return false;
+    }
+
+    private static String invertConditionOp(int opKind){
+        switch(opKind){
+            case TsTokenBuffer.EQ: return "notEqual";
+            case TsTokenBuffer.NEQ: return "equal";
+            case TsTokenBuffer.LT: return "greaterThanEq";
+            case TsTokenBuffer.LTE: return "greaterThan";
+            case TsTokenBuffer.GT: return "lessThanEq";
+            case TsTokenBuffer.GTE: return "lessThan";
+            default: return null;
+        }
+    }
+
+    private static boolean isDirectComparison(TsAst.Expr expr){
+        if(expr instanceof TsAst.BoolLit) return true;
+        if(TsExprBridge.toMlogOperand(expr) != null) return true;
+        if(expr instanceof TsAst.BinaryExpr b){
+            return TsExprBridge.toConditionOp(b.opKind) != null
+                && TsExprBridge.toMlogOperand(b.left) != null
+                && TsExprBridge.toMlogOperand(b.right) != null;
+        }
+        if(expr instanceof TsAst.UnaryExpr ue && ue.opKind == TsTokenBuffer.BANG){
+            if(TsExprBridge.toMlogOperand(ue.operand) != null) return true;
+            if(ue.operand instanceof TsAst.BinaryExpr b){
+                return invertConditionOp(b.opKind) != null
+                    && TsExprBridge.toMlogOperand(b.left) != null
+                    && TsExprBridge.toMlogOperand(b.right) != null;
+            }
+        }
+        return false;
+    }
+
     private String formatCondition(TsAst.Expr cond){
         if(cond == null || cond instanceof TsAst.MissingExpr){
-            return "true notEqual false";
+            return "x always false";
         }
         if(cond instanceof TsAst.BoolLit b){
-            return b.value ? "true notEqual false" : "false notEqual false";
+            return b.value ? "x always false" : "false notEqual false";
+        }
+        String bare = TsExprBridge.toMlogOperand(cond);
+        if(bare != null){
+            return bare + " notEqual 0";
+        }
+        if(cond instanceof TsAst.UnaryExpr ue && ue.opKind == TsTokenBuffer.BANG){
+            String inner = TsExprBridge.toMlogOperand(ue.operand);
+            if(inner != null){
+                return inner + " equal 0";
+            }
+            if(ue.operand instanceof TsAst.BinaryExpr b){
+                String inv = invertConditionOp(b.opKind);
+                String l = TsExprBridge.toMlogOperand(b.left);
+                String r = TsExprBridge.toMlogOperand(b.right);
+                if(inv != null && l != null && r != null){
+                    return l + " " + inv + " " + r;
+                }
+            }
         }
         if(cond instanceof TsAst.BinaryExpr b){
             String cop = TsExprBridge.toConditionOp(b.opKind);
@@ -720,15 +805,37 @@ public final class TsToSugar{
             }
         }
         // Call expression returning a value
-        if(rhs instanceof TsAst.TernaryExpr ter && ter.condition instanceof TsAst.BinaryExpr cmp){
-            String condOp = TsExprBridge.toConditionOp(cmp.opKind);
-            String lhsOp = TsExprBridge.toMlogOperand(cmp.left);
-            String rhsOp = TsExprBridge.toMlogOperand(cmp.right);
+        if(rhs instanceof TsAst.TernaryExpr ter){
             String tOp = TsExprBridge.toMlogOperand(ter.thenExpr);
             String fOp = TsExprBridge.toMlogOperand(ter.elseExpr);
-            if(condOp != null && lhsOp != null && rhsOp != null && tOp != null && fOp != null){
-                emitLine(tsLine, "select " + targetVar + " " + condOp + " " + lhsOp + " " + rhsOp + " " + tOp + " " + fOp);
-                return;
+            if(tOp != null && fOp != null){
+                if(ter.condition instanceof TsAst.BinaryExpr cmp){
+                    String lhsOp = TsExprBridge.toMlogOperand(cmp.left);
+                    String rhsOp = TsExprBridge.toMlogOperand(cmp.right);
+                    if(lhsOp != null && rhsOp != null){
+                        if(cmp.opKind == TsTokenBuffer.STRICT_NEQ){
+                            emitLine(tsLine, "select " + targetVar + " strictEqual " + lhsOp + " " + rhsOp + " " + fOp + " " + tOp);
+                            return;
+                        }
+                        String condOp = TsExprBridge.toConditionOp(cmp.opKind);
+                        if(condOp != null){
+                            emitLine(tsLine, "select " + targetVar + " " + condOp + " " + lhsOp + " " + rhsOp + " " + tOp + " " + fOp);
+                            return;
+                        }
+                    }
+                }else if(ter.condition instanceof TsAst.UnaryExpr ue && ue.opKind == TsTokenBuffer.BANG){
+                    String inner = TsExprBridge.toMlogOperand(ue.operand);
+                    if(inner != null){
+                        emitLine(tsLine, "select " + targetVar + " equal " + inner + " 0 " + tOp + " " + fOp);
+                        return;
+                    }
+                }else{
+                    String bareCond = TsExprBridge.toMlogOperand(ter.condition);
+                    if(bareCond != null){
+                        emitLine(tsLine, "select " + targetVar + " notEqual " + bareCond + " 0 " + tOp + " " + fOp);
+                        return;
+                    }
+                }
             }
         }
         if(rhs instanceof TsAst.CallExpr call){
