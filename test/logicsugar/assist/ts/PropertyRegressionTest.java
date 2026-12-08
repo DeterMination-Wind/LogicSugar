@@ -41,6 +41,7 @@ public final class PropertyRegressionTest{
         prop6BracketMatchingSymmetryAndTypedStack(rng);
         prop7BlockGuidesNestingAndActiveUniqueness(rng);
         prop8UnitPoolFlagLayoutAndSpanInvariants(rng);
+        prop9CodeToBlockScrollMapping(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -352,6 +353,28 @@ public final class PropertyRegressionTest{
             try{ UnitPoolRegistry.parseFlagLayout("bad", "dec a:8, b:" + (over - 8)); }
             catch(IllegalArgumentException e){ threw = true; }
             assertTrue(threw, "Decimal " + over + " digits must be rejected");
+            totalChecks++;
+        }
+    }
+
+    /** Property 9: Code-to-block cursor line mapping via TsSourceMap.sugarIndexForTsLine is monotone & handles blank lines. */
+    private static void prop9CodeToBlockScrollMapping(Random rng){
+        for(int trial = 0; trial < 25; trial++){
+            int count = 4 + rng.nextInt(12);
+            StringBuilder sugar = new StringBuilder();
+            for(int i = 0; i < count; i++){
+                sugar.append("set v").append(i).append(' ').append(i).append('\n');
+            }
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            SugarToTs.EmitResult em = TsBridge.sugarToCode(sugar.toString(), false, lang);
+            int prevSugar = -1;
+            int totalLines = em.tsCode.split("\r?\n", -1).length;
+            for(int ln = 1; ln <= totalLines + 2; ln++){
+                int mapped = em.sourceMap.sugarIndexForTsLine(ln);
+                assertTrue(mapped >= 0 && mapped < count && mapped >= prevSugar,
+                    "Trial " + trial + " line " + ln + ": non-monotone or OOB scroll index " + mapped);
+                prevSugar = mapped;
+            }
             totalChecks++;
         }
     }

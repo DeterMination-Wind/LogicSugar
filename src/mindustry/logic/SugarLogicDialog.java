@@ -100,6 +100,7 @@ public class SugarLogicDialog extends LogicDialog{
     private final Map<Object, Map<Integer, String>> tsLabelNames = new IdentityHashMap<>();
     private TsTopBar tsTopBar;
     private TsCodeEditorView tsCodeView;
+    private logicsugar.assist.ts.TsSourceMap lastCodeSourceMap;
     private logicsugar.assist.ts.ui.TsMobileEditorDialog mobileCodeDialog;
     /** When closing directly from CODE mode, holds the compiled Sugar source to submit without canvas round-trip. */
     private static final Object LIBRARY_DRAFT_KEY = new Object();
@@ -1033,6 +1034,8 @@ public class SugarLogicDialog extends LogicDialog{
             unfoldedCursor += span;
             childIdx = i;
         }
+        canvas.statements.validate();
+        canvas.pane.validate();
         int clamped = Math.max(0, Math.min(childIdx, children.size - 1));
         Element target = children.get(clamped);
         canvas.pane.scrollTo(target.getX(Align.left), target.getY(Align.bottom), target.getWidth(), target.getHeight(), false, true);
@@ -2169,6 +2172,7 @@ public class SugarLogicDialog extends LogicDialog{
             String sugar = canvas.save();
             CodeLanguage lang = LogicSugarSettings.codeStyle();
             SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, lang, tsLabelNames.get(tsDraftKey()));
+            lastCodeSourceMap = emitted.sourceMap;
             setEditorModeVisual(EditorMode.CODE);
             tsCodeView.setLanguage(lang);
             tsTopBar.updateLanguage(lang);
@@ -2183,10 +2187,16 @@ public class SugarLogicDialog extends LogicDialog{
 
     public void switchToBlockMode(){
         if(editorMode == EditorMode.BLOCK) return;
+        int cursorLine = tsCodeView != null ? tsCodeView.getCurrentLineOneBased() : 1;
         tsCodeView.endMobileIme();
         tsCodeView.hidePopup();
         if(!tsCodeView.isDirty()){
+            int targetIdx = lastCodeSourceMap != null ? lastCodeSourceMap.sugarIndexForTsLine(cursorLine) : -1;
             setEditorModeVisual(EditorMode.BLOCK);
+            if(targetIdx >= 0 && Core.app != null){
+                final int idx = targetIdx;
+                Core.app.post(() -> scrollToStatement(idx));
+            }
             return;
         }
         TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
@@ -2200,12 +2210,18 @@ public class SugarLogicDialog extends LogicDialog{
             tsCodeView.setDirty(false);
             clearTsDraft();
             if(res.labelNamesByIndex != null && !res.labelNamesByIndex.isEmpty()){ tsLabelNames.put(tsDraftKey(), res.labelNamesByIndex); }else{ tsLabelNames.remove(tsDraftKey()); }
+            lastCodeSourceMap = res.sourceMap;
+            int targetIdx = res.sourceMap != null ? res.sourceMap.sugarIndexForTsLine(cursorLine) : -1;
             originalCode = null;
             recoveredSugar = null;
             showingOriginal = false;
             resetEditHistory();
             setEditorModeVisual(EditorMode.BLOCK);
             refreshInstructionBudget();
+            if(targetIdx >= 0 && Core.app != null){
+                final int idx = targetIdx;
+                Core.app.post(() -> scrollToStatement(idx));
+            }
         }else{
             tsCodeView.jumpToFirstError(res.allDiagnostics);
             showCodeSwitchErrorPrompt(res);
