@@ -338,6 +338,7 @@ public class TsMobileEditorDialog extends Dialog{
                 valLbl.setText(cb.getLineSpacingPercent() + "%");
             }).size(36f, 34f);
         }).size(260f, 46f).pad(4f).row();
+        CodeTextArea.buildBlockGuideColorRow(menu.cont, true);
         menu.addCloseButton();
         menu.show();
     }

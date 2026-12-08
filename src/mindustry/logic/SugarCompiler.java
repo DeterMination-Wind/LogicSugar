@@ -24,6 +24,7 @@ import mindustry.logic.SugarStatements.UnitForBeginStatement;
 import mindustry.logic.SugarStatements.WhileBeginStatement;
 import logicsugar.assist.data.DataModules;
 import logicsugar.assist.expr.ArrayRegistry;
+import logicsugar.assist.expr.UnitPoolRegistry;
 import logicsugar.assist.expr.ConstRegistry;
 import logicsugar.assist.expr.ContainerIntrinsics;
 import logicsugar.assist.expr.ExprCompiler;
@@ -459,6 +460,36 @@ public final class SugarCompiler{
                 leaveApi(previous);
             }
         }
+        // Fallback 0a: retry without if+single-continue/break folding so processors saved under
+        // the 1730 guarded-bottom-loop compiler still verify their carrier cleanly.
+        boolean previousNoIfFold = SugarFunctions.enterLegacyNoIfJumpFold(true);
+        try{
+            for(Api attempt : Api.values()){
+                Api previous = enterApi(attempt);
+                try{
+                    if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                }finally{
+                    leaveApi(previous);
+                }
+            }
+        }finally{
+            SugarFunctions.leaveLegacyNoIfJumpFold(previousNoIfFold);
+        }
+        // Fallback 0b: retry with legacy 2-jump while/for loop headers so schematics saved before
+        // the 1-jump negated loop header optimization still verify cleanly.
+        boolean previousLegacyLoop = SugarFunctions.enterLegacyTwoJumpLoopHeader(true);
+        try{
+            for(Api attempt : Api.values()){
+                Api previous = enterApi(attempt);
+                try{
+                    if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                }finally{
+                    leaveApi(previous);
+                }
+            }
+        }finally{
+            SugarFunctions.leaveLegacyTwoJumpLoopHeader(previousLegacyLoop);
+        }
         // Fallback 1: toggle v160 explicit-NaN container sentinel mode so schematics saved under
         // either the legacy read -1 lowering or the v160 __ls_builtin_ctread lowering still verify.
         boolean previousSentinel = ContainerIntrinsics.enterExplicitNaNSentinel(!ContainerIntrinsics.explicitNaNSentinel());
@@ -734,6 +765,8 @@ public final class SugarCompiler{
         boolean declaredKindsEntered = false;
         ArrayRegistry previousArrays = null;
         boolean arraysEntered = false;
+        UnitPoolRegistry previousUnitPools = null;
+        boolean unitPoolsEntered = false;
         ConstRegistry previousConsts = null;
         boolean constsEntered = false;
         boolean modulesCollected = false;
@@ -777,6 +810,9 @@ public final class SugarCompiler{
             ConstRegistry consts = ConstRegistry.compileRegistry(statements, functionNames);
             previousConsts = ConstRegistry.enter(consts);
             constsEntered = true;
+            UnitPoolRegistry unitPools = UnitPoolRegistry.compileRegistry(statements, functionNames);
+            previousUnitPools = UnitPoolRegistry.enter(unitPools);
+            unitPoolsEntered = true;
 
             // F2: 数据模块编译期上下文（analyze 之后、lower 之前）；restore() 在 finally 统一清理。
             // 标记在 collectAll 之前置位：collectAll 会先安装上下文再逐模块 collect，任一模块
@@ -851,6 +887,11 @@ public final class SugarCompiler{
                 }
             }else{
                 SugarFunctions.lower(functions.main, "", functions, mode, out, ids, null, switchStrategy, assertEmit);
+            }
+            if(unitPools.hasUsedSubroutines()){
+                out.append("jump __ls_up_end always x false\n");
+                unitPools.appendSubroutines(out);
+                out.append("__ls_up_end:\n");
             }
 
             // Jump-thread the lowered label text (before marker/carriers): a jump whose target
@@ -968,6 +1009,7 @@ public final class SugarCompiler{
             return new SugarMultiThread.CompileBundle(result.toString(), workerCodes, java.util.Collections.emptyList());
         }finally{
             if(modulesCollected) DataModules.restore();
+            if(unitPoolsEntered) UnitPoolRegistry.restore(previousUnitPools);
             if(constsEntered) ConstRegistry.restore(previousConsts);
             if(arraysEntered) ArrayRegistry.restore(previousArrays);
             if(declaredKindsEntered) ExprIntrinsics.restoreDeclaredKinds(previousDeclaredKinds);

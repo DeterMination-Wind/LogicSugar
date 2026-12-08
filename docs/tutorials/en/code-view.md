@@ -121,7 +121,13 @@ ucontrol.approach(@thisx, @thisy, 8)
 
 ## Lossless Passthrough: `__raw(...)` & `__debug(...)`
 
-Special declarations (`const`, data-structure declarations, multithread blocks like `workers`/`pforbegin`) and third-party mod statements round-trip inside `__raw("...")`, while **Mlog Dev Tools (MDT)** debug lines (`assert`, `log`, `breakpoint`, `profile`, `watch`) round-trip inside `__debug("...")` across TS, C++, and Python without data loss.
+Built-in LogicSugar constructs (`const`, `array`/`matrix`/`span`, `unitpool`/`flaglayout`, `select`, and multithread blocks `workers`/`shared`/`pforbegin`/`workerbegin`/`offloaddef`/`asynccall`/`await`) all round-trip natively across TS, C++, and Python with **zero `__raw()`**. Only unknown third-party mod opcodes fall back to `__raw("...")`, while **Mlog Dev Tools (MDT)** debug lines (`assert`, `log`, `breakpoint`, `profile`, `watch`) round-trip inside `__debug("...")`.
+
+### Editor Enhancements
+- **Persistent drafts (`TsDraftStore`)**: Save work-in-progress code with syntax errors to `Core.settings` (per processor or library, 32-entry LRU) and auto-restore on reopen.
+- **Bracket matching & block vertical guides**: Highlights matching `()` / `{}` / `[]` (skipping strings/comments, rejecting interleaved mismatches) and draws vertical scope guides for Python indentation blocks and TS/C++ brace blocks with customizable colors in the editor More menu.
+- **Auto-scroll to cursor line on Blocks switch**: Switching from Code View back to Blocks automatically scrolls the block canvas to the statement matching your current cursor line via `TsSourceMap`.
+- **Accurate recursion diagnostics & Python parity**: Direct/indirect recursion is flagged on the exact call line (with an indentation hint in Python mode); Python supports `goto`, `is`/`is not`, `range(init, cmp + 1, step)` for `<=`, and hyphenated identifiers/labels.
 
 ## Summary & Next Step
 

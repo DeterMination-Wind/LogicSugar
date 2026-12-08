@@ -9,6 +9,7 @@ import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.ShortCircuitCompiler;
 import logicsugar.assist.expr.SpanAccess;
+import logicsugar.assist.expr.UnitPoolRegistry;
 import mindustry.logic.LStatements.GetLinkStatement;
 import mindustry.logic.LStatements.InvalidStatement;
 import mindustry.logic.LStatements.JumpStatement;
@@ -85,6 +86,29 @@ import java.util.Set;
  * storage devices are exempt.
  */
 public final class SugarFunctions{
+    private static final ThreadLocal<Boolean> legacyTwoJumpLoopHeader = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    public static boolean enterLegacyTwoJumpLoopHeader(boolean legacy){
+        boolean prev = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+        legacyTwoJumpLoopHeader.set(legacy);
+        return prev;
+    }
+
+    public static void leaveLegacyTwoJumpLoopHeader(boolean prev){
+        legacyTwoJumpLoopHeader.set(prev);
+    }
+
+    private static final ThreadLocal<Boolean> legacyNoIfJumpFold = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    public static boolean enterLegacyNoIfJumpFold(boolean legacy){
+        boolean prev = Boolean.TRUE.equals(legacyNoIfJumpFold.get());
+        legacyNoIfJumpFold.set(legacy);
+        return prev;
+    }
+
+    public static void leaveLegacyNoIfJumpFold(boolean prev){
+        legacyNoIfJumpFold.set(prev);
+    }
     private SugarFunctions(){}
 
     /** Compiler-reserved prefix; user function/parameter names may not use it. */
@@ -1201,6 +1225,9 @@ public final class SugarFunctions{
                                                    FunctionSet set, int index){
         // 旧名卡片（v5.1 载体）按规范新名分析：与菜单卡片完全同一条解析路径
         String operation = call.canonicalOperation();
+        if(DataModules.paletteParams(operation).isEmpty() && UnitPoolRegistry.isKnownMethod(operation)){
+            return;
+        }
         String expression = operation + "(" + (call.arguments == null ? "" : call.arguments) + ")";
         List<ExprCompiler.CallSite> sites = ExprCompiler.collectCalls(expression, operation);
         boolean root = true;
@@ -1904,43 +1931,73 @@ public final class SugarFunctions{
                 emitUnitFree(free, prefix, i, out);
             }else if(statement instanceof ForBeginStatement begin){
                 if(!begin.initial.isEmpty()) out.append("set ").append(begin.variable).append(' ').append(begin.initial).append('\n');
-                out.append(label(prefix, "for_check_", i)).append(":\n");
+                String checkLabel = label(prefix, "for_check_", i);
+                String bodyLabel = label(prefix, "for_body_", i);
+                String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
+                boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
                 if(begin.expressionMode){
-                    String bodyLabel = label(prefix, "for_body_", i);
-                    String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
+                    out.append(checkLabel).append(":\n");
                     if(begin.shortCircuitMode){
                         emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
                         out.append(bodyLabel).append(":\n");
-                    }else{
-                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
-                    }
-                }else{
-                    out.append("jump ").append(label(prefix, "for_body_", i)).append(' ').append(begin.op.name()).append(' ')
-                        .append(begin.variable).append(' ').append(begin.compare).append('\n');
-                }
-                if(!begin.shortCircuitMode || !begin.expressionMode){
-                    out.append("jump ").append(label(prefix, "stmt_", begin.destIndex + 1)).append(" always x false\n");
-                    out.append(label(prefix, "for_body_", i)).append(":\n");
-                }
-            }else if(statement instanceof WhileBeginStatement begin){
-                if(begin.expressionMode){
-                    String bodyLabel = label(prefix, "while_body_", i);
-                    String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
-                    if(begin.shortCircuitMode){
-                        emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
-                        out.append(bodyLabel).append(":\n");
-                    }else{
+                    }else if(legacyLoop){
                         String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
                         out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
                         out.append("jump ").append(exitLabel).append(" always x false\n");
                         out.append(bodyLabel).append(":\n");
+                    }else{
+                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(exitLabel).append(" equal ").append(condition).append(" 0\n");
                     }
+                }else if(legacyLoop){
+                    out.append(checkLabel).append(":\n");
+                    out.append("jump ").append(bodyLabel).append(' ').append(begin.op.name()).append(' ')
+                        .append(begin.variable).append(' ').append(begin.compare).append('\n');
+                    out.append("jump ").append(exitLabel).append(" always x false\n");
+                    out.append(bodyLabel).append(":\n");
+                }else if(canBottomTestFor(begin)){
+                    // Statically non-empty: no entry guard needed; bottom-tested 1 jump total.
+                    out.append(checkLabel).append(":\n");
+                }else if(begin.op == ConditionOp.always){
+                    out.append(checkLabel).append(":\n");
                 }else{
-                    out.append("jump ").append(label(prefix, "while_body_", i)).append(' ').append(begin.op.name()).append(' ')
+                    // Guarded bottom-tested loop: 1 entry guard + 1 bottom conditional back-edge
+                    // (same 2 static jumps as top-tested, but only 1 jump/iter at runtime!).
+                    emitComparisonSkip(begin.op, begin.variable, begin.compare, exitLabel, checkLabel, out);
+                    if(begin.op != ConditionOp.strictEqual){
+                        out.append(checkLabel).append(":\n");
+                    }
+                }
+            }else if(statement instanceof WhileBeginStatement begin){
+                String bodyLabel = label(prefix, "while_body_", i);
+                String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
+                boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                if(begin.expressionMode){
+                    if(begin.shortCircuitMode){
+                        emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
+                        out.append(bodyLabel).append(":\n");
+                    }else if(legacyLoop){
+                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
+                        out.append("jump ").append(exitLabel).append(" always x false\n");
+                        out.append(bodyLabel).append(":\n");
+                    }else{
+                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(exitLabel).append(" equal ").append(condition).append(" 0\n");
+                    }
+                }else if(legacyLoop){
+                    out.append("jump ").append(bodyLabel).append(' ').append(begin.op.name()).append(' ')
                         .append(begin.value).append(' ').append(begin.compare).append('\n');
-                    out.append("jump ").append(label(prefix, "stmt_", begin.destIndex + 1)).append(" always x false\n");
-                    out.append(label(prefix, "while_body_", i)).append(":\n");
+                    out.append("jump ").append(exitLabel).append(" always x false\n");
+                    out.append(bodyLabel).append(":\n");
+                }else if(begin.op == ConditionOp.always){
+                    // Infinite loop: zero header instructions!
+                }else{
+                    // Guarded bottom-tested while loop: 1 jump/iter instead of 2 jumps/iter!
+                    emitComparisonSkip(begin.op, begin.value, begin.compare, exitLabel, bodyLabel, out);
+                    if(begin.op != ConditionOp.strictEqual){
+                        out.append(bodyLabel).append(":\n");
+                    }
                 }
             }else if(statement instanceof SwitchBeginStatement begin){
                 emitSwitch(statements, i, begin, switchOwner, prefix, strategy, out);
@@ -1951,6 +2008,39 @@ public final class SugarFunctions{
                 if(switchOwner[i] < 0) throw error("default", i, "is outside a switch");
                 out.append(label(prefix, "default_", i)).append(":\n");
             }else if(statement instanceof IfBeginStatement begin){
+                boolean noIfFold = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get())
+                    || Boolean.TRUE.equals(legacyNoIfJumpFold.get());
+                if(!noIfFold && !begin.expressionMode && nextBranch[i] < 0
+                    && begin.destIndex == i + 2 && i + 1 < statements.size && !statementLabels[i + 1]){
+                    LStatement bodyStmt = statements.get(i + 1);
+                    if(bodyStmt instanceof ContinueStatement && continueOwner[i + 1] >= 0){
+                        int owner = continueOwner[i + 1];
+                        LStatement ownerStmt = statements.get(owner);
+                        String contTarget = null;
+                        if(ownerStmt instanceof ForBeginStatement){
+                            contTarget = label(prefix, "for_continue_", owner);
+                        }else if(ownerStmt instanceof UnitForBeginStatement){
+                            contTarget = label(prefix, "ub_step_", owner);
+                        }else if(ownerStmt instanceof WhileBeginStatement wCont){
+                            contTarget = (!wCont.expressionMode && wCont.op != ConditionOp.always)
+                                ? label(prefix, "while_continue_", owner)
+                                : label(prefix, "stmt_", owner);
+                        }
+                        if(contTarget != null){
+                            out.append("jump ").append(contTarget).append(' ').append(begin.op.name()).append(' ')
+                                .append(begin.value).append(' ').append(begin.compare).append('\n');
+                            i++;
+                            continue;
+                        }
+                    }else if(bodyStmt instanceof BreakStatement && breakOwner[i + 1] >= 0){
+                        BeginStatement owner = (BeginStatement)statements.get(breakOwner[i + 1]);
+                        String brkTarget = label(prefix, "stmt_", owner.destIndex + 1);
+                        out.append("jump ").append(brkTarget).append(' ').append(begin.op.name()).append(' ')
+                            .append(begin.value).append(' ').append(begin.compare).append('\n');
+                        i++;
+                        continue;
+                    }
+                }
                 String target = nextBranch[i] >= 0
                     ? label(prefix, "if_branch_", nextBranch[i])
                     : label(prefix, "stmt_", begin.destIndex + 1);
@@ -2005,8 +2095,13 @@ public final class SugarFunctions{
                     out.append("jump ").append(label(prefix, "for_continue_", owner)).append(" always x false\n");
                 }else if(ownerStmt instanceof UnitForBeginStatement){
                     out.append("jump ").append(label(prefix, "ub_step_", owner)).append(" always x false\n");
-                }else if(ownerStmt instanceof WhileBeginStatement){
-                    out.append("jump ").append(label(prefix, "stmt_", owner)).append(" always x false\n");
+                }else if(ownerStmt instanceof WhileBeginStatement wCont){
+                    boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                    if(!legacyLoop && !wCont.expressionMode && wCont.op != ConditionOp.always){
+                        out.append("jump ").append(label(prefix, "while_continue_", owner)).append(" always x false\n");
+                    }else{
+                        out.append("jump ").append(label(prefix, "stmt_", owner)).append(" always x false\n");
+                    }
                 }
             }else if(statement instanceof BlockEndStatement){
                 int beginIndex = findOwner(statements, i);
@@ -2018,7 +2113,13 @@ public final class SugarFunctions{
                         out.append(label(prefix, "for_continue_", beginIndex)).append(":\n");
                     }
                     if(!begin.step.isEmpty()) out.append("op add ").append(begin.variable).append(' ').append(begin.variable).append(' ').append(begin.step).append('\n');
-                    out.append("jump ").append(label(prefix, "for_check_", beginIndex)).append(" always x false\n");
+                    boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                    if(!legacyLoop && !begin.expressionMode && begin.op != ConditionOp.always){
+                        out.append("jump ").append(label(prefix, "for_check_", beginIndex)).append(' ')
+                            .append(begin.op.name()).append(' ').append(begin.variable).append(' ').append(begin.compare).append('\n');
+                    }else{
+                        out.append("jump ").append(label(prefix, "for_check_", beginIndex)).append(" always x false\n");
+                    }
                 }else if(owner instanceof UnitForBeginStatement ufor){
                     int tableCount = parseUnitTableCount(ufor.count);
                     if(tableCount > 0){
@@ -2035,8 +2136,17 @@ public final class SugarFunctions{
                             .append(ub(prefix, "n", beginIndex)).append(" 1\n");
                         out.append("jump ").append(label(prefix, "ub_scan_", beginIndex)).append(" always x false\n");
                     }
-                }else if(owner instanceof WhileBeginStatement){
-                    out.append("jump ").append(label(prefix, "stmt_", beginIndex)).append(" always x false\n");
+                }else if(owner instanceof WhileBeginStatement wEnd){
+                    boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                    if(!legacyLoop && !wEnd.expressionMode && wEnd.op != ConditionOp.always){
+                        if(loopHasContinue(statements, beginIndex, continueOwner)){
+                            out.append(label(prefix, "while_continue_", beginIndex)).append(":\n");
+                        }
+                        out.append("jump ").append(label(prefix, "while_body_", beginIndex)).append(' ')
+                            .append(wEnd.op.name()).append(' ').append(wEnd.value).append(' ').append(wEnd.compare).append('\n');
+                    }else{
+                        out.append("jump ").append(label(prefix, "stmt_", beginIndex)).append(" always x false\n");
+                    }
                 }
             }else if(statement instanceof JumpStatement jump){
                 if(jump.destIndex == exitTarget){
@@ -2070,8 +2180,10 @@ public final class SugarFunctions{
             }else if(statement instanceof logicsugar.assist.data.DataDeclaration){
                 // F2: 数据子系统的声明卡（record/stack/queue/...）是纯编译期元数据：
                 // 不产出任何 mlog 行，注册表元数据由 DataModules.collectAll 在 lower 前建立
-            }else if(statement instanceof SugarStatements.SpanStatement){
-                // span 声明卡同样不产指令。读写在下面的 read/write 分支和表达式发射点展开。
+            }else if(statement instanceof SugarStatements.SpanStatement
+                || statement instanceof SugarStatements.UnitPoolStatement
+                || statement instanceof SugarStatements.FlagLayoutStatement){
+                // span / unitpool / flaglayout 声明卡不产指令；读写在 read/write 与 datacall 分支展开。
             }else if(statement instanceof SugarStatements.WorkersStatement
                 || statement instanceof SugarStatements.SharedStatement){
                 // 多处理器声明卡：纯编译期元数据，不产指令。
@@ -2101,6 +2213,10 @@ public final class SugarFunctions{
                 SpanAccess.appendRead(out, read.output, read.target, read.address);
             }else if(statement instanceof WriteStatement write && SpanAccess.isSpan(write.target)){
                 SpanAccess.appendWrite(out, write.input, write.target, write.address);
+            }else if(statement instanceof ReadStatement read && UnitPoolRegistry.isPool(read.target)){
+                UnitPoolRegistry.appendRead(out, read.output, read.target, read.address);
+            }else if(statement instanceof WriteStatement write && UnitPoolRegistry.isPool(write.target)){
+                UnitPoolRegistry.appendWrite(out, write.input, write.target, write.address);
             }else if(SugarDebugLines.isDebugStatement(statement)){
                 // Debug builds (emit) pass MDT's assert/log/… lines through as text; the
                 // default (strip) compiles them away so the saved mlog stays vanilla-parseable
@@ -2133,6 +2249,9 @@ public final class SugarFunctions{
         DataModule.PaletteCall spec = DataModules.paletteCall(call.operation);
         // 卡片文本/提示/载体都只写规范新名（旧载体重开即归一化，见 DataCallStatement）
         String operation = call.canonicalOperation();
+        if(UnitPoolRegistry.tryEmitDataCall(operation, call.destination, splitArgs(call.arguments == null ? "" : call.arguments), out)){
+            return;
+        }
         if(spec == null) throw new IllegalArgumentException("unknown data intrinsic '" + operation + "'");
         // The expression compiler always needs a concrete result operand so the last
         // intrinsic line can be optimized safely.  Void cards discard that legacy
@@ -2477,8 +2596,12 @@ public final class SugarFunctions{
             for(int k = 0; k < args.size(); k++){
                 emitArg(out, args.get(k), target.bindingName(k), functions, mode, ids, strategy, assertEmit);
             }
-            out.append("set ").append(target.retName()).append(" @counter\n");
-            out.append("op add ").append(target.retName()).append(' ').append(target.retName()).append(" 2\n");
+            if(Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get())){
+                out.append("set ").append(target.retName()).append(" @counter\n");
+                out.append("op add ").append(target.retName()).append(' ').append(target.retName()).append(" 2\n");
+            }else{
+                out.append("op add ").append(target.retName()).append(" @counter 1\n");
+            }
             out.append("jump ").append(target.entryName()).append(" always x false\n");
             // A void callee never writes its result variable, so copying it would expose a
             // stale value; only value-returning functions hand something back.
@@ -2952,6 +3075,37 @@ public final class SugarFunctions{
         if(negated != null){
             out.append("jump ").append(skipTarget).append(' ').append(negated.name()).append(' ')
                 .append(value).append(' ').append(compare).append('\n');
+        }
+    }
+
+    private static Double parseStaticNum(String token){
+        if(token == null || token.isEmpty()) return null;
+        char c0 = token.charAt(0);
+        if(!((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '+' || c0 == '.')) return null;
+        try{
+            double v = Double.parseDouble(token);
+            return Double.isFinite(v) ? v : null;
+        }catch(NumberFormatException ignored){
+            return null;
+        }
+    }
+
+    /** True when a non-expression for-loop is statically guaranteed to run at least 1 iteration,
+     *  allowing bottom-tested loop inversion (1 jump total, 1 jump per iteration). */
+    private static boolean canBottomTestFor(ForBeginStatement begin){
+        if(begin == null || begin.expressionMode || begin.initial == null || begin.initial.isEmpty()) return false;
+        Double initVal = parseStaticNum(begin.initial);
+        Double cmpVal = parseStaticNum(begin.compare);
+        if(initVal == null || cmpVal == null) return false;
+        switch(begin.op){
+            case lessThan: return initVal < cmpVal;
+            case lessThanEq: return initVal <= cmpVal;
+            case greaterThan: return initVal > cmpVal;
+            case greaterThanEq: return initVal >= cmpVal;
+            case equal: return Math.abs(initVal - cmpVal) < 0.000001;
+            case notEqual: return Math.abs(initVal - cmpVal) >= 0.000001;
+            case strictEqual: return Double.compare(initVal, cmpVal) == 0;
+            default: return false;
         }
     }
 

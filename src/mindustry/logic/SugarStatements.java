@@ -84,6 +84,8 @@ public final class SugarStatements{
         LAssembler.customParsers.put("matrix", SugarStatements::parseMatrix);
         LAssembler.customParsers.put("arrayinit", SugarStatements::parseArrayInit);
         LAssembler.customParsers.put("span", SugarStatements::parseSpan);
+        LAssembler.customParsers.put("unitpool", SugarStatements::parseUnitPool);
+        LAssembler.customParsers.put("flaglayout", SugarStatements::parseFlagLayout);
         LAssembler.customParsers.put("workers", SugarStatements::parseWorkers);
         LAssembler.customParsers.put("shared", SugarStatements::parseShared);
         LAssembler.customParsers.put("workerbegin", SugarStatements::parseWorkerBegin);
@@ -850,6 +852,59 @@ public final class SugarStatements{
      * <p>存档仍是定长 3 token {@code span <name> "<expr>"}。整段表达式放进引号，
      * 因为 LParser 复用静态 token 数组，可变个数的 cell 名会把上一行的残值读进来。</p>
      */
+    /** Compile-time unit pool declaration card (0 runtime instructions). */
+    public static class UnitPoolStatement extends SugarStatement{
+        public String name = "squad";
+        public String unitType = "@poly";
+        public String size = "4";
+        public String flagMode = "raw";
+
+        @Override
+        public void build(Table table){
+            table.add(text("unitpool.card", "UnitPool")).self(c -> hint(c, "unitpool"));
+            field(table, name, v -> name = v).width(72f);
+            field(table, unitType, v -> unitType = v).width(78f).padLeft(4f);
+            field(table, size, v -> size = v).width(42f).padLeft(4f);
+            field(table, flagMode, v -> flagMode = v).width(68f).padLeft(4f);
+        }
+
+        @Override public String name(){ return cardText("unitpool.card", "UnitPool"); }
+        @Override public String typeName(){ return "UnitPool"; }
+        @Override public LCategory category(){ return LCategory.unit; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("unitpool ").append(optional(name))
+                .append(' ').append(optional(unitType))
+                .append(' ').append(optional(size))
+                .append(' ').append(optional(flagMode == null || flagMode.isEmpty() ? "raw" : flagMode));
+        }
+    }
+
+    /** Compile-time 53-bit binary or 15-digit decimal @unit.flag layout declaration card (0 runtime instructions). */
+    public static class FlagLayoutStatement extends SugarStatement{
+        public String name = "wf";
+        public String spec = "owner:16, slot:6, state:4";
+
+        @Override
+        public void build(Table table){
+            table.add(text("flaglayout.card", "FlagLayout")).self(c -> hint(c, "flaglayout"));
+            field(table, name, v -> name = v).width(68f);
+            table.add(new ExpressionEditor(spec, "owner:16, slot:6, state:4", v -> spec = v))
+                .growX().padLeft(4f);
+        }
+
+        @Override public String name(){ return cardText("flaglayout.card", "FlagLayout"); }
+        @Override public String typeName(){ return "FlagLayout"; }
+        @Override public LCategory category(){ return LCategory.unit; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("flaglayout ").append(optional(name))
+                .append(" \"").append(escapeQuoted(spec == null ? "" : spec)).append('"');
+        }
+    }
+
     public static class SpanStatement extends SugarStatement{
         /** 合并后的内存名。read/write 和数组的 memory 都填它。 */
         public String name = "mem";
@@ -1934,6 +1989,23 @@ public final class SugarStatements{
         SpanStatement result = new SpanStatement();
         result.name = optionalValue(tokenAt(tokens, 1));
         result.expr = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
+        return result;
+    }
+
+    public static LStatement parseUnitPool(String[] tokens){
+        UnitPoolStatement result = new UnitPoolStatement();
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.unitType = optionalValue(tokenAt(tokens, 2));
+        result.size = optionalValue(tokenAt(tokens, 3));
+        String fm = optionalValue(tokenAt(tokens, 4));
+        result.flagMode = fm.isEmpty() ? "raw" : fm;
+        return result;
+    }
+
+    public static LStatement parseFlagLayout(String[] tokens){
+        FlagLayoutStatement result = new FlagLayoutStatement();
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.spec = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
         return result;
     }
 

@@ -23,6 +23,22 @@ public final class TsTypeChecker{
     private final List<TsDiagnostic> diagnostics;
     private final boolean privileged;
     private final Map<String, Integer> libraryArity;
+    private final CodeLanguage language;
+    private final Map<String, List<CallSite>> funcCalls = new java.util.LinkedHashMap<>();
+
+    private static final class CallSite{
+        final String callee;
+        final int line;
+        final int column;
+        final int endColumn;
+
+        CallSite(String callee, int line, int column, int endColumn){
+            this.callee = callee;
+            this.line = line;
+            this.column = column;
+            this.endColumn = endColumn;
+        }
+    }
 
     private int loopDepth = 0;
     private int switchDepth = 0;
@@ -35,17 +51,23 @@ public final class TsTypeChecker{
     private int regionSeq = 0;
 
     private TsTypeChecker(TsScopeIndex scope, List<TsDiagnostic> diagnostics, boolean privileged,
-                          Map<String, Integer> libraryArity){
+                          Map<String, Integer> libraryArity, CodeLanguage language){
         this.scope = scope;
         this.diagnostics = diagnostics;
         this.privileged = privileged;
         this.libraryArity = libraryArity;
+        this.language = language == null ? CodeLanguage.TS : language;
     }
 
     public static void check(TsAst.Program program, TsScopeIndex scope, List<TsDiagnostic> diagnostics,
                              boolean privileged, Map<String, Integer> libraryArity){
+        check(program, scope, diagnostics, privileged, libraryArity, CodeLanguage.TS);
+    }
+
+    public static void check(TsAst.Program program, TsScopeIndex scope, List<TsDiagnostic> diagnostics,
+                             boolean privileged, Map<String, Integer> libraryArity, CodeLanguage language){
         if(program == null || diagnostics == null) return;
-        TsTypeChecker checker = new TsTypeChecker(scope, diagnostics, privileged, libraryArity);
+        TsTypeChecker checker = new TsTypeChecker(scope, diagnostics, privileged, libraryArity, language);
         if(scope != null){
             for(TsScopeIndex.LabelInfo dup : scope.duplicateLabels()){
                 diagnostics.add(TsDiagnostic.error(dup.line, dup.column, dup.endColumn,
@@ -56,6 +78,67 @@ public final class TsTypeChecker{
         for(TsAst.Stmt st : program.statements){
             checker.checkStmt(st);
         }
+        checker.checkRecursion();
+    }
+
+    private void checkRecursion(){
+        if(funcCalls.isEmpty()) return;
+        boolean py = language == CodeLanguage.PYTHON;
+        Set<String> reported = new java.util.HashSet<>();
+        for(Map.Entry<String, List<CallSite>> entry : funcCalls.entrySet()){
+            String fn = entry.getKey();
+            for(CallSite site : entry.getValue()){
+                if(site.callee.equals(fn)){
+                    String key = site.line + ":" + site.column + ":" + site.callee;
+                    if(!reported.add(key)) continue;
+                    if(py){
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion_py",
+                            "Recursive call to ''{0}'' is not supported (check if this line is accidentally indented into the function above)",
+                            fn));
+                    }else{
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion",
+                            "Recursive call to ''{0}'' is not supported",
+                            fn));
+                    }
+                }else if(canReach(site.callee, fn)){
+                    String key = site.line + ":" + site.column + ":" + site.callee;
+                    if(!reported.add(key)) continue;
+                    if(py){
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion_indirect_py",
+                            "Indirect recursion ''{0}'' -> ''{1}'' is not supported (check if this line is accidentally indented into the function above)",
+                            fn, site.callee));
+                    }else{
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion_indirect",
+                            "Indirect recursion ''{0}'' -> ''{1}'' is not supported",
+                            fn, site.callee));
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean canReach(String start, String target){
+        if(start == null || target == null) return false;
+        Set<String> visited = new java.util.HashSet<>();
+        java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+        queue.add(start);
+        visited.add(start);
+        while(!queue.isEmpty()){
+            String cur = queue.poll();
+            List<CallSite> edges = funcCalls.get(cur);
+            if(edges == null) continue;
+            for(CallSite edge : edges){
+                if(target.equals(edge.callee)) return true;
+                if(visited.add(edge.callee)){
+                    queue.add(edge.callee);
+                }
+            }
+        }
+        return false;
     }
 
     private void checkStmt(TsAst.Stmt st){
@@ -405,6 +488,51 @@ public final class TsTypeChecker{
         // Flat function / command call
         if(call.callee instanceof TsAst.IdentExpr id){
             String fnName = id.name;
+            if("unitpool".equals(fnName)){
+                if(!call.incomplete){
+                    if(call.args.size() < 2 || call.args.size() > 3){
+                        diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                            "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
+                            "''unitpool'' expects 2 to 3 argument(s), got {0}", call.args.size()));
+                    }else{
+                        if(!(call.args.get(0) instanceof TsAst.AtIdentExpr)){
+                            TsAst.Expr a0 = call.args.get(0);
+                            diagnostics.add(TsDiagnostic.error(a0.line, a0.column, a0.endColumn,
+                                "ts.sem.unitpool-type", "logicsugar.ts.diag.unitpool_type",
+                                "unitpool unit type must start with ''@'' (e.g. @poly)"));
+                        }
+                        TsAst.Expr a1 = call.args.get(1);
+                        boolean validSize = false;
+                        if(a1 instanceof TsAst.NumberLit n){
+                            try{ validSize = Integer.parseInt(n.raw.replace("_", "")) >= 1; }catch(NumberFormatException ignored){}
+                        }
+                        if(!validSize){
+                            diagnostics.add(TsDiagnostic.error(a1.line, a1.column, a1.endColumn,
+                                "ts.sem.unitpool-size", "logicsugar.ts.diag.unitpool_size",
+                                "unitpool size must be a positive integer (>= 1)"));
+                        }
+                    }
+                }
+                return;
+            }
+            if("flaglayout".equals(fnName)){
+                if(!call.incomplete){
+                    if(call.args.size() != 1 || !(call.args.get(0) instanceof TsAst.StringLit sl)){
+                        diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                            "ts.sem.flaglayout-spec", "logicsugar.ts.diag.flaglayout_spec",
+                            "flaglayout expects a specification string (e.g. 'owner:16, slot:6, state:4')"));
+                    }else{
+                        try{
+                            logicsugar.assist.expr.UnitPoolRegistry.parseFlagLayout("layout", sl.value);
+                        }catch(IllegalArgumentException ex){
+                            diagnostics.add(TsDiagnostic.error(sl.line, sl.column, sl.endColumn,
+                                "ts.sem.flaglayout-spec", "logicsugar.ts.diag.flaglayout_spec",
+                                ex.getMessage()));
+                        }
+                    }
+                }
+                return;
+            }
             if("jump".equals(fnName)){
                 if(!call.incomplete && (call.args.isEmpty() || call.args.size() > 2)){
                     diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
@@ -446,6 +574,10 @@ public final class TsTypeChecker{
             // User-defined function in current file
             TsScopeIndex.Symbol userFn = scope.getFunction(fnName);
             if(userFn != null){
+                if(funcDepth > 0 && currentFuncScope != null && !currentFuncScope.isEmpty()){
+                    funcCalls.computeIfAbsent(currentFuncScope, k -> new java.util.ArrayList<>())
+                        .add(new CallSite(fnName, call.line, call.column, call.endColumn));
+                }
                 if(!call.incomplete && userFn.arity >= 0 && call.args.size() != userFn.arity){
                     diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
                         "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",

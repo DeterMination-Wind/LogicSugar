@@ -356,7 +356,8 @@ public final class TsLexer{
             if("def".equals(w) || "if".equals(w) || "elif".equals(w) || "else".equals(w)
                 || "while".equals(w) || "for".equals(w) || "in".equals(w) || "match".equals(w)
                 || "case".equals(w) || "return".equals(w) || "break".equals(w) || "continue".equals(w)
-                || "pass".equals(w) || "with".equals(w) || "await".equals(w)){
+                || "pass".equals(w) || "with".equals(w) || "await".equals(w)
+                || "goto".equals(w) || "is".equals(w)){
                 return TsTokenBuffer.KEYWORD;
             }
             if("int".equals(w) || "float".equals(w) || "str".equals(w) || "bool".equals(w)

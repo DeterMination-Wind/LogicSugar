@@ -618,7 +618,11 @@ Here is what happens if you strip the carrier manually:
 
 Avoid deleting or editing `set @counter 0` unless you are deliberately debugging: it belongs to the expected compiled stream, so removing it breaks carrier verification and usually prevents inference from matching.
 
-## The four `end` instructions
+## Claim yield: two in-place `@time` waits (replacing the legacy four `end`s)
+
+> **Current implementation note:** `SugarFunctions.emitClaimYield` now emits two in-place `@time` frame-boundary spin loops instead of four `end` instructions, so `@counter` is never reset inside loops or functions. `myFlag` is computed as `floor(@thisx) * 1000 + floor(@thisy) + 1` (checked with `strictEqual`), and constant `unitfor` counts `1..16` use an O(1) cached-slot `@counter` jump table with a 500ms `@time` refill cooldown. The legacy four-`end` analysis is preserved below for older saves:
+
+### Legacy reference: the four `end` instructions
 
 This is the single detail that trips up the most readers, so let's trace it precisely.
 

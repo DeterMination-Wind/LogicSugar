@@ -57,6 +57,22 @@ public final class TsSourceMap{
         return best;
     }
 
+    /** Maps a 1-based code line to a 0-based Sugar statement index (exact match, else nearest preceding statement, or -1 if empty). */
+    public int sugarIndexForTsLine(int tsLine){
+        if(entries.isEmpty()) return -1;
+        int bestLine = -1;
+        int bestSugar = -1;
+        for(int i = 0; i < entries.size(); i++){
+            Entry e = entries.get(i);
+            if(e.tsLine == tsLine) return e.sugarStart;
+            if(e.tsLine < tsLine && e.tsLine >= bestLine){
+                bestLine = e.tsLine;
+                bestSugar = e.sugarStart;
+            }
+        }
+        return bestSugar >= 0 ? bestSugar : entries.get(0).sugarStart;
+    }
+
     /** Finds the first Entry matching a 1-based TS line, or null. */
     public Entry entryForTsLine(int tsLine){
         for(int i = 0; i < entries.size(); i++){

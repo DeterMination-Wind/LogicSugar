@@ -29,6 +29,7 @@ import mindustry.graphics.Pal;
 import mindustry.ui.Fonts;
 import mindustry.ui.Styles;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -118,6 +119,41 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private int findActiveIdx = -1;
     private static final Color COL_FIND_MATCH = Color.valueOf("ffd37f").a(0.22f);
     private static final Color COL_FIND_ACTIVE = Color.valueOf("ffd37f").a(0.48f);
+    private static final Color COL_BRACKET_CHAR = Color.valueOf("ffe066");
+
+    public static final String PREF_BLOCK_GUIDE_COLOR = "logicsugar.ts.blockGuideColor";
+    public static final String DEFAULT_BLOCK_GUIDE_HEX = "58a6ff";
+    public static final String[] BLOCK_GUIDE_PRESETS = {"58a6ff", "3fb950", "d2a8ff", "f0883e", "f778ba", "e3b341"};
+    private static String cachedGuideHex = null;
+    private static final Color guideActiveColor = Color.valueOf(DEFAULT_BLOCK_GUIDE_HEX).a(0.85f);
+    private static final Color guideOuterColor = Color.valueOf(DEFAULT_BLOCK_GUIDE_HEX).a(0.30f);
+
+    private String cachedBracketSource;
+    private int cachedBracketCursor = -2;
+    private int cachedBracketOpen = -1;
+    private int cachedBracketClose = -1;
+
+    private String cachedGuideSource;
+    private CodeLanguage cachedGuideLang;
+    private int cachedGuideCursor = -2;
+    private List<BlockGuide> cachedBlockGuides = Collections.emptyList();
+
+    /** Vertical indent/block guide line spanning [startLine0..endLine0] at visual column indentCols. */
+    public static final class BlockGuide{
+        public final int startLine0;
+        public final int endLine0;
+        public final int indentCols;
+        public final boolean active;
+        public final boolean pythonBlock;
+
+        public BlockGuide(int startLine0, int endLine0, int indentCols, boolean active, boolean pythonBlock){
+            this.startLine0 = startLine0;
+            this.endLine0 = endLine0;
+            this.indentCols = indentCols;
+            this.active = active;
+            this.pythonBlock = pythonBlock;
+        }
+    }
     private int dragAnchor = -1;
     private boolean draggingSelection = false;
     private long lastClickMillis = 0L;
@@ -894,6 +930,27 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         boolean scaled = beginScaledFont();
         boolean pm = disableFontMarkup();
         try{ super.updateDisplayText(); }finally{ restoreFontMarkup(pm); if(scaled) endScaledFont(); }
+        updateMeasuredMaxLineWidth();
+    }
+
+    private void updateMeasuredMaxLineWidth(){
+        if(glyphPositions == null || glyphPositions.size == 0 || highlightTokens == null) return;
+        int len = text == null ? 0 : text.length();
+        float measuredMax = 0f;
+        for(int l = 0; l < highlightTokens.lineCount; l++){
+            int ls = highlightTokens.lineStarts[l];
+            int le = (l + 1 < highlightTokens.lineCount)
+                ? Math.max(ls, highlightTokens.lineStarts[l + 1] - 1)
+                : len;
+            float w = glyphX(ls, le);
+            if(w > measuredMax) measuredMax = w;
+        }
+        float pad = arc.scene.ui.layout.Scl.scl(56f);
+        float nextW = Math.max(360f, measuredMax + pad);
+        if(Math.abs(nextW - this.maxLineWidth) > 2f){
+            this.maxLineWidth = nextW;
+            invalidateHierarchy();
+        }
     }
 
     @Override
@@ -1067,7 +1124,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         TsTokenBuffer tb = tokens();
         int line0 = Math.max(0, Math.min(tb.lineOf(cur) - 1, Math.max(0, tb.lineCount - 1)));
         int ls = tb.lineStarts[line0];
-        float cx = x + glyphX(ls, cur) + fontOffset + font.getData().cursorX;
+        float cx = x + glyphX(ls, cur) + font.getData().cursorX;
         float cy = y - font.getDescent() / 2f - line0 * lh - textOffsetY - glyphH;
         cursorPatch.draw(cx, cy, cursorPatch.getMinWidth(), glyphH);
     }
@@ -1207,6 +1264,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             selectionHandlesValid = false;
         }
 
+        // 1c. Draw block vertical guide lines (Python indent blocks & TS/C++ brace blocks)
+        drawBlockGuides(font, x, y, lh, firstVis, lastVis);
+
+        // 1d. Update matching bracket pair offsets (highlighted directly on the bracket glyphs below)
+        updateMatchingBrackets();
+
         // 2. Draw diagnostic 2px underlines using Tex.whiteui (no jagged Lines batch flushes)
         for(int i = 0; i < diagnostics.size(); i++){
             TsDiagnostic d = diagnostics.get(i);
@@ -1247,17 +1310,24 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                 // Draw any gap text before token
                 if(ts > cursorDraw){
                     font.setColor(COL_TEXT);
-                    font.draw(src, x + glyphX(lineStart, cursorDraw), lineY, cursorDraw, ts, 0f, arc.util.Align.left, false);
+                    drawTokenSpan(font, src, x, lineY, lineStart, cursorDraw, ts);
                 }
 
-                font.setColor(colorForToken(t));
-                font.draw(src, x + glyphX(lineStart, ts), lineY, ts, te, 0f, arc.util.Align.left, false);
+                boolean matchedBracket = (ts == cachedBracketOpen || ts == cachedBracketClose) && te == ts + 1;
+                if(matchedBracket){
+                    font.setColor(COL_BRACKET_CHAR);
+                    drawTokenSpan(font, src, x, lineY, lineStart, ts, te);
+                    drawTokenSpan(font, src, x + 0.6f, lineY, lineStart, ts, te);
+                }else{
+                    font.setColor(colorForToken(t));
+                    drawTokenSpan(font, src, x, lineY, lineStart, ts, te);
+                }
                 cursorDraw = te;
             }
 
             if(cursorDraw < lineEnd){
                 font.setColor(COL_TEXT);
-                font.draw(src, x + glyphX(lineStart, cursorDraw), lineY, cursorDraw, lineEnd, 0f, arc.util.Align.left, false);
+                drawTokenSpan(font, src, x, lineY, lineStart, cursorDraw, lineEnd);
             }
         }
 
@@ -1265,11 +1335,468 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         font.getData().markupEnabled = prevMarkup;
     }
 
+    private void drawTokenSpan(Font font, String src, float x, float lineY, int lineStart, int start, int end){
+        float drawX = x + glyphX(lineStart, start);
+        Font.FontData data = font.getData();
+        if(data != null && start < end){
+            Font.Glyph g = data.getGlyph(src.charAt(start));
+            if(g != null && !g.fixedWidth){
+                // FontData.getGlyphs() shifts the first glyph of every draw() call by
+                // (-g.xoffset * scaleX - padLeft). Compensate so negative-LSB glyphs like 'j'
+                // in jump() align with glyphX/cursor/selection without shifting right.
+                drawX += g.xoffset * data.scaleX + data.padLeft;
+            }
+        }
+        font.draw(src, drawX, lineY, start, end, 0f, arc.util.Align.left, false);
+    }
+
     private float glyphX(int lineStart, int offset){
         if(glyphPositions == null || glyphPositions.size == 0) return 0f;
         int ls = Math.max(0, Math.min(lineStart, glyphPositions.size - 1));
         int off = Math.max(ls, Math.min(offset, glyphPositions.size - 1));
         return Math.max(0f, glyphPositions.get(off) - glyphPositions.get(ls));
+    }
+
+    // ===== Block Guide Color Settings =====
+
+    public static String normalizeGuideHex(String raw){
+        if(raw == null) return DEFAULT_BLOCK_GUIDE_HEX;
+        String trimmed = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if(trimmed.isEmpty() || "none".equals(trimmed) || "off".equals(trimmed)) return "none";
+        if(trimmed.startsWith("#")) trimmed = trimmed.substring(1);
+        if(trimmed.length() == 8) trimmed = trimmed.substring(0, 6);
+        if(trimmed.length() != 6) return null;
+        for(int i = 0; i < 6; i++){
+            char c = trimmed.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if(!hex) return null;
+        }
+        return trimmed;
+    }
+
+    public static String getBlockGuideColorHex(){
+        if(cachedGuideHex == null){
+            String saved = DEFAULT_BLOCK_GUIDE_HEX;
+            try{
+                if(Core.settings != null){
+                    saved = Core.settings.getString(PREF_BLOCK_GUIDE_COLOR, DEFAULT_BLOCK_GUIDE_HEX);
+                }
+            }catch(Throwable ignored){}
+            String norm = normalizeGuideHex(saved);
+            cachedGuideHex = norm != null ? norm : DEFAULT_BLOCK_GUIDE_HEX;
+            applyGuideColors(cachedGuideHex);
+        }
+        return cachedGuideHex;
+    }
+
+    public static boolean isBlockGuideEnabled(){
+        return !"none".equals(getBlockGuideColorHex());
+    }
+
+    public static boolean setBlockGuideColorHex(String raw){
+        String norm = normalizeGuideHex(raw);
+        if(norm == null) return false;
+        cachedGuideHex = norm;
+        applyGuideColors(norm);
+        try{
+            if(Core.settings != null){
+                Core.settings.put(PREF_BLOCK_GUIDE_COLOR, norm);
+            }
+        }catch(Throwable ignored){}
+        return true;
+    }
+
+    private static void applyGuideColors(String hex){
+        if("none".equals(hex)) return;
+        try{
+            Color base = Color.valueOf(hex);
+            guideActiveColor.set(base).a(0.85f);
+            guideOuterColor.set(base).a(0.30f);
+        }catch(Throwable ignored){
+            guideActiveColor.set(Color.valueOf(DEFAULT_BLOCK_GUIDE_HEX)).a(0.85f);
+            guideOuterColor.set(Color.valueOf(DEFAULT_BLOCK_GUIDE_HEX)).a(0.30f);
+        }
+    }
+
+    /** Builds a reusable block-guide color preset + custom hex picker row for desktop & mobile More menus. */
+    public static void buildBlockGuideColorRow(arc.scene.ui.layout.Table parent, boolean mobileStyle){
+        float rowW = mobileStyle ? 260f : 240f;
+        arc.scene.style.Drawable bg = mobileStyle
+            ? RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 8, 1f)
+            : mindustry.ui.Styles.black6;
+        parent.table(bg, box -> {
+            box.left().margin(6f, 8f, 6f, 8f);
+            String curHex = getBlockGuideColorHex();
+            arc.scene.ui.Label title = new arc.scene.ui.Label(
+                logicsugar.assist.L10n.text("logicsugar.ts.blockGuideColor", "Block Guide"),
+                mindustry.ui.Styles.defaultLabel);
+            title.setFontScale(0.86f);
+            if(mobileStyle) title.setColor(RustwrightTheme.TEXT_PRIMARY);
+            arc.scene.ui.Label curLbl = new arc.scene.ui.Label(
+                "none".equals(curHex) ? logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.off", "Off") : ("#" + curHex),
+                mindustry.ui.Styles.defaultLabel);
+            curLbl.setFontScale(0.82f);
+            if(!"none".equals(curHex)){
+                try{ curLbl.setColor(Color.valueOf(curHex)); }catch(Throwable ignored){}
+            }else{
+                curLbl.setColor(Color.gray);
+            }
+            box.table(hdr -> {
+                hdr.left();
+                hdr.add(title).left().growX();
+                hdr.add(curLbl).right();
+            }).growX().padBottom(4f).row();
+
+            arc.scene.ui.TextField hexField = new arc.scene.ui.TextField("none".equals(curHex) ? ("#" + DEFAULT_BLOCK_GUIDE_HEX) : ("#" + curHex));
+            hexField.setMaxLength(7);
+
+            Runnable refreshLabel = () -> {
+                String h = getBlockGuideColorHex();
+                if("none".equals(h)){
+                    curLbl.setText(logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.off", "Off"));
+                    curLbl.setColor(Color.gray);
+                }else{
+                    curLbl.setText("#" + h);
+                    try{ curLbl.setColor(Color.valueOf(h)); }catch(Throwable ignored){}
+                    hexField.setText("#" + h);
+                }
+            };
+
+            box.table(swatches -> {
+                swatches.left();
+                for(String preset : BLOCK_GUIDE_PRESETS){
+                    Color pc = Color.valueOf(preset);
+                    arc.scene.ui.TextButton btn = swatches.button("", mindustry.ui.Styles.flatBordert, () -> {
+                        setBlockGuideColorHex(preset);
+                        refreshLabel.run();
+                    }).size(26f, 26f).padRight(4f).get();
+                    btn.clearChildren();
+                    btn.image(Tex.whiteui).color(pc).size(18f, 18f);
+                }
+                swatches.button(logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.off", "Off"), mindustry.ui.Styles.flatBordert, () -> {
+                    setBlockGuideColorHex("none");
+                    refreshLabel.run();
+                }).height(26f).minWidth(38f);
+            }).left().growX().padBottom(4f).row();
+
+            box.table(custom -> {
+                custom.left();
+                custom.add(hexField).growX().height(30f).padRight(4f);
+                custom.button(logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.apply", "Apply"), mindustry.ui.Styles.flatBordert, () -> {
+                    if(setBlockGuideColorHex(hexField.getText())){
+                        refreshLabel.run();
+                    }
+                }).height(30f).minWidth(56f);
+            }).growX();
+        }).width(rowW).pad(4f).row();
+    }
+
+    // ===== Bracket Pair Matching =====
+
+    private void updateMatchingBrackets(){
+        if(highlightTokens == null || highlightTokens.source == null){
+            cachedBracketOpen = -1;
+            cachedBracketClose = -1;
+            return;
+        }
+        String src = highlightTokens.source;
+        int cur = Math.max(0, Math.min(getCursorPosition(), src.length()));
+        if(cachedBracketSource != src || cachedBracketCursor != cur){
+            cachedBracketSource = src;
+            cachedBracketCursor = cur;
+            int[] pair = findMatchingBrackets(src, highlightTokens, cur);
+            if(pair != null){
+                cachedBracketOpen = pair[0];
+                cachedBracketClose = pair[1];
+            }else{
+                cachedBracketOpen = -1;
+                cachedBracketClose = -1;
+            }
+        }
+    }
+
+    /**
+     * Finds the matching bracket pair ({@code ()}, {@code {}}, {@code []}) for the given cursor
+     * offset, skipping strings and comments via {@code tb}. Checks brackets immediately adjacent
+     * to the cursor first ({@code cursor - 1}, then {@code cursor}), and falls back to the
+     * innermost enclosing bracket pair when the cursor is inside brackets.
+     *
+     * @return {@code int[]{openOffset, closeOffset}} or {@code null} if no pair matches.
+     */
+    public static int[] findMatchingBrackets(String src, TsTokenBuffer tb, int cursor){
+        if(src == null || src.isEmpty() || tb == null || tb.count == 0) return null;
+        int len = src.length();
+        int cur = Math.max(0, Math.min(cursor, len));
+
+        // 1. Check bracket immediately to the left of cursor, then immediately to the right
+        if(cur > 0){
+            int tokIdx = findBracketTokenAt(tb, cur - 1);
+            if(tokIdx >= 0){
+                int[] pair = matchBracketToken(tb, tokIdx);
+                if(pair != null) return pair;
+            }
+        }
+        if(cur < len){
+            int tokIdx = findBracketTokenAt(tb, cur);
+            if(tokIdx >= 0){
+                int[] pair = matchBracketToken(tb, tokIdx);
+                if(pair != null) return pair;
+            }
+        }
+
+        // 2. Cursor is inside brackets: find innermost enclosing opening bracket before cur
+        int parenDepth = 0, braceDepth = 0, bracketDepth = 0;
+        for(int i = tb.count - 1; i >= 0; i--){
+            if(tb.starts[i] >= cur) continue;
+            int k = tb.kinds[i];
+            if(k == TsTokenBuffer.RPAREN) parenDepth++;
+            else if(k == TsTokenBuffer.RBRACE) braceDepth++;
+            else if(k == TsTokenBuffer.RBRACKET) bracketDepth++;
+            else if(k == TsTokenBuffer.LPAREN){
+                if(parenDepth > 0) parenDepth--;
+                else return matchBracketToken(tb, i);
+            }else if(k == TsTokenBuffer.LBRACE){
+                if(braceDepth > 0) braceDepth--;
+                else return matchBracketToken(tb, i);
+            }else if(k == TsTokenBuffer.LBRACKET){
+                if(bracketDepth > 0) bracketDepth--;
+                else return matchBracketToken(tb, i);
+            }
+        }
+        return null;
+    }
+
+    private static int findBracketTokenAt(TsTokenBuffer tb, int offset){
+        int lo = 0, hi = tb.count - 1;
+        while(lo <= hi){
+            int mid = (lo + hi) >>> 1;
+            int s = tb.starts[mid];
+            int e = tb.ends[mid];
+            if(offset < s){
+                hi = mid - 1;
+            }else if(offset >= e){
+                lo = mid + 1;
+            }else{
+                int k = tb.kinds[mid];
+                if(k == TsTokenBuffer.LPAREN || k == TsTokenBuffer.RPAREN
+                    || k == TsTokenBuffer.LBRACE || k == TsTokenBuffer.RBRACE
+                    || k == TsTokenBuffer.LBRACKET || k == TsTokenBuffer.RBRACKET){
+                    return mid;
+                }
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    private static int[] matchBracketToken(TsTokenBuffer tb, int tokIdx){
+        int kind = tb.kinds[tokIdx];
+        int openKind, closeKind;
+        boolean forward;
+        if(kind == TsTokenBuffer.LPAREN){ openKind = TsTokenBuffer.LPAREN; closeKind = TsTokenBuffer.RPAREN; forward = true; }
+        else if(kind == TsTokenBuffer.RPAREN){ openKind = TsTokenBuffer.LPAREN; closeKind = TsTokenBuffer.RPAREN; forward = false; }
+        else if(kind == TsTokenBuffer.LBRACE){ openKind = TsTokenBuffer.LBRACE; closeKind = TsTokenBuffer.RBRACE; forward = true; }
+        else if(kind == TsTokenBuffer.RBRACE){ openKind = TsTokenBuffer.LBRACE; closeKind = TsTokenBuffer.RBRACE; forward = false; }
+        else if(kind == TsTokenBuffer.LBRACKET){ openKind = TsTokenBuffer.LBRACKET; closeKind = TsTokenBuffer.RBRACKET; forward = true; }
+        else if(kind == TsTokenBuffer.RBRACKET){ openKind = TsTokenBuffer.LBRACKET; closeKind = TsTokenBuffer.RBRACKET; forward = false; }
+        else return null;
+
+        int[] stack = new int[32];
+        int sp = 0;
+        stack[sp++] = forward ? closeKind : openKind;
+        if(forward){
+            for(int i = tokIdx + 1; i < tb.count; i++){
+                int k = tb.kinds[i];
+                if(k == TsTokenBuffer.LPAREN || k == TsTokenBuffer.LBRACE || k == TsTokenBuffer.LBRACKET){
+                    if(sp >= stack.length) stack = java.util.Arrays.copyOf(stack, stack.length * 2);
+                    stack[sp++] = (k == TsTokenBuffer.LPAREN) ? TsTokenBuffer.RPAREN
+                        : (k == TsTokenBuffer.LBRACE ? TsTokenBuffer.RBRACE : TsTokenBuffer.RBRACKET);
+                }else if(k == TsTokenBuffer.RPAREN || k == TsTokenBuffer.RBRACE || k == TsTokenBuffer.RBRACKET){
+                    if(sp == 0 || stack[sp - 1] != k) return null;
+                    sp--;
+                    if(sp == 0) return new int[]{tb.starts[tokIdx], tb.starts[i]};
+                }
+            }
+        }else{
+            for(int i = tokIdx - 1; i >= 0; i--){
+                int k = tb.kinds[i];
+                if(k == TsTokenBuffer.RPAREN || k == TsTokenBuffer.RBRACE || k == TsTokenBuffer.RBRACKET){
+                    if(sp >= stack.length) stack = java.util.Arrays.copyOf(stack, stack.length * 2);
+                    stack[sp++] = (k == TsTokenBuffer.RPAREN) ? TsTokenBuffer.LPAREN
+                        : (k == TsTokenBuffer.RBRACE ? TsTokenBuffer.LBRACE : TsTokenBuffer.LBRACKET);
+                }else if(k == TsTokenBuffer.LPAREN || k == TsTokenBuffer.LBRACE || k == TsTokenBuffer.LBRACKET){
+                    if(sp == 0 || stack[sp - 1] != k) return null;
+                    sp--;
+                    if(sp == 0) return new int[]{tb.starts[i], tb.starts[tokIdx]};
+                }
+            }
+        }
+        return null;
+    }
+
+    // ===== Block Vertical Guide Lines =====
+
+    private void drawBlockGuides(Font font, float x, float y, float lh, int firstVis, int lastVis){
+        if(!isBlockGuideEnabled() || highlightTokens == null || highlightTokens.source == null) return;
+        String src = highlightTokens.source;
+        CodeLanguage lang = getLanguage();
+        int cur = Math.max(0, Math.min(getCursorPosition(), src.length()));
+        if(cachedGuideSource != src || cachedGuideLang != lang || cachedGuideCursor != cur){
+            cachedGuideSource = src;
+            cachedGuideLang = lang;
+            cachedGuideCursor = cur;
+            cachedBlockGuides = computeBlockGuides(src, highlightTokens, lang, cur);
+        }
+        if(cachedBlockGuides == null || cachedBlockGuides.isEmpty()) return;
+
+        float spaceW = 8f * getCodeFontScale();
+        Font.FontData data = font != null ? font.getData() : null;
+        if(data != null){
+            Font.Glyph sp = data.getGlyph(' ');
+            if(sp != null && sp.xadvance > 0) spaceW = sp.xadvance * data.scaleX;
+        }
+        float activeW = Math.max(1.5f, arc.scene.ui.layout.Scl.scl(1.8f));
+        float outerW = Math.max(1f, arc.scene.ui.layout.Scl.scl(1.1f));
+
+        for(int i = 0; i < cachedBlockGuides.size(); i++){
+            BlockGuide g = cachedBlockGuides.get(i);
+            int spanStart = g.startLine0 + 1;
+            int spanEnd = g.pythonBlock ? g.endLine0 : Math.max(spanStart, g.endLine0 - 1);
+            if(spanStart > spanEnd) continue;
+            int drawStart = Math.max(firstVis, spanStart);
+            int drawEnd = Math.min(lastVis, spanEnd);
+            if(drawStart > drawEnd) continue;
+            float gx = x + g.indentCols * spaceW + 1f;
+            float topY = y - drawStart * lh;
+            float botY = y - (drawEnd + 1) * lh;
+            float h = topY - botY;
+            if(h <= 0f) continue;
+            Draw.color(g.active ? guideActiveColor : guideOuterColor);
+            Tex.whiteui.draw(gx, botY, g.active ? activeW : outerW, h);
+        }
+        Draw.color();
+    }
+
+    /**
+     * Computes vertical block guide lines enclosing the cursor: Python indentation blocks in
+     * Python mode, and brace blocks ({@code { ... }}) in TS/C++ modes. The innermost enclosing
+     * block is marked {@code active = true}; outer enclosing blocks are marked {@code active = false}.
+     */
+    public static List<BlockGuide> computeBlockGuides(String src, TsTokenBuffer tb, CodeLanguage lang, int cursor){
+        if(src == null || src.isEmpty() || tb == null || tb.lineCount <= 1) return Collections.emptyList();
+        int cur = Math.max(0, Math.min(cursor, src.length()));
+        int curLine0 = Math.max(0, Math.min(tb.lineOf(cur) - 1, tb.lineCount - 1));
+
+        List<BlockGuide> enclosing = new ArrayList<>();
+        if(lang == CodeLanguage.PYTHON){
+            int nLines = tb.lineCount;
+            int[] indents = new int[nLines];
+            boolean[] blankOrComment = new boolean[nLines];
+            for(int ln = 0; ln < nLines; ln++){
+                int ls = tb.lineStarts[ln];
+                int le = (ln + 1 < nLines) ? Math.max(ls, tb.lineStarts[ln + 1] - 1) : src.length();
+                int col = 0;
+                int idx = ls;
+                while(idx < le){
+                    char c = src.charAt(idx);
+                    if(c == ' '){ col++; idx++; }
+                    else if(c == '\t'){ col += 2; idx++; }
+                    else break;
+                }
+                indents[ln] = col;
+                blankOrComment[ln] = (idx >= le) || src.charAt(idx) == '#';
+            }
+
+            // Build all indentation blocks via stack
+            int[] stackHeader = new int[nLines];
+            int[] stackIndent = new int[nLines];
+            int sp = 0;
+            int prevCodeLine = -1;
+            int prevIndent = 0;
+            List<int[]> allBlocks = new ArrayList<>(); // {startLine0, endLine0, indentCols}
+
+            for(int ln = 0; ln < nLines; ln++){
+                if(blankOrComment[ln]) continue;
+                int ind = indents[ln];
+                if(prevCodeLine >= 0 && ind > prevIndent){
+                    stackHeader[sp] = prevCodeLine;
+                    stackIndent[sp] = prevIndent;
+                    sp++;
+                }else{
+                    while(sp > 0 && ind <= stackIndent[sp - 1]){
+                        sp--;
+                        allBlocks.add(new int[]{stackHeader[sp], prevCodeLine, stackIndent[sp]});
+                    }
+                }
+                prevCodeLine = ln;
+                prevIndent = ind;
+            }
+            while(sp > 0){
+                sp--;
+                if(prevCodeLine >= stackHeader[sp]){
+                    allBlocks.add(new int[]{stackHeader[sp], prevCodeLine, stackIndent[sp]});
+                }
+            }
+
+            // Filter blocks containing curLine0
+            int bestStart = -1;
+            int bestIdx = -1;
+            List<int[]> matched = new ArrayList<>();
+            for(int[] b : allBlocks){
+                if(curLine0 >= b[0] && curLine0 <= b[1]){
+                    matched.add(b);
+                    if(b[0] > bestStart){
+                        bestStart = b[0];
+                        bestIdx = matched.size() - 1;
+                    }
+                }
+            }
+            for(int i = 0; i < matched.size(); i++){
+                int[] b = matched.get(i);
+                enclosing.add(new BlockGuide(b[0], b[1], b[2], i == bestIdx, true));
+            }
+        }else{
+            // TS / C++: match { ... } tokens skipping strings & comments
+            int[] openStack = new int[Math.max(16, tb.count / 4 + 4)];
+            int sp = 0;
+            List<int[]> matched = new ArrayList<>(); // {openLine0, closeLine0, indentCols}
+            int bestStart = -1;
+            int bestIdx = -1;
+            for(int i = 0; i < tb.count; i++){
+                int k = tb.kinds[i];
+                if(k == TsTokenBuffer.LBRACE){
+                    if(sp >= openStack.length){
+                        openStack = java.util.Arrays.copyOf(openStack, openStack.length * 2);
+                    }
+                    openStack[sp++] = i;
+                }else if(k == TsTokenBuffer.RBRACE && sp > 0){
+                    int openTok = openStack[--sp];
+                    int openLine0 = Math.max(0, tb.lineOf(tb.starts[openTok]) - 1);
+                    int closeLine0 = Math.max(0, tb.lineOf(tb.starts[i]) - 1);
+                    if(closeLine0 > openLine0 && curLine0 >= openLine0 && curLine0 <= closeLine0){
+                        int ls = tb.lineStarts[openLine0];
+                        int le = (openLine0 + 1 < tb.lineCount) ? Math.max(ls, tb.lineStarts[openLine0 + 1] - 1) : src.length();
+                        int col = 0;
+                        for(int pIdx = ls; pIdx < le; pIdx++){
+                            char c = src.charAt(pIdx);
+                            if(c == ' ') col++;
+                            else if(c == '\t') col += 2;
+                            else break;
+                        }
+                        matched.add(new int[]{openLine0, closeLine0, col});
+                        if(openLine0 > bestStart){
+                            bestStart = openLine0;
+                            bestIdx = matched.size() - 1;
+                        }
+                    }
+                }
+            }
+            for(int i = 0; i < matched.size(); i++){
+                int[] b = matched.get(i);
+                enclosing.add(new BlockGuide(b[0], b[1], b[2], i == bestIdx, false));
+            }
+        }
+        return enclosing;
     }
 
     private Color colorForToken(int tokenIdx){

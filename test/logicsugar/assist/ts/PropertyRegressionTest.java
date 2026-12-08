@@ -1,0 +1,402 @@
+package logicsugar.assist.ts;
+
+import logicsugar.assist.data.DataModules;
+import logicsugar.assist.expr.UnitPoolRegistry;
+import logicsugar.assist.ts.ui.CodeTextArea;
+import mindustry.logic.SugarCompiler;
+import mindustry.logic.SugarFunctions;
+import mindustry.logic.SugarStatements;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+/**
+ * Deterministic property-based regression suite covering every bug fixed and feature added:
+ * <ol>
+ *   <li>Carrier backward compatibility across pre-1730, 1730 (guarded bottom loops, no if-fold), and current compilers.</li>
+ *   <li>{@code __ls_*} & {@code _0.._9} temp sanitization + EOF jump label generation without {@code __raw()}.</li>
+ *   <li>Zero-arg void function round-trip bijection (never injects {@code (0)}).</li>
+ *   <li>AST direct & indirect recursion detection at exact call-site line + Python indentation hint.</li>
+ *   <li>{@code if} + single {@code continue}/{@code break} single-jump folding across all {@code ConditionOp}s.</li>
+ *   <li>Bracket pair matching: symmetry, typed-stack rejection of interleaved mismatches, string/comment immunity.</li>
+ *   <li>Block vertical guides: exact nesting count, unique active innermost block, monotone indentation.</li>
+ *   <li>{@code unitpool} + {@code flaglayout} + {@code span} round-trip bijection, 53-bit/15-digit limits, and NaN-safe dispatch.</li>
+ * </ol>
+ */
+public final class PropertyRegressionTest{
+    private static final long SEED = 20261208L;
+    private static int totalChecks = 0;
+
+    public static void main(String[] args){
+        SugarStatements.installParsers();
+        DataModules.registerParsers();
+
+        Random rng = new Random(SEED);
+        prop1CarrierCompatAcrossGenerations(rng);
+        prop2TempSanitizationAndEofJump(rng);
+        prop3ZeroArgFunctionRoundTrip(rng);
+        prop4RecursionExactLineAndPyHint(rng);
+        prop5IfSingleJumpFolding(rng);
+        prop6BracketMatchingSymmetryAndTypedStack(rng);
+        prop7BlockGuidesNestingAndActiveUniqueness(rng);
+        prop8UnitPoolFlagLayoutAndSpanInvariants(rng);
+        prop9CodeToBlockScrollMapping(rng);
+
+        System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
+    }
+
+    /** Property 1: Processors saved under pre-1730, 1730, or current compiler MUST ALL pass verifyRestore(). */
+    private static void prop1CarrierCompatAcrossGenerations(Random rng){
+        String[] ops = {"equal", "notEqual", "lessThan", "greaterThan", "strictEqual"};
+        String[] actions = {"continue", "break"};
+        for(int trial = 0; trial < 30; trial++){
+            String op = ops[rng.nextInt(ops.length)];
+            String act = actions[rng.nextInt(actions.length)];
+            String fnName = (trial % 2 == 0) ? ("fn_" + trial) : ("循环找回_" + trial);
+            int bound = 3 + rng.nextInt(20);
+            boolean dynamic = rng.nextBoolean();
+            String cmp = dynamic ? "n" : Integer.toString(bound);
+            String sugar = ""
+                + "set n " + bound + "\n"
+                + "funcdef " + fnName + " ~ 7\n"
+                + "forbegin i 0 1 lessThan " + cmp + " 6\n"
+                + "ifbegin @unit " + op + " null 4\n"
+                + act + "\n"
+                + "blockend\n"
+                + "print i\n"
+                + "blockend\n"
+                + "blockend\n"
+                + "funccall " + fnName + " \"\" ~\n"
+                + "set @counter 0\n";
+
+            // Generation A: current compiler
+            String curCompiled = SugarCompiler.compile(sugar, SugarCompiler.FuncMode.normal);
+            checkRestore(curCompiled, "current", trial);
+
+            // Generation B: 1730 compiler (guarded bottom loop + 2-line func prelude, NO if-jump fold)
+            boolean prevNoFold = SugarFunctions.enterLegacyNoIfJumpFold(true);
+            String v1730Compiled;
+            try{
+                v1730Compiled = SugarCompiler.compile(sugar, SugarCompiler.FuncMode.normal);
+            }finally{
+                SugarFunctions.leaveLegacyNoIfJumpFold(prevNoFold);
+            }
+            checkRestore(v1730Compiled, "1730", trial);
+
+            // Generation C: pre-1730 compiler (legacy 2-jump loop header + 3-line func prelude)
+            boolean prevLegacy = SugarFunctions.enterLegacyTwoJumpLoopHeader(true);
+            String pre1730Compiled;
+            try{
+                pre1730Compiled = SugarCompiler.compile(sugar, SugarCompiler.FuncMode.normal);
+            }finally{
+                SugarFunctions.leaveLegacyTwoJumpLoopHeader(prevLegacy);
+            }
+            checkRestore(pre1730Compiled, "pre-1730", trial);
+        }
+    }
+
+    private static void checkRestore(String compiled, String gen, int trial){
+        String restored = SugarCompiler.restore(compiled);
+        assertTrue(restored != null, gen + " trial " + trial + ": restore() returned null");
+        assertTrue(SugarCompiler.verifyRestore(restored, compiled),
+            gen + " trial " + trial + ": verifyRestore() failed! (carrier dropped to vanilla)");
+        totalChecks++;
+    }
+
+    /** Property 2: Any raw __ls_* (ASCII or Unicode) + _0.._9 + EOF jump sanitizes cleanly with 0 errors. */
+    private static void prop2TempSanitizationAndEofJump(Random rng){
+        String[] names = {"循环找回单位", "helper", "calc_1", "寻路模块", "foo"};
+        TsDiagnosticsEngine.AnalysisContext pyCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON);
+        for(int trial = 0; trial < 30; trial++){
+            String fn = names[rng.nextInt(names.length)] + "_" + trial;
+            int tmpIdx = rng.nextInt(10);
+            int extra = 1 + rng.nextInt(5);
+            int eofLine = 2 + extra;
+            StringBuilder raw = new StringBuilder();
+            raw.append("op add __ls_func_").append(fn).append("_ret @counter 1\n");
+            raw.append("jump ").append(eofLine).append(" always x false\n");
+            for(int k = 0; k < extra; k++){
+                raw.append("set _").append(tmpIdx).append(' ').append(k).append('\n');
+            }
+            SugarToTs.EmitResult em = TsBridge.sugarToCode(raw.toString(), false, CodeLanguage.PYTHON);
+            assertTrue(!em.tsCode.contains("__ls_func_"), "Trial " + trial + ": leaked __ls_func_:\n" + em.tsCode);
+            assertTrue(em.tsCode.contains("_ls_func_" + fn + "_ret"), "Trial " + trial + ": missing _ls_func_:\n" + em.tsCode);
+            assertTrue(em.tsCode.contains("_tmp" + tmpIdx), "Trial " + trial + ": missing _tmp" + tmpIdx + ":\n" + em.tsCode);
+            assertTrue(!em.tsCode.contains("__raw(") && em.tsCode.contains(":L" + eofLine),
+                "Trial " + trial + ": EOF jump fell back to __raw:\n" + em.tsCode);
+            TsDiagnosticsEngine.FastResult fast = TsDiagnosticsEngine.analyzeFast(em.tsCode, 1L, pyCtx, null);
+            assertTrue(!fast.hasErrors(), "Trial " + trial + ": sanitized Python had errors: " + fast.diagnostics);
+            totalChecks++;
+        }
+    }
+
+    /** Property 3: Zero-arg void function calls NEVER inject `(0)` across TS / C++ / Python. */
+    private static void prop3ZeroArgFunctionRoundTrip(Random rng){
+        String[] prefixes = {"worker", "循环找回", "task_fn", "step_run", "扫描单位"};
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        for(int trial = 0; trial < 30; trial++){
+            String fn = prefixes[rng.nextInt(prefixes.length)] + "_" + trial;
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            String src;
+            if(lang == CodeLanguage.PYTHON){
+                src = "def " + fn + "():\n  print(" + trial + ")\n" + fn + "()\n";
+            }else if(lang == CodeLanguage.CPP){
+                src = "void " + fn + "() {\n  print(" + trial + ");\n}\n" + fn + "();\n";
+            }else{
+                src = "function " + fn + "(): void {\n  print(" + trial + ");\n}\n" + fn + "();\n";
+            }
+            TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, lang);
+            TsDiagnosticsEngine.DeepResult res = TsBridge.compile(src, aCtx, cCtx);
+            assertTrue(res.canSave(), "Trial " + trial + " (" + lang + ") failed compile: " + res.allDiagnostics);
+            for(CodeLanguage target : CodeLanguage.values()){
+                SugarToTs.EmitResult back = TsBridge.sugarToCode(res.sugarCode, false, target);
+                assertTrue(back.tsCode.contains(fn + "()") && !back.tsCode.contains(fn + "(0)"),
+                    "Trial " + trial + " (" + target + ") injected (0):\n" + back.tsCode);
+            }
+            totalChecks++;
+        }
+    }
+
+    /** Property 4: Direct & indirect recursion always reports exact call-site line + Python indentation hint. */
+    private static void prop4RecursionExactLineAndPyHint(Random rng){
+        for(int trial = 0; trial < 30; trial++){
+            int padLines = 1 + rng.nextInt(12);
+            int expectedLine = 2 + padLines; // line 1: def/function, lines 2..1+pad: body, next: recursive call
+            StringBuilder py = new StringBuilder("def rec_" + trial + "():\n");
+            for(int k = 0; k < padLines; k++) py.append("  v").append(k).append(" = ").append(k).append('\n');
+            py.append("  rec_").append(trial).append("()\n");
+            TsDiagnosticsEngine.FastResult pyFast = TsDiagnosticsEngine.analyzeFast(
+                py.toString(), 1L, TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON), null);
+            TsDiagnostic recDiag = findCode(pyFast.diagnostics, "ts.sem.recursion");
+            assertTrue(recDiag != null && recDiag.line == expectedLine && "logicsugar.ts.diag.recursion_py".equals(recDiag.bundleKey),
+                "Trial " + trial + ": expected Python recursion at line " + expectedLine + ", got: " + pyFast.diagnostics);
+
+            // 3-node indirect cycle in TS
+            String tsCycle = "function a" + trial + "() {\n  b" + trial + "();\n}\n"
+                + "function b" + trial + "() {\n  c" + trial + "();\n}\n"
+                + "function c" + trial + "() {\n  a" + trial + "();\n}\n";
+            TsDiagnosticsEngine.FastResult tsFast = TsDiagnosticsEngine.analyzeFast(
+                tsCycle, 1L, TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS), null);
+            int recCount = 0;
+            for(TsDiagnostic d : tsFast.diagnostics){
+                if("ts.sem.recursion".equals(d.code)) recCount++;
+            }
+            assertTrue(recCount == 3, "Trial " + trial + ": 3-node cycle must flag all 3 call sites, got " + recCount);
+            totalChecks++;
+        }
+    }
+
+    /** Property 5: if + single continue/break folds to 1 forward jump for all ConditionOps. */
+    private static void prop5IfSingleJumpFolding(Random rng){
+        String[][] ops = {
+            {"==", "equal"}, {"!=", "notEqual"}, {"<", "lessThan"}, {"<=", "lessThanEq"},
+            {">", "greaterThan"}, {">=", "greaterThanEq"}, {"===", "strictEqual"}
+        };
+        TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        for(int trial = 0; trial < 35; trial++){
+            String[] pair = ops[trial % ops.length];
+            String kw = rng.nextBoolean() ? "continue" : "break";
+            int rhs = 1 + rng.nextInt(50);
+            String src = "for (let i = 0; i < 100; i++) {\n  if (x " + pair[0] + " " + rhs + ") " + kw + ";\n  print(i);\n}\n";
+            TsDiagnosticsEngine.DeepResult res = TsBridge.compile(src, aCtx, cCtx);
+            assertTrue(res.canSave(), "Trial " + trial + ": compile failed: " + res.allDiagnostics);
+            int jumps = 0;
+            boolean hasDirect = false;
+            for(String line : res.compiledMlog.split("\n")){
+                String t = line.trim();
+                if(t.startsWith("jump ")){
+                    jumps++;
+                    if(t.contains(" " + pair[1] + " x " + rhs)) hasDirect = true;
+                }
+            }
+            assertTrue(hasDirect && jumps == 2,
+                "Trial " + trial + " (" + pair[1] + " " + kw + "): expected 2 jumps total (1 folded if + 1 for back-edge), got "
+                + jumps + ":\n" + res.compiledMlog);
+            totalChecks++;
+        }
+    }
+
+    /** Property 6: Bracket matching symmetry, interleaved mismatch rejection, string/comment immunity. */
+    private static void prop6BracketMatchingSymmetryAndTypedStack(Random rng){
+        String[] opens = {"(", "{", "["};
+        String[] closes = {")", "}", "]"};
+        String[] badInterleaved = {"([)]", "{(})", "[{]}", "({[}])", "[(])"};
+        for(String bad : badInterleaved){
+            TsTokenBuffer tb = new TsTokenBuffer();
+            TsLexer.lexInto(bad, tb, new ArrayList<>(), CodeLanguage.TS);
+            assertTrue(CodeTextArea.findMatchingBrackets(bad, tb, 1) == null,
+                "Interleaved mismatch must return null: " + bad);
+            totalChecks++;
+        }
+        for(int trial = 0; trial < 40; trial++){
+            int depth = 1 + rng.nextInt(4);
+            int[] kinds = new int[depth];
+            StringBuilder sb = new StringBuilder();
+            sb.append("let s = \"([{\"; // )]}\n");
+            int[] openPos = new int[depth];
+            int[] closePos = new int[depth];
+            for(int d = 0; d < depth; d++){
+                kinds[d] = rng.nextInt(3);
+                openPos[d] = sb.length();
+                sb.append(opens[kinds[d]]).append("x");
+            }
+            for(int d = depth - 1; d >= 0; d--){
+                sb.append("y");
+                closePos[d] = sb.length();
+                sb.append(closes[kinds[d]]);
+            }
+            String src = sb.toString();
+            TsTokenBuffer tb = new TsTokenBuffer();
+            TsLexer.lexInto(src, tb, new ArrayList<>(), CodeLanguage.TS);
+            for(int d = 0; d < depth; d++){
+                int[] pOpen = CodeTextArea.findMatchingBrackets(src, tb, openPos[d] + 1);
+                int[] pClose = CodeTextArea.findMatchingBrackets(src, tb, closePos[d] + 1);
+                assertTrue(pOpen != null && pOpen[0] == openPos[d] && pOpen[1] == closePos[d],
+                    "Trial " + trial + " depth " + d + ": open match failed");
+                assertTrue(pClose != null && pClose[0] == openPos[d] && pClose[1] == closePos[d],
+                    "Trial " + trial + " depth " + d + ": symmetry failed");
+            }
+            // Bracket inside string literal must not match
+            int strBracket = src.indexOf("\"([{") + 1;
+            assertTrue(CodeTextArea.findMatchingBrackets(src, tb, strBracket + 1) == null,
+                "Trial " + trial + ": string bracket must be ignored");
+            totalChecks++;
+        }
+    }
+
+    /** Property 7: Block guides always match nesting depth with exactly 1 active innermost block. */
+    private static void prop7BlockGuidesNestingAndActiveUniqueness(Random rng){
+        for(int trial = 0; trial < 30; trial++){
+            int depth = 1 + rng.nextInt(4);
+            StringBuilder py = new StringBuilder();
+            for(int d = 0; d < depth; d++){
+                py.append("  ".repeat(d)).append("if a").append(d).append(" > 0:\n");
+                if(rng.nextBoolean()) py.append("\n"); // blank line inside block
+                if(rng.nextBoolean()) py.append("  ".repeat(d + 1)).append("# note\n");
+            }
+            int targetOff = py.length() + 2 * depth;
+            py.append("  ".repeat(depth)).append("print(1)\n");
+            TsTokenBuffer tb = new TsTokenBuffer();
+            TsLexer.lexInto(py.toString(), tb, new ArrayList<>(), CodeLanguage.PYTHON);
+            List<CodeTextArea.BlockGuide> guides = CodeTextArea.computeBlockGuides(py.toString(), tb, CodeLanguage.PYTHON, targetOff);
+            assertTrue(guides.size() == depth, "Trial " + trial + ": expected " + depth + " Python guides, got " + guides.size());
+            int active = 0;
+            int maxStart = -1;
+            int activeStart = -1;
+            for(CodeTextArea.BlockGuide g : guides){
+                if(g.startLine0 > maxStart) maxStart = g.startLine0;
+                if(g.active){ active++; activeStart = g.startLine0; }
+            }
+            assertTrue(active == 1 && activeStart == maxStart,
+                "Trial " + trial + ": innermost block must be uniquely active");
+            totalChecks++;
+        }
+    }
+
+    /** Property 8: UnitPool + FlagLayout + Span limits, NaN-safe dispatch, and 3-language lossless round-trip. */
+    private static void prop8UnitPoolFlagLayoutAndSpanInvariants(Random rng){
+        TsDiagnosticsEngine.AnalysisContext tsCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        for(int trial = 0; trial < 30; trial++){
+            int poolSize = 1 + rng.nextInt(10); // covers both <=4 select and >=5 @counter jump table
+            boolean dec = rng.nextBoolean();
+            int f1 = dec ? (1 + rng.nextInt(5)) : (1 + rng.nextInt(20));
+            int f2 = dec ? (1 + rng.nextInt(5)) : (1 + rng.nextInt(20));
+            int f3 = dec ? (1 + rng.nextInt(5)) : (1 + rng.nextInt(13));
+            String spec = (dec ? "dec " : "") + "owner:" + f1 + ", slot:" + f2 + ", state:" + f3;
+            String src = ""
+                + "const big = span(\"cell1 + cell2\");\n"
+                + "const fl = flaglayout(\"" + spec + "\");\n"
+                + "const sq = unitpool(@poly, " + poolSize + ", fl);\n"
+                + "let idx = 0;\n"
+                + "sq.set(idx, @unit);\n"
+                + "let f = read(sq, idx);\n"
+                + "write(f, sq, idx);\n"
+                + "let st = fl.get(@unit, \"state\");\n"
+                + "fl.set(@unit, \"state\", 1);\n"
+                + "sq.syncTo(big, 0);\n";
+            TsDiagnosticsEngine.DeepResult res = TsBridge.compile(src, tsCtx, cCtx);
+            assertTrue(res.canSave(), "Trial " + trial + " (size=" + poolSize + ", " + spec + ") failed: " + res.allDiagnostics);
+            if(poolSize <= UnitPoolRegistry.SELECT_THRESHOLD){
+                assertTrue(res.compiledMlog.contains("select __ls_up_u equal __ls_up_i 0")
+                    && !res.compiledMlog.contains("__ls_up_sq_get:"),
+                    "Trial " + trial + ": size<=4 must use branchless select");
+            }else{
+                assertTrue(res.compiledMlog.contains("jump __ls_up_sq_get_ok greaterThanEq __ls_up_sq_idx 0")
+                    && res.compiledMlog.contains("set @counter __ls_up_sq_ret"),
+                    "Trial " + trial + ": size>=5 must use NaN-safe @counter jump table");
+            }
+            // Exact Sugar IR round-trip bijection across TS / C++ / Python
+            for(CodeLanguage lang : CodeLanguage.values()){
+                SugarToTs.EmitResult code = TsBridge.sugarToCode(res.sugarCode, false, lang);
+                assertTrue(!code.tsCode.contains("__raw("), "Trial " + trial + " (" + lang + ") leaked __raw()");
+                TsToSugar.Result back = TsBridge.tsToSugar(code.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+                assertTrue(back.diagnostics.isEmpty()
+                    && normalizeSugar(back.sugarCode).equals(normalizeSugar(res.sugarCode)),
+                    "Trial " + trial + " (" + lang + ") Sugar round-trip mismatch:\nORIG:\n" + res.sugarCode + "\nBACK:\n" + back.sugarCode);
+            }
+            totalChecks++;
+        }
+
+        // Overflow rejection: >53 binary bits and >15 decimal digits
+        for(int over = 54; over <= 60; over++){
+            boolean threw = false;
+            try{ UnitPoolRegistry.parseFlagLayout("bad", "a:30, b:" + (over - 30)); }
+            catch(IllegalArgumentException e){ threw = true; }
+            assertTrue(threw, "Binary " + over + " bits must be rejected");
+            totalChecks++;
+        }
+        for(int over = 16; over <= 20; over++){
+            boolean threw = false;
+            try{ UnitPoolRegistry.parseFlagLayout("bad", "dec a:8, b:" + (over - 8)); }
+            catch(IllegalArgumentException e){ threw = true; }
+            assertTrue(threw, "Decimal " + over + " digits must be rejected");
+            totalChecks++;
+        }
+    }
+
+    /** Property 9: Code-to-block cursor line mapping via TsSourceMap.sugarIndexForTsLine is monotone & handles blank lines. */
+    private static void prop9CodeToBlockScrollMapping(Random rng){
+        for(int trial = 0; trial < 25; trial++){
+            int count = 4 + rng.nextInt(12);
+            StringBuilder sugar = new StringBuilder();
+            for(int i = 0; i < count; i++){
+                sugar.append("set v").append(i).append(' ').append(i).append('\n');
+            }
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            SugarToTs.EmitResult em = TsBridge.sugarToCode(sugar.toString(), false, lang);
+            int prevSugar = -1;
+            int totalLines = em.tsCode.split("\r?\n", -1).length;
+            for(int ln = 1; ln <= totalLines + 2; ln++){
+                int mapped = em.sourceMap.sugarIndexForTsLine(ln);
+                assertTrue(mapped >= 0 && mapped < count && mapped >= prevSugar,
+                    "Trial " + trial + " line " + ln + ": non-monotone or OOB scroll index " + mapped);
+                prevSugar = mapped;
+            }
+            totalChecks++;
+        }
+    }
+
+    private static String normalizeSugar(String s){
+        StringBuilder sb = new StringBuilder();
+        for(String line : s.split("\r?\n")){
+            String t = line.trim();
+            if(t.isEmpty() || t.startsWith("#") || t.equals("set @counter 0")) continue;
+            sb.append(t).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static TsDiagnostic findCode(List<TsDiagnostic> diags, String code){
+        for(TsDiagnostic d : diags){
+            if(code.equals(d.code)) return d;
+        }
+        return null;
+    }
+
+    private static void assertTrue(boolean cond, String msg){
+        if(!cond) throw new AssertionError(msg);
+    }
+}

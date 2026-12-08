@@ -128,12 +128,18 @@ ucontrol.approach(@thisx, @thisy, 8)
 
 看到前面示例第 1 行的 `__raw("const LIMIT 10");` 了吗？你可能会问：“为什么有些卡片会包在 `__raw(...)` 里？”
 
-答案很干脆：**宁可原样透传，也绝不悄悄丢数据**。像 `const` 声明卡、数据结构声明卡（`array`/`map`/`heap`）、多处理器并发块（`workers`/`pforbegin`/`workerbegin`）或第三方模组自定义语句，在代码视图里会以 `__raw("原始 Sugar 行")` 的形式成对保留；而 **Mlog Dev Tools（MDT）** 的调试语句（`assert`、`log`、`breakpoint`、`profile`、`watch` 等）则会以 `__debug("原始调试行")` 透传。无论你在 TS / C++ / Python 之间来回切多少次，它们都会 100% 原封不动地往返还原。
+答案很干脆：**原生优先、未知原样透传，绝不悄悄丢数据**。现在 `const`、`array`/`matrix`/`span`、`unitpool`/`flaglayout`、多处理器并发块（`workers`/`shared`/`pforbegin`/`workerbegin`/`offloaddef`/`asynccall`/`await`）以及 `select` 均已在 TS / C++ / Python 三种风格中实现**零 `__raw()` 原生语法往返**；仅未知第三方模组指令会以 `__raw("原始 Sugar 行")` 保留，**Mlog Dev Tools（MDT）** 调试语句以 `__debug("原始调试行")` 透传。
+
+### 编辑器增强与诊断
+- **持久化草稿（`TsDraftStore`）**：存在语法错误时可选择「存为草稿并关闭」，按处理器坐标/函数库持久化到 `Core.settings`（最多 32 条 LRU），下次打开自动恢复。
+- **括号配对高亮 & 代码块垂直辅助线**：光标位于或紧邻 `()` / `{}` / `[]` 时自动跳过字符串与注释高亮成对括号（交错括号自动拒绝误配）；在 Python 缩进块与 TS/C++ 花括号块绘制当前块高亮 + 外层淡线，颜色预设与自定义 `#RRGGBB` 可在编辑器「更多」菜单切换并持久化。
+- **切回积木自动定位光标行**：从代码模式切回积木模式时，通过 `TsSourceMap` 自动将积木画布滚动到当前光标所在代码行对应的积木位置（无论代码是否修改过）。
+- **精准递归定位 & Python 互转**：AST 阶段直接标红直接/间接递归调用行（Python 模式附带误缩进提示）；Python 模式完整支持 `goto`、`is`/`is not`、连字符标签/函数名/循环变量。
 
 ## 小结与思考
 
 这一节我们把代码视图的切换逻辑、TS / C++ / Python 三种语言风格的对应写法、补全/诊断/mlog 预览三件套以及 `__raw`/`__debug` 无损透传都摸了一遍。笔者建议您挑一个自己以前写过的小型单位控制处理器，切进代码视图分别转成 TS、C++ 和 Python 看一遍，立刻就能建立肌肉记忆。
 
-> **思考题**：如果一段 Sugar 源码里写着 `forbegin i 0 2 lessThanEq 10`，切到 Python 风格时为什么会变成 `while i <= 10:` 并在循环末尾自动补上一句 `i += 2`，而不是直接写成 `for i in range(...)`？试着在游戏里切一下验证你的猜想！
+> **提示**：`forbegin i 0 2 lessThanEq 10` 切到 Python 风格时会直接生成 `for i in range(0, 10 + 1, 2):`（步进 `continue` 不会死循环）；只有递减或无法映射到 `range` 的循环（如 `greaterThan`）才会自动回落为 `while` 并保留步进更新。
 >
 > **下一节预告**：单台处理器跑 1000 条指令还嫌不够快？下一节我们直接上多核——进入 [多处理器并发与自动并行排序](multithread.md)，让多台处理器帮你一起干活。

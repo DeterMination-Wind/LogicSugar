@@ -95,20 +95,12 @@ public class SugarLogicDialog extends LogicDialog{
         CODE
     }
 
-    private static final class TsDraft{
-        final String tsCode;
-        final String baseOpenedCode;
-        TsDraft(String tsCode, String baseOpenedCode){
-            this.tsCode = tsCode;
-            this.baseOpenedCode = baseOpenedCode;
-        }
-    }
-
     private EditorMode editorMode = EditorMode.BLOCK;
-    private final Map<Object, TsDraft> tsDrafts = new IdentityHashMap<>();
+    private final Map<Object, logicsugar.assist.ts.TsDraftStore.Entry> tsDrafts = new IdentityHashMap<>();
     private final Map<Object, Map<Integer, String>> tsLabelNames = new IdentityHashMap<>();
     private TsTopBar tsTopBar;
     private TsCodeEditorView tsCodeView;
+    private logicsugar.assist.ts.TsSourceMap lastCodeSourceMap;
     private logicsugar.assist.ts.ui.TsMobileEditorDialog mobileCodeDialog;
     /** When closing directly from CODE mode, holds the compiled Sugar source to submit without canvas round-trip. */
     private static final Object LIBRARY_DRAFT_KEY = new Object();
@@ -669,9 +661,21 @@ public class SugarLogicDialog extends LogicDialog{
     }
 
     private void recordCanvasHistory(){
-        if(editorMode == EditorMode.BLOCK) tsLabelNames.remove(tsDraftKey());
         try{
+            String prevSnap = lastHistorySnap;
             String now = readonlyCanvasText();
+            if(editorMode == EditorMode.BLOCK && !now.equals(prevSnap)){
+                Object lk = tsDraftKey();
+                Map<Integer, String> curLabels = tsLabelNames.get(lk);
+                if(curLabels != null && !curLabels.isEmpty()){
+                    Map<Integer, String> remapped = remapLabelNamesOnCanvasEdit(prevSnap, now, curLabels);
+                    if(remapped.isEmpty()){
+                        tsLabelNames.remove(lk);
+                    }else{
+                        tsLabelNames.put(lk, remapped);
+                    }
+                }
+            }
             history.record(now);
             lastHistorySnap = now;
             historyIdle = 0f;
@@ -1030,6 +1034,8 @@ public class SugarLogicDialog extends LogicDialog{
             unfoldedCursor += span;
             childIdx = i;
         }
+        canvas.statements.validate();
+        canvas.pane.validate();
         int clamped = Math.max(0, Math.min(childIdx, children.size - 1));
         Element target = children.get(clamped);
         canvas.pane.scrollTo(target.getX(Align.left), target.getY(Align.bottom), target.getWidth(), target.getHeight(), false, true);
@@ -1440,7 +1446,7 @@ public class SugarLogicDialog extends LogicDialog{
         }
         this.editingPrivileged = privileged;
         discardButton.visible = executor == null;
-        this.openedCode = code;
+        this.openedCode = code == null ? "" : code;
         if(executor != null && SugarMultiThread.isManagedWorkerCode(code)){
             String info = SugarMultiThread.managedWorkerInfo(code);
             Core.app.post(() -> Vars.ui.showInfoFade(
@@ -1468,6 +1474,12 @@ public class SugarLogicDialog extends LogicDialog{
         if(fromDraft){
             // a failed compile kept the user's work; trust it over any stored code
             editable = drafts.get(key);
+            java.util.Map<Integer, String> restoredLabels = logicsugar.assist.ts.SugarToTs.extractLabelNames(editable);
+            if(!restoredLabels.isEmpty()){
+                tsLabelNames.put(tsDraftKey(), restoredLabels);
+            }else{
+                tsLabelNames.remove(tsDraftKey());
+            }
         }else{
             // What to open with is decided in SugarDecompiler.openingSource (headless-testable):
             // trusted stored sugar as-is, a verified inference from vanilla mlog, or the code.
@@ -1554,9 +1566,10 @@ public class SugarLogicDialog extends LogicDialog{
             if(key != null) drafts.remove(key);
             return;
         }
+        String effectiveSugar = withPersistedLabels(sugar);
         // Stale-close protection: an untouched canvas must not clobber a save that happened
         // while the dialog was open; an edited canvas always submits (last writer wins).
-        if(executor != null && !SugarCompiler.shouldSubmit(sugar, editable, openedCode, currentCode(executor), openedUnreadable)){
+        if(executor != null && !SugarCompiler.shouldSubmit(effectiveSugar, editable, openedCode, currentCode(executor), openedUnreadable)){
             return;
         }
         if(executor != null){
@@ -1569,7 +1582,7 @@ public class SugarLogicDialog extends LogicDialog{
             }
         }
         try{
-            SugarMultiThread.CompileBundle bundle = SugarCompiler.compileBundle(sugar, SugarCompiler.currentMode(), effectiveLibrary.index,
+            SugarMultiThread.CompileBundle bundle = SugarCompiler.compileBundle(effectiveSugar, SugarCompiler.currentMode(), effectiveLibrary.index,
                 effectiveLibrary.text, SugarCompiler.currentStrategy(), SugarCompiler.currentAssertEmit(), editingPrivileged,
                 executor == null);
             String compiled = bundle.masterCode;
@@ -1581,7 +1594,7 @@ public class SugarLogicDialog extends LogicDialog{
                 compiled = enforceStorageLimit(compiled, executor);
             }
             drafts.remove(key);
-            tsDrafts.remove(tsDraftKey());
+            clearTsDraft();
             final String finalCompiled = compiled;
             if(executor != null && executor.build != null && bundle.hasWorkers()){
                 java.util.List<String> deployWarnings = SugarMultiThread.deployWorkers(executor.build, bundle, () -> modified.get(finalCompiled));
@@ -1597,7 +1610,7 @@ public class SugarLogicDialog extends LogicDialog{
                 modified.get(finalCompiled);
             }
         }catch(IllegalArgumentException exception){
-            if(closing && key != null) drafts.put(key, sugar);
+            if(closing && key != null) drafts.put(key, effectiveSugar);
             if(closing && executor == null && passThroughSugarOnError){
                 // Function library session: hand the raw sugar back so the caller can keep
                 // the user's work and reopen the editor instead of dropping it.
@@ -1631,7 +1644,7 @@ public class SugarLogicDialog extends LogicDialog{
                 boolean allowLibraryPass = executor == null && passThroughSugarOnError && res.sugarCode != null;
                 if(res.canSave() || allowLibraryPass){
                     pendingCodeSubmitSugar = res.sugarCode;
-                    tsDrafts.remove(tsDraftKey());
+                    clearTsDraft();
                 }else{
                     tsCodeView.jumpToFirstError(res.allDiagnostics);
                     Core.app.post(() -> showCodeCloseErrorPrompt(res));
@@ -1744,7 +1757,7 @@ public class SugarLogicDialog extends LogicDialog{
         closingWithoutSave = true;
         passThroughSugarOnError = false;
         drafts.clear();
-        tsDrafts.remove(LIBRARY_DRAFT_KEY);
+        clearTsDraft();
         if(tsCodeView != null) tsCodeView.setDirty(false);
         hide();
     }
@@ -1937,18 +1950,170 @@ public class SugarLogicDialog extends LogicDialog{
         return k != null ? k : LIBRARY_DRAFT_KEY;
     }
 
+    private String persistentTsDraftKey(){
+        if(executor == null) return "lib";
+        Building build = executor.build;
+        if(build == null) return null;
+        String mapId = "world";
+        try{
+            if(Vars.state != null && Vars.state.rules != null && Vars.state.rules.sector != null){
+                mapId = "sec:" + Vars.state.rules.sector.planet.name + ":" + Vars.state.rules.sector.id;
+            }else if(Vars.state != null && Vars.state.map != null && Vars.state.map.name() != null && !Vars.state.map.name().isEmpty()){
+                mapId = "map:" + Vars.state.map.name();
+            }
+        }catch(Throwable ignored){
+        }
+        String blockName = build.block != null ? build.block.name : "logic";
+        return "proc:" + mapId + ":" + blockName + ":" + build.tileX() + "," + build.tileY();
+    }
+
+    private void saveTsDraft(String tsCode, String baseCode, CodeLanguage lang){
+        String safeBase = baseCode == null ? "" : baseCode;
+        logicsugar.assist.ts.TsDraftStore.Entry entry = new logicsugar.assist.ts.TsDraftStore.Entry(tsCode, safeBase, lang);
+        tsDrafts.put(tsDraftKey(), entry);
+        String pKey = persistentTsDraftKey();
+        if(pKey != null){
+            logicsugar.assist.ts.TsDraftStore.save(pKey, entry);
+        }
+        if(Vars.ui != null){
+            Core.app.post(() -> Vars.ui.showInfoFade(
+                L10n.text("logicsugar.ts.draft.saved", "Code draft saved for this processor.")));
+        }
+    }
+
+    private logicsugar.assist.ts.TsDraftStore.Entry loadTsDraft(String currentCode){
+        String safeCode = currentCode == null ? "" : currentCode;
+        Object memKey = tsDraftKey();
+        logicsugar.assist.ts.TsDraftStore.Entry draft = tsDrafts.get(memKey);
+        if(draft == null){
+            String pKey = persistentTsDraftKey();
+            if(pKey != null){
+                draft = logicsugar.assist.ts.TsDraftStore.load(pKey);
+                if(draft != null){
+                    tsDrafts.put(memKey, draft);
+                }
+            }
+        }
+        if(draft != null && draft.baseOpenedCode.equals(safeCode)){
+            return draft;
+        }
+        return null;
+    }
+
+    private void clearTsDraft(){
+        tsDrafts.remove(tsDraftKey());
+        String pKey = persistentTsDraftKey();
+        if(pKey != null){
+            logicsugar.assist.ts.TsDraftStore.remove(pKey);
+        }
+    }
+
+    /** Re-attaches {@code # @ls-label <idx> <name>} metadata lines when saving from Block mode,
+     *  since {@code LCanvas.save()} strips comment lines. */
+    private String withPersistedLabels(String sugar){
+        if(sugar == null || sugar.contains("# @ls-label ")) return sugar;
+        Map<Integer, String> labels = tsLabelNames.get(tsDraftKey());
+        if(labels == null || labels.isEmpty()) return sugar;
+        int stmtCount = countSugarStatements(sugar);
+        if(stmtCount <= 0) return sugar;
+        StringBuilder sb = new StringBuilder(sugar);
+        for(Map.Entry<Integer, String> e : labels.entrySet()){
+            int idx = e.getKey() == null ? -1 : e.getKey();
+            String name = e.getValue();
+            if(idx >= 0 && idx < stmtCount && name != null && !name.isEmpty()){
+                if(sb.length() > 0) sb.append('\n');
+                sb.append("# @ls-label ").append(idx).append(' ').append(name);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static int countSugarStatements(String sugar){
+        if(sugar == null || sugar.isEmpty()) return 0;
+        int count = 0;
+        String[] lines = sugar.split("\r?\n", -1);
+        for(String raw : lines){
+            String t = raw.trim();
+            if(t.isEmpty() || t.startsWith("#")) continue;
+            count++;
+        }
+        return count;
+    }
+
+    private static java.util.List<String> extractSugarStatementLines(String sugar){
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if(sugar == null || sugar.isEmpty()) return out;
+        String[] lines = sugar.split("\r?\n", -1);
+        for(String raw : lines){
+            String t = raw.trim();
+            if(t.isEmpty() || t.startsWith("#")) continue;
+            out.add(t);
+        }
+        return out;
+    }
+
+    static Map<Integer, String> remapLabelNamesOnCanvasEdit(String prevSugar, String nextSugar, Map<Integer, String> existing){
+        java.util.Map<Integer, String> out = new java.util.LinkedHashMap<>();
+        if(existing == null || existing.isEmpty()) return out;
+        java.util.List<String> oldStmts = extractSugarStatementLines(prevSugar);
+        java.util.List<String> newStmts = extractSugarStatementLines(nextSugar);
+        int oldN = oldStmts.size();
+        int newN = newStmts.size();
+        if(newN == 0) return out;
+        if(oldN == newN){
+            for(Map.Entry<Integer, String> e : existing.entrySet()){
+                if(e.getKey() != null && e.getKey() >= 0 && e.getKey() < newN){
+                    out.put(e.getKey(), e.getValue());
+                }
+            }
+            return out;
+        }
+        int prefix = 0;
+        int minN = Math.min(oldN, newN);
+        while(prefix < minN && oldStmts.get(prefix).equals(newStmts.get(prefix))){
+            prefix++;
+        }
+        int suffix = 0;
+        while(suffix < minN - prefix
+            && oldStmts.get(oldN - 1 - suffix).equals(newStmts.get(newN - 1 - suffix))){
+            suffix++;
+        }
+        int delta = newN - oldN;
+        int suffixOldStart = oldN - suffix;
+        for(Map.Entry<Integer, String> e : existing.entrySet()){
+            if(e.getKey() == null) continue;
+            int idx = e.getKey();
+            if(idx >= 0 && idx < prefix){
+                out.put(idx, e.getValue());
+            }else if(idx >= suffixOldStart && idx < oldN){
+                int nextIdx = idx + delta;
+                if(nextIdx >= 0 && nextIdx < newN){
+                    out.put(nextIdx, e.getValue());
+                }
+            }
+        }
+        return out;
+    }
+
     private void initializeEditorModeOnShow(Object key, String code){
         codeClosePromptOpen = false;
         setEditorModeVisual(EditorMode.BLOCK);
-        TsDraft draft = tsDrafts.get(tsDraftKey());
-        if(draft != null && draft.baseOpenedCode != null && draft.baseOpenedCode.equals(code)){
-            CodeLanguage lang = LogicSugarSettings.codeStyle();
+        logicsugar.assist.ts.TsDraftStore.Entry draft = loadTsDraft(code);
+        if(draft != null){
+            CodeLanguage lang = draft.language != null ? draft.language : LogicSugarSettings.codeStyle();
+            if(lang != LogicSugarSettings.codeStyle()){
+                LogicSugarSettings.setCodeStyle(lang);
+            }
             setEditorModeVisual(EditorMode.CODE);
             tsCodeView.setLanguage(lang);
             tsTopBar.updateLanguage(lang);
             if(mobileCodeDialog != null) mobileCodeDialog.updateLanguage(lang);
             tsCodeView.loadCode(draft.tsCode, true);
             tsCodeView.focusEditor();
+            if(Vars.ui != null){
+                Core.app.post(() -> Vars.ui.showInfoFade(
+                    L10n.text("logicsugar.ts.draft.restored", "Restored saved code draft.")));
+            }
             return;
         }
         String pref = LogicSugarSettings.editorDefaultMode();
@@ -2007,6 +2172,7 @@ public class SugarLogicDialog extends LogicDialog{
             String sugar = canvas.save();
             CodeLanguage lang = LogicSugarSettings.codeStyle();
             SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, lang, tsLabelNames.get(tsDraftKey()));
+            lastCodeSourceMap = emitted.sourceMap;
             setEditorModeVisual(EditorMode.CODE);
             tsCodeView.setLanguage(lang);
             tsTopBar.updateLanguage(lang);
@@ -2021,10 +2187,16 @@ public class SugarLogicDialog extends LogicDialog{
 
     public void switchToBlockMode(){
         if(editorMode == EditorMode.BLOCK) return;
+        int cursorLine = tsCodeView != null ? tsCodeView.getCurrentLineOneBased() : 1;
         tsCodeView.endMobileIme();
         tsCodeView.hidePopup();
         if(!tsCodeView.isDirty()){
+            int targetIdx = lastCodeSourceMap != null ? lastCodeSourceMap.sugarIndexForTsLine(cursorLine) : -1;
             setEditorModeVisual(EditorMode.BLOCK);
+            if(targetIdx >= 0 && Core.app != null){
+                final int idx = targetIdx;
+                Core.app.post(() -> scrollToStatement(idx));
+            }
             return;
         }
         TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
@@ -2036,14 +2208,20 @@ public class SugarLogicDialog extends LogicDialog{
                 return;
             }
             tsCodeView.setDirty(false);
-            tsDrafts.remove(tsDraftKey());
+            clearTsDraft();
             if(res.labelNamesByIndex != null && !res.labelNamesByIndex.isEmpty()){ tsLabelNames.put(tsDraftKey(), res.labelNamesByIndex); }else{ tsLabelNames.remove(tsDraftKey()); }
+            lastCodeSourceMap = res.sourceMap;
+            int targetIdx = res.sourceMap != null ? res.sourceMap.sugarIndexForTsLine(cursorLine) : -1;
             originalCode = null;
             recoveredSugar = null;
             showingOriginal = false;
             resetEditHistory();
             setEditorModeVisual(EditorMode.BLOCK);
             refreshInstructionBudget();
+            if(targetIdx >= 0 && Core.app != null){
+                final int idx = targetIdx;
+                Core.app.post(() -> scrollToStatement(idx));
+            }
         }else{
             tsCodeView.jumpToFirstError(res.allDiagnostics);
             showCodeSwitchErrorPrompt(res);
@@ -2093,9 +2271,16 @@ public class SugarLogicDialog extends LogicDialog{
             dlg.hide();
             tsCodeView.endMobileIme();
             tsCodeView.setDirty(false);
-            tsDrafts.remove(tsDraftKey());
+            clearTsDraft();
             setEditorModeVisual(EditorMode.BLOCK);
         });
+        dlg.buttons.row();
+        dlg.buttons.button(L10n.text("logicsugar.ts.close.save_draft", "Save Draft & Close"), Icon.save, () -> {
+            dlg.hide();
+            saveTsDraft(tsCodeView.getCode(), openedCode, LogicSugarSettings.codeStyle());
+            closingWithoutSave = true;
+            hide();
+        }).colspan(2).width(Vars.mobile ? 318f : 408f);
         dlg.show();
     }
 
@@ -2130,7 +2315,7 @@ public class SugarLogicDialog extends LogicDialog{
         dlg.buttons.button(L10n.text("logicsugar.ts.close.keep_editing", "Keep Editing"), Icon.edit, dlg::hide);
         dlg.buttons.button(L10n.text("logicsugar.ts.close.save_draft", "Save Draft & Close"), Icon.save, () -> {
             dlg.hide();
-            tsDrafts.put(tsDraftKey(), new TsDraft(tsCodeView.getCode(), openedCode));
+            saveTsDraft(tsCodeView.getCode(), openedCode, LogicSugarSettings.codeStyle());
             closingWithoutSave = true;
             hide();
         });

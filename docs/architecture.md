@@ -25,7 +25,7 @@ LogicSugar 是独立模组，同时也是 Neon 聚合模组的子模组之一（
 
 入口类 `logicsugar.LogicSugarMod`（`mod.json` 的 `main`），初始化流程：
 
-1. **注册语句**：`registerStatements()` 把 21 种 `SugarStatements` 卡片（`ForBegin` / `WhileBegin` / `SwitchBegin` / `IfBegin` / `Case` / `Default` / `ElseIf` / `Else` / `Break` / `Continue` / `BlockEnd` / `FuncDef` / `FuncCall` / `Return` / `Array` / `Matrix` / `Span` / `UnitBind` / `UnitNext` / `UnitForBegin` / `UnitFree`；`ArrayInit` 已退出加号菜单、仅保留解析兼容）加入 `LogicIO.allStatements`；随后注册数据子系统模块（`DataModules.register(new ArrayBulkModule/RecordModule/ContainerModule/BitsetModule/MapModule/SetModule/ListHeapModule/ChainModule())`，同时注册表达式 intrinsic provider），再调用 `SugarStatements.installParsers()` 与 `DataModules.registerParsers()` 向 `LAssembler.customParsers` 注册全部 token 解析器（含 `forend` / `whileend` / `switchend` 三个旧开发版本标记的只读兼容，以及 `record` / `stack` / `queue` / `deque` / `bitset` / `map` / `uset` / `list` / `heap` / `chain` 十张数据声明卡）。整个 `registerStatements()` 由静态 `registered` 守卫，重复 `init()` 不会重复添加卡片或解析器。这是与反编译器、自测共享的唯一注册点。
+1. **注册语句**：`registerStatements()` 把全部 `SugarStatements` 卡片（含控制流、函数、`Array` / `Matrix` / `Span` / `Const` / `Comment`、多线程 `Workers` / `Shared` / `WorkerBegin` / `ParallelForBegin` / `OffloadDef` / `AsyncCall` / `Await`、以及单位控制 `UnitBind` / `UnitNext` / `UnitForBegin` / `UnitFree` / `UnitPool` / `FlagLayout`，连同数据模块共 54 张模组卡；`ArrayInit` 仅保留解析兼容）加入 `LogicIO.allStatements`；随后注册数据子系统模块（`DataModules.register(new ArrayBulkModule/RecordModule/ContainerModule/BitsetModule/MapModule/SetModule/ListHeapModule/ChainModule())`，同时注册表达式 intrinsic provider），再调用 `SugarStatements.installParsers()` 与 `DataModules.registerParsers()` 向 `LAssembler.customParsers` 注册全部 token 解析器（含 `forend` / `whileend` / `switchend` 三个旧开发版本标记的只读兼容，以及 `record` / `stack` / `queue` / `deque` / `bitset` / `map` / `uset` / `list` / `heap` / `chain` 十张数据声明卡）。整个 `registerStatements()` 由静态 `registered` 守卫，重复 `init()` 不会重复添加卡片或解析器。这是与反编译器、自测共享的唯一注册点。
 2. **接管编辑器**：`ClientLoadEvent` 后把 `Vars.ui.logic` 换成 `SugarLogicDialog`（构造函数内使用 `SugarCanvas`）。替换前把旧对话框上除 canvas/buttons 外的子元素（如 MindustryX 的逻辑辅助浮层）按 z 顺序迁移到新对话框。
 3. **挂辅助功能**：`BoxSelect.init()`（框选）、`ExprHook.init()`（表达式语句）、`VarDisplayFilter.init()`（隐藏 `__ls_*` 内部变量）、`UnitFlags.init()`（单位 flag 叠加），并注册关闭对话框时清空跳转线着色缓存。调试行解析器不在这里注册，见下面「MDT 调试行直通」。
 
@@ -214,7 +214,8 @@ static**（MDT 的滑条就会抬高它），所以执行口径不能直接读�
 
 - 有载体且验证通过 → 声明卡和表达式一并回来（编辑器再 `foldAll` 折回 `buf[i]` / `stack_push` 等）。
 - 没有载体（别人用手写 mlog、或载体被删）→ **不猜测**声明卡，只显示 `read`/`write`/`op`/`jump`。注入函数 `__ls_builtin_*` 的蹦床也不得恢复成用户 `funcdef`。
-- 单位控制卡（`unitbind` / `unitnext` / `unitfor` / `unitfree`）的卡片身份在载体里，但 lowering 由编译器私有的 `__ls_ub_*` 临时变量与固定指令序列构成，无载体时按名字逐条比对推断恢复；规则见[重建规则](reconstruction.md)「unit-control」，对不上一律保持 vanilla。
+- 单位控制卡（`unitbind` / `unitnext` / `unitfor` / `unitfree`）的卡片身份在载体里，lowering 由编译器私有的 `__ls_ub_*` 临时变量构成（认领让出采用 2 次原地 `@time` 等帧而非 `end`，常量 `1..16` 的 `unitfor` 采用 O(1) `@counter` 槽位跳表）；无载体时按名字逐条比对推断恢复，规则见[重建规则](reconstruction.md)「unit-control」。
+- **`UnitPoolRegistry`（单位池与 Flag 位段）**：在 `SugarCompiler.compile` 中与 `ArrayRegistry` / `ConstRegistry` 同级 `enter`/`restore`（`try/finally` 配对清理）。`unitpool` 可作为与 `span` 平级的虚拟内存源接入 `ReadStatement`/`WriteStatement`，`size <= 4` 走无分支 `select` 链，`size >= 5` 在程序尾声按需发射共享 `@counter` 跳表子程序（含 `NaN` 安全的下界检查）；`flaglayout` 校验二进制 ≤ 53 bit / 十进制 ≤ 15 位并在写入前执行 `floor` + `max 0` 钳位。
 
 反编译预检必须走 `LogicSugarMod.registerStatements()`（模块 + 解析器），否则载体里的声明卡会被当成未知行。
 

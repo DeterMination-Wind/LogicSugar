@@ -177,7 +177,7 @@ public final class TsDiagnosticsEngine{
         TsScopeIndex scope = TsScopeIndex.build(ast);
         boolean priv = ctx != null && ctx.privileged;
         Map<String, Integer> libArity = ctx != null ? ctx.libraryArity : Collections.emptyMap();
-        TsTypeChecker.check(ast, scope, diags, priv, libArity);
+        TsTypeChecker.check(ast, scope, diags, priv, libArity, lang);
         return new FastResult(version, src, buf, ast, scope, diags);
     }
 
@@ -212,7 +212,7 @@ public final class TsDiagnosticsEngine{
                     "logicsugar.ts.diag.over_budget",
                     "Library exceeds statement limit ({0} / {1})", stmts, limit));
             }
-            return new DeepResult(fast.version, sugar, null, stmts, limit, over, lowered.sourceMap, all);
+            return new DeepResult(fast.version, sugar, null, stmts, limit, over, lowered.sourceMap, all, lowered.labelNamesByIndex);
         }
 
         // Processor program: compile via SugarCompiler to verify vanilla compatibility & 1000 instruction cap

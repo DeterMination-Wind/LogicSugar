@@ -57,16 +57,16 @@ public final class IfElseCompileTest{
         String whileSugar = "whilebegin x lessThan 10 2\nset y 1\nblockend\n";
         String compiledWhile = SugarCompiler.compile(whileSugar);
         System.out.println("=== while ===\n" + compiledWhile);
-        check(compiledWhile.contains("jump __ls_while_body_0 lessThan x 10"), "while enter jump");
-        check(compiledWhile.contains("jump __ls_stmt_3 always x false"), "while exit jump");
-        check(compiledWhile.contains("__ls_while_body_0:"), "while body label");
-        check(compiledWhile.contains("jump __ls_stmt_0 always x false"), "while loop-back jump");
+        check(compiledWhile.contains("jump __ls_stmt_3 greaterThanEq x 10"), "while negated exit jump");
+        check(compiledWhile.contains("jump __ls_while_body_0 lessThan x 10"), "while guarded bottom-tested back-edge");
+        check(compiledWhile.contains("set y 1"), "while body present");
+        check(!compiledWhile.contains("jump __ls_stmt_0 always x false"), "while uses conditional back-edge not always");
 
         // legacy single-value while still parses: while a { set y 1 }
         String legacyWhile = "whilebegin a 2\nset y 1\nblockend\n";
         String compiledLegacyWhile = SugarCompiler.compile(legacyWhile);
         System.out.println("=== legacy while ===\n" + compiledLegacyWhile);
-        check(compiledLegacyWhile.contains("jump __ls_while_body_0 notEqual a false"), "legacy while maps to != false");
+        check(compiledLegacyWhile.contains("jump __ls_stmt_3 equal a false"), "legacy while maps to == false exit");
 
         // Expr mode: the full condition lowers to op instructions plus a native jump.
         String exprIf = "ifbegin expr \"a > 5 && ready\" 4\nset x 1\nelif expr \"fallback != 0\"\nset x 2\nblockend\n";
@@ -83,14 +83,14 @@ public final class IfElseCompileTest{
         String compiledExprWhile = SugarCompiler.compile(exprWhile);
         System.out.println("=== while expr ===\n" + compiledExprWhile);
         check(compiledExprWhile.contains("op lessThan __ls_cond_0 x 10"), "expr while comparison emitted");
-        check(compiledExprWhile.contains("jump __ls_while_body_0 notEqual __ls_cond_0 0"), "expr while enter jump");
+        check(compiledExprWhile.contains("jump __ls_stmt_3 equal __ls_cond_0 0"), "expr while negated exit jump");
 
         // for with Expr condition
         String exprFor = "forbegin i 0 1 expr \"i < count && go\" 2\nset y 1\nblockend\n";
         String compiledExprFor = SugarCompiler.compile(exprFor);
         System.out.println("=== for expr ===\n" + compiledExprFor);
         check(compiledExprFor.contains("op lessThan __ls_cond_0 i count"), "expr for comparison emitted");
-        check(compiledExprFor.contains("jump __ls_for_body_0 notEqual __ls_cond_0 0"), "expr for body jump");
+        check(compiledExprFor.contains("jump __ls_stmt_3 equal __ls_cond_0 0"), "expr for negated exit jump");
 
         // Function body with an Expr condition referencing a function parameter:
         // rewriteBody must rewrite the parameter inside the condition expression,

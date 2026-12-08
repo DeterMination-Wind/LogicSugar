@@ -413,6 +413,8 @@ public class TsCodeEditorView extends Table{
         scheduler.runNow(safe, aCtx, cCtx, cachedSchedulerListener);
     }
 
+    public int getCurrentLineOneBased(){ return codeArea != null ? codeArea.getCurrentLineOneBased() : 1; }
+
     public String getCode(){
         return codeArea.getText();
     }
