@@ -97,6 +97,18 @@ public final class SugarFunctions{
     public static void leaveLegacyTwoJumpLoopHeader(boolean prev){
         legacyTwoJumpLoopHeader.set(prev);
     }
+
+    private static final ThreadLocal<Boolean> legacyNoIfJumpFold = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    public static boolean enterLegacyNoIfJumpFold(boolean legacy){
+        boolean prev = Boolean.TRUE.equals(legacyNoIfJumpFold.get());
+        legacyNoIfJumpFold.set(legacy);
+        return prev;
+    }
+
+    public static void leaveLegacyNoIfJumpFold(boolean prev){
+        legacyNoIfJumpFold.set(prev);
+    }
     private SugarFunctions(){}
 
     /** Compiler-reserved prefix; user function/parameter names may not use it. */
@@ -1996,8 +2008,9 @@ public final class SugarFunctions{
                 if(switchOwner[i] < 0) throw error("default", i, "is outside a switch");
                 out.append(label(prefix, "default_", i)).append(":\n");
             }else if(statement instanceof IfBeginStatement begin){
-                boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
-                if(!legacyLoop && !begin.expressionMode && nextBranch[i] < 0
+                boolean noIfFold = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get())
+                    || Boolean.TRUE.equals(legacyNoIfJumpFold.get());
+                if(!noIfFold && !begin.expressionMode && nextBranch[i] < 0
                     && begin.destIndex == i + 2 && i + 1 < statements.size && !statementLabels[i + 1]){
                     LStatement bodyStmt = statements.get(i + 1);
                     if(bodyStmt instanceof ContinueStatement && continueOwner[i + 1] >= 0){

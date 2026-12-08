@@ -460,7 +460,22 @@ public final class SugarCompiler{
                 leaveApi(previous);
             }
         }
-        // Fallback 0: retry with legacy 2-jump while/for loop headers so schematics saved before
+        // Fallback 0a: retry without if+single-continue/break folding so processors saved under
+        // the 1730 guarded-bottom-loop compiler still verify their carrier cleanly.
+        boolean previousNoIfFold = SugarFunctions.enterLegacyNoIfJumpFold(true);
+        try{
+            for(Api attempt : Api.values()){
+                Api previous = enterApi(attempt);
+                try{
+                    if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                }finally{
+                    leaveApi(previous);
+                }
+            }
+        }finally{
+            SugarFunctions.leaveLegacyNoIfJumpFold(previousNoIfFold);
+        }
+        // Fallback 0b: retry with legacy 2-jump while/for loop headers so schematics saved before
         // the 1-jump negated loop header optimization still verify cleanly.
         boolean previousLegacyLoop = SugarFunctions.enterLegacyTwoJumpLoopHeader(true);
         try{
