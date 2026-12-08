@@ -20,6 +20,7 @@ import java.util.Set;
 public final class TsEditorSelfTest{
     public static void main(String[] args){
         mindustry.logic.SugarStatements.installParsers();
+        logicsugar.assist.data.DataModules.registerParsers();
 
         testLexerAtHyphenAndErrors();
         testParserRecovery();
@@ -1068,6 +1069,84 @@ public final class TsEditorSelfTest{
         assertTrue(logicsugar.assist.ts.ui.CodeTextArea.setBlockGuideColorHex("none") && !logicsugar.assist.ts.ui.CodeTextArea.isBlockGuideEnabled(),
             "'none' should disable block guides");
         logicsugar.assist.ts.ui.CodeTextArea.setBlockGuideColorHex(logicsugar.assist.ts.ui.CodeTextArea.DEFAULT_BLOCK_GUIDE_HEX);
+
+        // B3-1) Screenshot 3 fix: __ls_* sanitization (including Chinese func names) + EOF jump label
+        String rawLsFunc = "op add __ls_func_循环找回单位_ret @counter 1\njump 3 always x false\nprint 1\n";
+        SugarToTs.EmitResult rawLsPy = TsBridge.sugarToCode(rawLsFunc, false, CodeLanguage.PYTHON);
+        assertTrue(!rawLsPy.tsCode.contains("__ls_func_") && rawLsPy.tsCode.contains("_ls_func_循环找回单位_ret"),
+            "__ls_* must be sanitized to _ls_* instead of shadowed by _0.._9 check:\n" + rawLsPy.tsCode);
+        assertTrue(!rawLsPy.tsCode.contains("__raw(") && rawLsPy.tsCode.contains("jump(L3)") && rawLsPy.tsCode.contains(":L3"),
+            "EOF jump target must emit jump(L3) + :L3 without __raw():\n" + rawLsPy.tsCode);
+        TsDiagnosticsEngine.FastResult rawLsFast = TsDiagnosticsEngine.analyzeFast(rawLsPy.tsCode, 1L, pyCtx, null);
+        assertTrue(!rawLsFast.hasErrors(), "Sanitized __ls_ + EOF label Python code must have 0 errors: " + rawLsFast.diagnostics);
+
+        // B3-2) UnitPool (size<=4 select chain vs size>=5 @counter subroutine) + virtual memory read/write + span sync + FlagLayout
+        String upSmallTs = ""
+            + "const bigmem = span(\"cell1 + cell2\");\n"
+            + "const wf = flaglayout(\"owner:16, slot:6, state:4, task:7, tx:10, ty:10\");\n"
+            + "const decf = flaglayout(\"dec owner:6, slot:2, state:2, task:5\");\n"
+            + "const squad = unitpool(@poly, 4, wf);\n"
+            + "let idx = 1;\n"
+            + "squad.set(idx, @unit);\n"
+            + "let f = read(squad, idx);\n"
+            + "write(f, squad, idx);\n"
+            + "let st = wf.get(@unit, \"state\");\n"
+            + "wf.set(@unit, \"tx\", 123);\n"
+            + "let packed = wf.pack(1, 2, 3, 4, 5, 6);\n"
+            + "let dp = decf.pack(100, 2, 3, 45);\n"
+            + "let dst = decf.extract(dp, \"state\");\n"
+            + "squad.syncTo(bigmem, 0);\n"
+            + "squad.syncFrom(bigmem, 0);\n";
+        TsDiagnosticsEngine.DeepResult upSmallRes = TsBridge.compile(upSmallTs, aCtx, cCtx);
+        assertTrue(upSmallRes.canSave(), "Small unitpool + flaglayout + span sync must compile cleanly: " + upSmallRes.allDiagnostics);
+        assertTrue(upSmallRes.compiledMlog.contains("select __ls_up_u equal __ls_up_i 0 __ls_up_squad_0"),
+            "size=4 unitpool must use branchless select chain:\n" + upSmallRes.compiledMlog);
+        assertTrue(upSmallRes.compiledMlog.contains("sensor f __ls_up_u @flag"),
+            "read(squad, idx) must emit zero-ubind sensor @flag:\n" + upSmallRes.compiledMlog);
+        assertTrue(upSmallRes.compiledMlog.contains("op and __ls_fl_f __ls_fl_f 8998411751653375"),
+            "53-bit binary clearMask for tx must be exact:\n" + upSmallRes.compiledMlog);
+        assertTrue(upSmallRes.compiledMlog.contains("op idiv __ls_span_q"),
+            "syncTo/syncFrom with span must route through SpanAccess:\n" + upSmallRes.compiledMlog);
+
+        // Large unitpool (size=6) uses shared @counter jump-table subroutine
+        String upLargeTs = "const fleet = unitpool(@flare, 6, \"none\");\nlet k = 2;\nfleet.set(k, @unit);\nfleet.bind(k);\n";
+        TsDiagnosticsEngine.DeepResult upLargeRes = TsBridge.compile(upLargeTs, aCtx, cCtx);
+        assertTrue(upLargeRes.canSave(), "Large unitpool must compile cleanly: " + upLargeRes.allDiagnostics);
+        assertTrue(upLargeRes.compiledMlog.contains("op add __ls_up_fleet_ret @counter 1")
+            && upLargeRes.compiledMlog.contains("set @counter __ls_up_fleet_ret")
+            && upLargeRes.compiledMlog.contains("op add @counter @counter __ls_up_fleet_idx"),
+            "size=6 unitpool must emit shared @counter jump-table subroutine:\n" + upLargeRes.compiledMlog);
+
+        // Cross-language lossless round-trip (TS, C++, Python) with ZERO __raw()
+        for(CodeLanguage lang : CodeLanguage.values()){
+            SugarToTs.EmitResult rtCode = TsBridge.sugarToCode(upSmallRes.sugarCode, false, lang);
+            assertTrue(!rtCode.tsCode.contains("__raw(") && rtCode.tsCode.contains("unitpool(@poly, 4, wf)")
+                && rtCode.tsCode.contains("flaglayout(\"owner:16, slot:6, state:4, task:7, tx:10, ty:10\")"),
+                "unitpool/flaglayout round-trip failed in " + lang + ":\n" + rtCode.tsCode);
+        }
+
+        // Validation: 54-bit binary and 16-digit decimal layouts rejected in TsTypeChecker
+        TsDiagnosticsEngine.FastResult bad54 = TsDiagnosticsEngine.analyzeFast(
+            "const bad = flaglayout(\"a:30, b:24\");\n", 1L, aCtx, null);
+        assertTrue(bad54.hasErrors(), "54-bit binary flaglayout must be rejected");
+        TsDiagnosticsEngine.FastResult bad16 = TsDiagnosticsEngine.analyzeFast(
+            "const bad = flaglayout(\"dec a:8, b:8\");\n", 1L, aCtx, null);
+        assertTrue(bad16.hasErrors(), "16-digit decimal flaglayout must be rejected");
+
+        // Formal-verification counterexample regressions:
+        // 1C: NaN-safe inverted lower bound guard in large unitpool jump-table
+        assertTrue(upLargeRes.compiledMlog.contains("jump __ls_up_fleet_get_ok greaterThanEq __ls_up_fleet_idx 0"),
+            "Large unitpool must use NaN-safe inverted lower-bound guard:\n" + upLargeRes.compiledMlog);
+        // 1A/1B: floor + max 0 guard emitted before binary/decimal flaglayout writes
+        assertTrue(upSmallRes.compiledMlog.contains("op floor __ls_fl_v 123 0")
+            && upSmallRes.compiledMlog.contains("op max __ls_fl_v __ls_fl_v 0"),
+            "flaglayout writeField must floor & clamp val to prevent negative/fractional corruption:\n" + upSmallRes.compiledMlog);
+        // 5A: Interleaved mismatched brackets `([)]` must NOT falsely match
+        String misBr = "([)]";
+        TsTokenBuffer misBuf = new TsTokenBuffer();
+        TsLexer.lexInto(misBr, misBuf, new ArrayList<>(), CodeLanguage.TS);
+        assertTrue(logicsugar.assist.ts.ui.CodeTextArea.findMatchingBrackets(misBr, misBuf, 1) == null,
+            "Interleaved mismatched brackets `([)]` must return null");
     }
 
 }

@@ -9,6 +9,7 @@ import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.ShortCircuitCompiler;
 import logicsugar.assist.expr.SpanAccess;
+import logicsugar.assist.expr.UnitPoolRegistry;
 import mindustry.logic.LStatements.GetLinkStatement;
 import mindustry.logic.LStatements.InvalidStatement;
 import mindustry.logic.LStatements.JumpStatement;
@@ -1212,6 +1213,9 @@ public final class SugarFunctions{
                                                    FunctionSet set, int index){
         // 旧名卡片（v5.1 载体）按规范新名分析：与菜单卡片完全同一条解析路径
         String operation = call.canonicalOperation();
+        if(DataModules.paletteParams(operation).isEmpty() && UnitPoolRegistry.isKnownMethod(operation)){
+            return;
+        }
         String expression = operation + "(" + (call.arguments == null ? "" : call.arguments) + ")";
         List<ExprCompiler.CallSite> sites = ExprCompiler.collectCalls(expression, operation);
         boolean root = true;
@@ -2163,8 +2167,10 @@ public final class SugarFunctions{
             }else if(statement instanceof logicsugar.assist.data.DataDeclaration){
                 // F2: 数据子系统的声明卡（record/stack/queue/...）是纯编译期元数据：
                 // 不产出任何 mlog 行，注册表元数据由 DataModules.collectAll 在 lower 前建立
-            }else if(statement instanceof SugarStatements.SpanStatement){
-                // span 声明卡同样不产指令。读写在下面的 read/write 分支和表达式发射点展开。
+            }else if(statement instanceof SugarStatements.SpanStatement
+                || statement instanceof SugarStatements.UnitPoolStatement
+                || statement instanceof SugarStatements.FlagLayoutStatement){
+                // span / unitpool / flaglayout 声明卡不产指令；读写在 read/write 与 datacall 分支展开。
             }else if(statement instanceof SugarStatements.WorkersStatement
                 || statement instanceof SugarStatements.SharedStatement){
                 // 多处理器声明卡：纯编译期元数据，不产指令。
@@ -2194,6 +2200,10 @@ public final class SugarFunctions{
                 SpanAccess.appendRead(out, read.output, read.target, read.address);
             }else if(statement instanceof WriteStatement write && SpanAccess.isSpan(write.target)){
                 SpanAccess.appendWrite(out, write.input, write.target, write.address);
+            }else if(statement instanceof ReadStatement read && UnitPoolRegistry.isPool(read.target)){
+                UnitPoolRegistry.appendRead(out, read.output, read.target, read.address);
+            }else if(statement instanceof WriteStatement write && UnitPoolRegistry.isPool(write.target)){
+                UnitPoolRegistry.appendWrite(out, write.input, write.target, write.address);
             }else if(SugarDebugLines.isDebugStatement(statement)){
                 // Debug builds (emit) pass MDT's assert/log/… lines through as text; the
                 // default (strip) compiles them away so the saved mlog stays vanilla-parseable
@@ -2226,6 +2236,9 @@ public final class SugarFunctions{
         DataModule.PaletteCall spec = DataModules.paletteCall(call.operation);
         // 卡片文本/提示/载体都只写规范新名（旧载体重开即归一化，见 DataCallStatement）
         String operation = call.canonicalOperation();
+        if(UnitPoolRegistry.tryEmitDataCall(operation, call.destination, splitArgs(call.arguments == null ? "" : call.arguments), out)){
+            return;
+        }
         if(spec == null) throw new IllegalArgumentException("unknown data intrinsic '" + operation + "'");
         // The expression compiler always needs a concrete result operand so the last
         // intrinsic line can be optimized safely.  Void cards discard that legacy

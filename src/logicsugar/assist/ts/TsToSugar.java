@@ -1092,7 +1092,7 @@ public final class TsToSugar{
             if(targetVar != null || !TsCatalog.isNamespace(nsName)){
                 String argsStr = call.args.isEmpty() ? nsName : (nsName + ", " + formatCallArgsString(call.args));
                 String res = targetVar == null ? "~" : targetVar;
-                emitLine(tsLine, "datacall " + sub + " " + res + " " + TsExprBridge.quoteMlog(argsStr));
+                emitLine(tsLine, "datacall " + sub + " " + res + " \"" + mindustry.logic.SugarStatements.escapeQuoted(argsStr) + "\"");
                 return true;
             }
         }
@@ -1101,6 +1101,20 @@ public final class TsToSugar{
         if(call.callee instanceof TsAst.IdentExpr id){
             String fn = id.name;
             switch(fn){
+                case "unitpool": {
+                    String name = targetVar != null ? targetVar : "squad";
+                    String uType = argOp(call, 0, "@poly", tsLine);
+                    String sz = argOp(call, 1, "4", tsLine);
+                    String fm = call.args.size() >= 3 ? unquoteIdent(call, 2, "raw") : "raw";
+                    emitLine(tsLine, "unitpool " + name + " " + uType + " " + sz + " " + fm);
+                    return true;
+                }
+                case "flaglayout": {
+                    String name = targetVar != null ? targetVar : "wf";
+                    String spec = unquoteIdent(call, 0, "owner:16, slot:6, state:4");
+                    emitLine(tsLine, "flaglayout " + name + " " + TsExprBridge.quoteMlog(spec));
+                    return true;
+                }
                 case "arrayinit":
                     if(call.args.size() >= 2){
                         emitLine(tsLine, "arrayinit " + operand(call.args.get(0), tsLine) + " " + TsExprBridge.quoteMlog(extractStringOrRaw(call.args.get(1))));

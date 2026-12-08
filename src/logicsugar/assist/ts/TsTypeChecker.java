@@ -488,6 +488,51 @@ public final class TsTypeChecker{
         // Flat function / command call
         if(call.callee instanceof TsAst.IdentExpr id){
             String fnName = id.name;
+            if("unitpool".equals(fnName)){
+                if(!call.incomplete){
+                    if(call.args.size() < 2 || call.args.size() > 3){
+                        diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                            "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
+                            "''unitpool'' expects 2 to 3 argument(s), got {0}", call.args.size()));
+                    }else{
+                        if(!(call.args.get(0) instanceof TsAst.AtIdentExpr)){
+                            TsAst.Expr a0 = call.args.get(0);
+                            diagnostics.add(TsDiagnostic.error(a0.line, a0.column, a0.endColumn,
+                                "ts.sem.unitpool-type", "logicsugar.ts.diag.unitpool_type",
+                                "unitpool unit type must start with ''@'' (e.g. @poly)"));
+                        }
+                        TsAst.Expr a1 = call.args.get(1);
+                        boolean validSize = false;
+                        if(a1 instanceof TsAst.NumberLit n){
+                            try{ validSize = Integer.parseInt(n.raw.replace("_", "")) >= 1; }catch(NumberFormatException ignored){}
+                        }
+                        if(!validSize){
+                            diagnostics.add(TsDiagnostic.error(a1.line, a1.column, a1.endColumn,
+                                "ts.sem.unitpool-size", "logicsugar.ts.diag.unitpool_size",
+                                "unitpool size must be a positive integer (>= 1)"));
+                        }
+                    }
+                }
+                return;
+            }
+            if("flaglayout".equals(fnName)){
+                if(!call.incomplete){
+                    if(call.args.size() != 1 || !(call.args.get(0) instanceof TsAst.StringLit sl)){
+                        diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                            "ts.sem.flaglayout-spec", "logicsugar.ts.diag.flaglayout_spec",
+                            "flaglayout expects a specification string (e.g. 'owner:16, slot:6, state:4')"));
+                    }else{
+                        try{
+                            logicsugar.assist.expr.UnitPoolRegistry.parseFlagLayout("layout", sl.value);
+                        }catch(IllegalArgumentException ex){
+                            diagnostics.add(TsDiagnostic.error(sl.line, sl.column, sl.endColumn,
+                                "ts.sem.flaglayout-spec", "logicsugar.ts.diag.flaglayout_spec",
+                                ex.getMessage()));
+                        }
+                    }
+                }
+                return;
+            }
             if("jump".equals(fnName)){
                 if(!call.incomplete && (call.args.isEmpty() || call.args.size() > 2)){
                     diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,

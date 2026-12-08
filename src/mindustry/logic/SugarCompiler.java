@@ -24,6 +24,7 @@ import mindustry.logic.SugarStatements.UnitForBeginStatement;
 import mindustry.logic.SugarStatements.WhileBeginStatement;
 import logicsugar.assist.data.DataModules;
 import logicsugar.assist.expr.ArrayRegistry;
+import logicsugar.assist.expr.UnitPoolRegistry;
 import logicsugar.assist.expr.ConstRegistry;
 import logicsugar.assist.expr.ContainerIntrinsics;
 import logicsugar.assist.expr.ExprCompiler;
@@ -749,6 +750,8 @@ public final class SugarCompiler{
         boolean declaredKindsEntered = false;
         ArrayRegistry previousArrays = null;
         boolean arraysEntered = false;
+        UnitPoolRegistry previousUnitPools = null;
+        boolean unitPoolsEntered = false;
         ConstRegistry previousConsts = null;
         boolean constsEntered = false;
         boolean modulesCollected = false;
@@ -792,6 +795,9 @@ public final class SugarCompiler{
             ConstRegistry consts = ConstRegistry.compileRegistry(statements, functionNames);
             previousConsts = ConstRegistry.enter(consts);
             constsEntered = true;
+            UnitPoolRegistry unitPools = UnitPoolRegistry.compileRegistry(statements, functionNames);
+            previousUnitPools = UnitPoolRegistry.enter(unitPools);
+            unitPoolsEntered = true;
 
             // F2: 数据模块编译期上下文（analyze 之后、lower 之前）；restore() 在 finally 统一清理。
             // 标记在 collectAll 之前置位：collectAll 会先安装上下文再逐模块 collect，任一模块
@@ -866,6 +872,11 @@ public final class SugarCompiler{
                 }
             }else{
                 SugarFunctions.lower(functions.main, "", functions, mode, out, ids, null, switchStrategy, assertEmit);
+            }
+            if(unitPools.hasUsedSubroutines()){
+                out.append("jump __ls_up_end always x false\n");
+                unitPools.appendSubroutines(out);
+                out.append("__ls_up_end:\n");
             }
 
             // Jump-thread the lowered label text (before marker/carriers): a jump whose target
@@ -983,6 +994,7 @@ public final class SugarCompiler{
             return new SugarMultiThread.CompileBundle(result.toString(), workerCodes, java.util.Collections.emptyList());
         }finally{
             if(modulesCollected) DataModules.restore();
+            if(unitPoolsEntered) UnitPoolRegistry.restore(previousUnitPools);
             if(constsEntered) ConstRegistry.restore(previousConsts);
             if(arraysEntered) ArrayRegistry.restore(previousArrays);
             if(declaredKindsEntered) ExprIntrinsics.restoreDeclaredKinds(previousDeclaredKinds);

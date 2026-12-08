@@ -170,6 +170,8 @@ public final class SugarToTs{
                                 || targetLine.equals("blockend"))){
                                 emitter.jumpLabelIndices.add(dest);
                             }
+                        }else if(dest == totalSugarStmts){
+                            emitter.jumpLabelIndices.add(dest);
                         }
                     }catch(NumberFormatException ignored){
                     }
@@ -195,6 +197,9 @@ public final class SugarToTs{
         // Close any unclosed blocks defensively
         while(!emitter.blockStack.isEmpty()){
             emitter.closeBlock(-1);
+        }
+        if(emitter.jumpLabelIndices.contains(totalSugarStmts)){
+            emitter.writeLine(":" + emitter.labelNameFor(totalSugarStmts), -1);
         }
         String text = emitter.out.toString();
         if(text.endsWith("\n")) text = text.substring(0, text.length() - 1);
@@ -406,7 +411,7 @@ public final class SugarToTs{
             // Real DataCallStatement format: datacall <operation> <destination|~> "<arguments>"
             String operation = get(tok, 1, "op");
             String res = get(tok, 2, "~");
-            String rawArgs = unquote(get(tok, 3, "")).trim();
+            String rawArgs = mindustry.logic.SugarStatements.unescapeQuoted(unquote(get(tok, 3, ""))).trim();
             String args = rawArgs.isEmpty() ? "" : TsExprBridge.fromSugarExpr(rawArgs);
             int comma = findTopLevelComma(args);
             String callExpr;
@@ -576,6 +581,27 @@ public final class SugarToTs{
                 }else{
                     writeLine(assignPrefix(dname) + "matrix<" + mem + ">(" + base + ", " + rows + ", " + cols + ");", sugarIdx);
                 }
+                return;
+            }
+            case "unitpool": {
+                String uname = get(tok, 1, "squad");
+                String uType = get(tok, 2, "@poly");
+                String sz = get(tok, 3, "4");
+                String fm = get(tok, 4, "raw");
+                declaredVars.add(uname);
+                String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
+                String modeArg = (fm.isEmpty() || "raw".equals(fm) || "~".equals(fm))
+                    ? ""
+                    : (", " + (declaredVars.contains(fm) ? fm : ("\"" + fm + "\"")));
+                writeStmt(prefix + uname + " = unitpool(" + uType + ", " + sz + modeArg + ")", sugarIdx);
+                return;
+            }
+            case "flaglayout": {
+                String fname = get(tok, 1, "wf");
+                String spec = unquote(get(tok, 2, "owner:16, slot:6, state:4"));
+                declaredVars.add(fname);
+                String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
+                writeStmt(prefix + fname + " = flaglayout(" + TsExprBridge.quoteMlog(spec) + ")", sugarIdx);
                 return;
             }
             case "span": {
@@ -1432,15 +1458,15 @@ public final class SugarToTs{
             String t = tok.get(i);
 
 
-            if(t.length() >= 2 && t.charAt(0) == '_'){
+            if(t.startsWith("__ls_") && t.length() > 5){
+                tok.set(i, "_ls_" + t.substring(5));
+            }else if(t.length() >= 2 && t.charAt(0) == '_'){
                 boolean allDigits = true;
                 for(int k = 1; k < t.length(); k++){
                     char c = t.charAt(k);
                     if(c < '0' || c > '9'){ allDigits = false; break; }
                 }
                 if(allDigits) tok.set(i, "_tmp" + t.substring(1));
-            }else if(t.startsWith("__ls_") && t.length() > 5){
-                tok.set(i, "_ls_" + t.substring(5));
             }
         }
     }

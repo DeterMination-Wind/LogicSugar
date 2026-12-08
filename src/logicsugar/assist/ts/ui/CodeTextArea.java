@@ -1614,23 +1614,33 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         else if(kind == TsTokenBuffer.RBRACKET){ openKind = TsTokenBuffer.LBRACKET; closeKind = TsTokenBuffer.RBRACKET; forward = false; }
         else return null;
 
-        int depth = 1;
+        int[] stack = new int[32];
+        int sp = 0;
+        stack[sp++] = forward ? closeKind : openKind;
         if(forward){
             for(int i = tokIdx + 1; i < tb.count; i++){
                 int k = tb.kinds[i];
-                if(k == openKind) depth++;
-                else if(k == closeKind){
-                    depth--;
-                    if(depth == 0) return new int[]{tb.starts[tokIdx], tb.starts[i]};
+                if(k == TsTokenBuffer.LPAREN || k == TsTokenBuffer.LBRACE || k == TsTokenBuffer.LBRACKET){
+                    if(sp >= stack.length) stack = java.util.Arrays.copyOf(stack, stack.length * 2);
+                    stack[sp++] = (k == TsTokenBuffer.LPAREN) ? TsTokenBuffer.RPAREN
+                        : (k == TsTokenBuffer.LBRACE ? TsTokenBuffer.RBRACE : TsTokenBuffer.RBRACKET);
+                }else if(k == TsTokenBuffer.RPAREN || k == TsTokenBuffer.RBRACE || k == TsTokenBuffer.RBRACKET){
+                    if(sp == 0 || stack[sp - 1] != k) return null;
+                    sp--;
+                    if(sp == 0) return new int[]{tb.starts[tokIdx], tb.starts[i]};
                 }
             }
         }else{
             for(int i = tokIdx - 1; i >= 0; i--){
                 int k = tb.kinds[i];
-                if(k == closeKind) depth++;
-                else if(k == openKind){
-                    depth--;
-                    if(depth == 0) return new int[]{tb.starts[i], tb.starts[tokIdx]};
+                if(k == TsTokenBuffer.RPAREN || k == TsTokenBuffer.RBRACE || k == TsTokenBuffer.RBRACKET){
+                    if(sp >= stack.length) stack = java.util.Arrays.copyOf(stack, stack.length * 2);
+                    stack[sp++] = (k == TsTokenBuffer.RPAREN) ? TsTokenBuffer.LPAREN
+                        : (k == TsTokenBuffer.RBRACE ? TsTokenBuffer.LBRACE : TsTokenBuffer.LBRACKET);
+                }else if(k == TsTokenBuffer.LPAREN || k == TsTokenBuffer.LBRACE || k == TsTokenBuffer.LBRACKET){
+                    if(sp == 0 || stack[sp - 1] != k) return null;
+                    sp--;
+                    if(sp == 0) return new int[]{tb.starts[i], tb.starts[tokIdx]};
                 }
             }
         }
