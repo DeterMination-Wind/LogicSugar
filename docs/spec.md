@@ -94,7 +94,7 @@ LogicSugar **不提供通用 `foreach` 语句**；单位控制由四张专用语
 - `unitbind <type> <var>`：绑定并持久认领 1 个空闲单位（重入时优先复核已持有单位）。
 - `unitnext <type> <var>`：认领下一个空闲单位并在交付后释放本地引用（一次性分派）。
 - `unitfor[c] <count> <type> <var> <destIndex>`：在循环体内依次遍历并认领至多 `count` 个指定类型单位（常量 `1..16` 走 O(1) `@counter` 槽位跳表 + 500ms 补员冷却；认领让出采用 2 次原地 `@time` 等帧，不再发射 `end`）。
-- `unitpool <name> <unitType> <size> [flagMode]`：声明编译期单位池（0 运行时指令；`size <= 4` 用无分支 `select` 链，`size >= 5` 用防 `NaN` 越界的共享 `@counter` 跳表子程序；若全程序仅用 `bind(i)` 则自动生成直绑 `ubind` 专用跳表，常量 `bind(c)` 直接降级为单条 `ubind`），可作为与 `span` 平级的虚拟内存源直接 `read`/`write`，并支持 `bind`/`get`/`set`/`readFlag`/`writeFlag`/`syncTo`/`syncFrom`（槽位本身也可存任意值）。
+- `unitpool <name> <unitType> <size> [flagMode] [raw]`：声明编译期单位池（0 运行时指令；`size <= 4` 用无分支 `select` 链，`size >= 5` 用共享 `@counter` 跳表子程序；若全程序仅用 `bind(i)` 则自动生成直绑 `ubind` 专用跳表，常量 `bind(c)` 直接降级为单条 `ubind`；末尾带 `raw` 或卡片切换 `裸表` 时去掉 `floor` 与越界保护，每张表省 5~6 条指令与 2 个标签），可作为与 `span` 平级的虚拟内存源直接 `read`/`write`，并支持 `bind`/`get`/`set`/`readFlag`/`writeFlag`/`syncTo`/`syncFrom`（槽位本身也可存任意值）。
 - `flaglayout <name> "<spec>"`：声明 `@unit.flag` 53 位二进制或 `dec` 15 位十进制位段布局（0 运行时指令），支持 `get`/`extract`/`set`/`pack` 安全位段读写。
 - `unitfree <var>`：释放指定单位的 flag（清零为 `0`）。
 

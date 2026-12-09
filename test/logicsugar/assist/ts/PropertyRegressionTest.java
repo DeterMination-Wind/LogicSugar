@@ -384,7 +384,30 @@ public final class PropertyRegressionTest{
             assertTrue(mixedRes.compiledMlog.contains("__ls_up_sq_get:")
                 && !mixedRes.compiledMlog.contains("__ls_up_sq_bind:"),
                 "Mixed get+bind size=" + sz + " pool must reuse shared get jump table");
-            totalChecks += 2;
+
+            // Unchecked raw table mode: zero op floor, zero _ok/_oob labels, 3-language round-trip
+            String rawSrc = ""
+                + "const sq = unitpool(@poly, " + sz + ", \"raw\", \"raw\");\n"
+                + "let i = 0;\n"
+                + "sq.set(i, @unit);\n"
+                + "sq.bind(i);\n";
+            TsDiagnosticsEngine.DeepResult rawRes = TsBridge.compile(rawSrc, tsCtx, cCtx);
+            assertTrue(rawRes.canSave(), "Raw-table unitpool (size=" + sz + ") failed: " + rawRes.allDiagnostics);
+            assertTrue(!rawRes.compiledMlog.contains("op floor __ls_up_sq_idx")
+                && !rawRes.compiledMlog.contains("_oob")
+                && !rawRes.compiledMlog.contains("_ok:")
+                && rawRes.compiledMlog.contains("op mul __ls_up_sq_idx __ls_up_sq_idx 2")
+                && rawRes.compiledMlog.contains("ubind __ls_up_sq_0"),
+                "Raw-table unitpool must emit bare jump tables without floor/bounds/oob:\n" + rawRes.compiledMlog);
+            for(CodeLanguage lang : CodeLanguage.values()){
+                SugarToTs.EmitResult code = TsBridge.sugarToCode(rawRes.sugarCode, false, lang);
+                assertTrue(!code.tsCode.contains("__raw("), "Raw-table unitpool (" + lang + ") leaked __raw()");
+                TsToSugar.Result back = TsBridge.tsToSugar(code.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+                assertTrue(back.diagnostics.isEmpty()
+                    && normalizeSugar(back.sugarCode).equals(normalizeSugar(rawRes.sugarCode)),
+                    "Raw-table unitpool (" + lang + ") round-trip mismatch:\nORIG:\n" + rawRes.sugarCode + "\nBACK:\n" + back.sugarCode);
+            }
+            totalChecks += 3;
         }
     }
 

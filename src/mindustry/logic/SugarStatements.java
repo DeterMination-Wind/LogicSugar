@@ -865,6 +865,8 @@ public final class SugarStatements{
         public String unitType = "@poly";
         public String size = "4";
         public String flagMode = "raw";
+        /** When true, emit unchecked bare @counter jump tables (no floor / bounds / oob). */
+        public boolean rawTable;
 
         @Override
         public void build(Table table){
@@ -883,11 +885,12 @@ public final class SugarStatements{
                     row2.add(text("unitpool.size", "size")).self(c -> hint(c, "unitpool.size"));
                     field(row2, size, v -> size = v).width(48f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
                     row2.add(text("unitpool.flag", "flag")).padLeft(8f).self(c -> hint(c, "unitpool.flag"));
-                    TextField flagField = field(row2, flagMode, v -> flagMode = v).width(82f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
+                    TextField flagField = field(row2, flagMode, v -> flagMode = v).width(78f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
                     row2.button(text("unitpool.flag.cycle", "mode"), Styles.logict, () -> {
                         flagMode = nextUnitPoolFlagMode(flagMode);
                         flagField.setText(flagMode);
-                    }).height(36f).minWidth(48f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
+                    }).height(36f).minWidth(44f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
+                    row2.table(this::rebuildTableMode).padLeft(4f).left();
                 }).left().padTop(2f);
             }else{
                 table.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
@@ -897,17 +900,32 @@ public final class SugarStatements{
                 table.add(text("unitpool.size", "size")).padLeft(8f).self(c -> hint(c, "unitpool.size"));
                 field(table, size, v -> size = v).width(48f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
                 table.add(text("unitpool.flag", "flag")).padLeft(8f).self(c -> hint(c, "unitpool.flag"));
-                TextField flagField = field(table, flagMode, v -> flagMode = v).width(84f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
+                TextField flagField = field(table, flagMode, v -> flagMode = v).width(80f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
                 table.button(text("unitpool.flag.cycle", "mode"), Styles.logict, () -> {
                     flagMode = nextUnitPoolFlagMode(flagMode);
                     flagField.setText(flagMode);
-                }).height(38f).minWidth(48f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
+                }).height(38f).minWidth(46f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
+                table.table(this::rebuildTableMode).padLeft(4f).left();
             }
+        }
+
+        private void rebuildTableMode(Table t){
+            t.clearChildren();
+            t.left();
+            t.update(() -> t.setColor(elem == null ? Pal.logicControl : elem.color));
+            t.button(b -> {
+                b.add(text(rawTable ? "unitpool.table.raw" : "unitpool.table.safe", rawTable ? "raw" : "bounds"));
+                b.clicked(() -> {
+                    rawTable = !rawTable;
+                    rebuildTableMode(t);
+                    SugarCanvas.refreshCurrent();
+                });
+            }, Styles.logict, () -> {}).height(38f).minWidth(64f).self(c -> hint(c, "unitpool.table"));
         }
 
         @Override public String name(){ return cardText("unitpool.card", "UnitPool"); }
         @Override public String typeName(){ return "UnitPool"; }
-        @Override public String searchTerms(){ return "unitpool pool ubind flag squad poly"; }
+        @Override public String searchTerms(){ return "unitpool pool ubind flag squad poly raw"; }
         @Override public LCategory category(){ return LCategory.unit; }
 
         @Override
@@ -916,6 +934,7 @@ public final class SugarStatements{
                 .append(' ').append(optional(unitType))
                 .append(' ').append(optional(size))
                 .append(' ').append(optional(flagMode == null || flagMode.isEmpty() ? "raw" : flagMode));
+            if(rawTable) out.append(" raw");
         }
     }
 
@@ -2055,6 +2074,8 @@ public final class SugarStatements{
         result.size = optionalValue(tokenAt(tokens, 3));
         String fm = optionalValue(tokenAt(tokens, 4));
         result.flagMode = fm.isEmpty() ? "raw" : fm;
+        String tm = optionalValue(tokenAt(tokens, 5));
+        result.rawTable = "raw".equals(tm);
         return result;
     }
 

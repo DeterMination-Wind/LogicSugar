@@ -1106,7 +1106,8 @@ public final class TsToSugar{
                     String uType = argOp(call, 0, "@poly", tsLine);
                     String sz = argOp(call, 1, "4", tsLine);
                     String fm = call.args.size() >= 3 ? unquoteIdent(call, 2, "raw") : "raw";
-                    emitLine(tsLine, "unitpool " + name + " " + uType + " " + sz + " " + fm);
+                    String tm = call.args.size() >= 4 ? unquoteIdent(call, 3, "") : "";
+                    emitLine(tsLine, "unitpool " + name + " " + uType + " " + sz + " " + fm + ("raw".equals(tm) ? " raw" : ""));
                     return true;
                 }
                 case "flaglayout": {

@@ -34,12 +34,14 @@ public final class UnitPoolRegistry{
         public final String unitType;
         public final int size;
         public final String flagMode;
+        public final boolean rawTable;
 
-        public UnitPoolInfo(String name, String unitType, int size, String flagMode){
+        public UnitPoolInfo(String name, String unitType, int size, String flagMode, boolean rawTable){
             this.name = name;
             this.unitType = unitType;
             this.size = size;
             this.flagMode = flagMode;
+            this.rawTable = rawTable;
         }
 
         public String slotVar(int idx){ return "__ls_up_" + name + "_" + idx; }
@@ -291,7 +293,7 @@ public final class UnitPoolRegistry{
                 if(!"raw".equals(mode) && !"none".equals(mode) && !"auto".equals(mode) && !layouts.containsKey(mode)){
                     throw new IllegalArgumentException("unitpool '" + name + "': unknown flagMode '" + mode + "'");
                 }
-                pools.put(name, new UnitPoolInfo(name, uType, size, mode));
+                pools.put(name, new UnitPoolInfo(name, uType, size, mode, up.rawTable));
             }
         }
         if(pools.isEmpty() && layouts.isEmpty()) return EMPTY;
@@ -519,10 +521,14 @@ public final class UnitPoolRegistry{
             return;
         }
         if(pool.size <= SELECT_THRESHOLD){
-            out.append("op floor __ls_up_i ").append(idx).append(" 0\n");
+            String cmpIdx = idx;
+            if(!pool.rawTable){
+                out.append("op floor __ls_up_i ").append(idx).append(" 0\n");
+                cmpIdx = "__ls_up_i";
+            }
             out.append("set ").append(dst).append(" null\n");
             for(int k = 0; k < pool.size; k++){
-                out.append("select ").append(dst).append(" equal __ls_up_i ").append(k).append(' ')
+                out.append("select ").append(dst).append(" equal ").append(cmpIdx).append(' ').append(k).append(' ')
                     .append(pool.slotVar(k)).append(' ').append(dst).append('\n');
             }
         }else{
@@ -567,10 +573,14 @@ public final class UnitPoolRegistry{
             return;
         }
         if(pool.size <= SELECT_THRESHOLD){
-            out.append("op floor __ls_up_i ").append(idx).append(" 0\n");
+            String cmpIdx = idx;
+            if(!pool.rawTable){
+                out.append("op floor __ls_up_i ").append(idx).append(" 0\n");
+                cmpIdx = "__ls_up_i";
+            }
             for(int k = 0; k < pool.size; k++){
                 String sv = pool.slotVar(k);
-                out.append("select ").append(sv).append(" equal __ls_up_i ").append(k).append(' ')
+                out.append("select ").append(sv).append(" equal ").append(cmpIdx).append(' ').append(k).append(' ')
                     .append(u).append(' ').append(sv).append('\n');
             }
         }else{
@@ -739,64 +749,76 @@ public final class UnitPoolRegistry{
         for(String poolName : usedGetSubs){
             UnitPoolInfo pool = pools.get(poolName);
             if(pool == null) continue;
-            String oob = pool.getLabel() + "_oob";
             out.append(pool.getLabel()).append(":\n");
-            String ok = pool.getLabel() + "_ok";
-            out.append("op floor ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 0\n");
-            out.append("jump ").append(ok).append(" greaterThanEq ").append(pool.idxVar()).append(" 0\n");
-            out.append("jump ").append(oob).append(" always x false\n");
-            out.append(ok).append(":\n");
-            out.append("jump ").append(oob).append(" greaterThanEq ").append(pool.idxVar()).append(' ').append(pool.size).append('\n');
+            if(!pool.rawTable){
+                String oob = pool.getLabel() + "_oob";
+                String ok = pool.getLabel() + "_ok";
+                out.append("op floor ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 0\n");
+                out.append("jump ").append(ok).append(" greaterThanEq ").append(pool.idxVar()).append(" 0\n");
+                out.append("jump ").append(oob).append(" always x false\n");
+                out.append(ok).append(":\n");
+                out.append("jump ").append(oob).append(" greaterThanEq ").append(pool.idxVar()).append(' ').append(pool.size).append('\n');
+            }
             out.append("op mul ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 2\n");
             out.append("op add @counter @counter ").append(pool.idxVar()).append('\n');
             for(int k = 0; k < pool.size; k++){
                 out.append("set ").append(pool.valVar()).append(' ').append(pool.slotVar(k)).append('\n');
                 out.append("set @counter ").append(pool.retVar()).append('\n');
             }
-            out.append(oob).append(":\n");
-            out.append("set ").append(pool.valVar()).append(" null\n");
-            out.append("set @counter ").append(pool.retVar()).append('\n');
+            if(!pool.rawTable){
+                out.append(pool.getLabel()).append("_oob:\n");
+                out.append("set ").append(pool.valVar()).append(" null\n");
+                out.append("set @counter ").append(pool.retVar()).append('\n');
+            }
         }
         for(String poolName : usedSetSubs){
             UnitPoolInfo pool = pools.get(poolName);
             if(pool == null) continue;
-            String oob = pool.setLabel() + "_oob";
             out.append(pool.setLabel()).append(":\n");
-            String ok = pool.setLabel() + "_ok";
-            out.append("op floor ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 0\n");
-            out.append("jump ").append(ok).append(" greaterThanEq ").append(pool.idxVar()).append(" 0\n");
-            out.append("jump ").append(oob).append(" always x false\n");
-            out.append(ok).append(":\n");
-            out.append("jump ").append(oob).append(" greaterThanEq ").append(pool.idxVar()).append(' ').append(pool.size).append('\n');
+            if(!pool.rawTable){
+                String oob = pool.setLabel() + "_oob";
+                String ok = pool.setLabel() + "_ok";
+                out.append("op floor ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 0\n");
+                out.append("jump ").append(ok).append(" greaterThanEq ").append(pool.idxVar()).append(" 0\n");
+                out.append("jump ").append(oob).append(" always x false\n");
+                out.append(ok).append(":\n");
+                out.append("jump ").append(oob).append(" greaterThanEq ").append(pool.idxVar()).append(' ').append(pool.size).append('\n');
+            }
             out.append("op mul ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 2\n");
             out.append("op add @counter @counter ").append(pool.idxVar()).append('\n');
             for(int k = 0; k < pool.size; k++){
                 out.append("set ").append(pool.slotVar(k)).append(' ').append(pool.valVar()).append('\n');
                 out.append("set @counter ").append(pool.retVar()).append('\n');
             }
-            out.append(oob).append(":\n");
-            out.append("set @counter ").append(pool.retVar()).append('\n');
+            if(!pool.rawTable){
+                out.append(pool.setLabel()).append("_oob:\n");
+                out.append("set @counter ").append(pool.retVar()).append('\n');
+            }
         }
         for(String poolName : usedBindSubs){
             UnitPoolInfo pool = pools.get(poolName);
             if(pool == null) continue;
-            String oob = pool.bindLabel() + "_oob";
-            String ok = pool.bindLabel() + "_ok";
             out.append(pool.bindLabel()).append(":\n");
-            out.append("op floor ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 0\n");
-            out.append("jump ").append(ok).append(" greaterThanEq ").append(pool.idxVar()).append(" 0\n");
-            out.append("jump ").append(oob).append(" always x false\n");
-            out.append(ok).append(":\n");
-            out.append("jump ").append(oob).append(" greaterThanEq ").append(pool.idxVar()).append(' ').append(pool.size).append('\n');
+            if(!pool.rawTable){
+                String oob = pool.bindLabel() + "_oob";
+                String ok = pool.bindLabel() + "_ok";
+                out.append("op floor ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 0\n");
+                out.append("jump ").append(ok).append(" greaterThanEq ").append(pool.idxVar()).append(" 0\n");
+                out.append("jump ").append(oob).append(" always x false\n");
+                out.append(ok).append(":\n");
+                out.append("jump ").append(oob).append(" greaterThanEq ").append(pool.idxVar()).append(' ').append(pool.size).append('\n');
+            }
             out.append("op mul ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 2\n");
             out.append("op add @counter @counter ").append(pool.idxVar()).append('\n');
             for(int k = 0; k < pool.size; k++){
                 out.append("ubind ").append(pool.slotVar(k)).append('\n');
                 out.append("set @counter ").append(pool.retVar()).append('\n');
             }
-            out.append(oob).append(":\n");
-            out.append("ubind null\n");
-            out.append("set @counter ").append(pool.retVar()).append('\n');
+            if(!pool.rawTable){
+                out.append(pool.bindLabel()).append("_oob:\n");
+                out.append("ubind null\n");
+                out.append("set @counter ").append(pool.retVar()).append('\n');
+            }
         }
     }
 

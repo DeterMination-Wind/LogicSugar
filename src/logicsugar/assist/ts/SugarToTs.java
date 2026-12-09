@@ -588,12 +588,21 @@ public final class SugarToTs{
                 String uType = get(tok, 2, "@poly");
                 String sz = get(tok, 3, "4");
                 String fm = get(tok, 4, "raw");
+                String tm = get(tok, 5, "");
+                boolean rawTable = "raw".equals(tm);
                 declaredVars.add(uname);
                 String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
-                String modeArg = (fm.isEmpty() || "raw".equals(fm) || "~".equals(fm))
-                    ? ""
-                    : (", " + (declaredVars.contains(fm) ? fm : ("\"" + fm + "\"")));
-                writeStmt(prefix + uname + " = unitpool(" + uType + ", " + sz + modeArg + ")", sugarIdx);
+                String fmNorm = (fm.isEmpty() || "~".equals(fm)) ? "raw" : fm;
+                String fmArg = declaredVars.contains(fmNorm) ? fmNorm : ("\"" + fmNorm + "\"");
+                String extraArgs;
+                if(rawTable){
+                    extraArgs = ", " + fmArg + ", \"raw\"";
+                }else if("raw".equals(fmNorm)){
+                    extraArgs = "";
+                }else{
+                    extraArgs = ", " + fmArg;
+                }
+                writeStmt(prefix + uname + " = unitpool(" + uType + ", " + sz + extraArgs + ")", sugarIdx);
                 return;
             }
             case "flaglayout": {

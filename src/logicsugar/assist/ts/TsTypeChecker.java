@@ -490,10 +490,10 @@ public final class TsTypeChecker{
             String fnName = id.name;
             if("unitpool".equals(fnName)){
                 if(!call.incomplete){
-                    if(call.args.size() < 2 || call.args.size() > 3){
+                    if(call.args.size() < 2 || call.args.size() > 4){
                         diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
                             "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
-                            "''unitpool'' expects 2 to 3 argument(s), got {0}", call.args.size()));
+                            "''unitpool'' expects 2 to 4 argument(s), got {0}", call.args.size()));
                     }else{
                         if(!(call.args.get(0) instanceof TsAst.AtIdentExpr)){
                             TsAst.Expr a0 = call.args.get(0);
