@@ -1005,7 +1005,7 @@ public final class SugarStatements{
                 t.table(row2 -> {
                     row2.setColor(t.color);
                     row2.left();
-                    addDynamicFields(row2, 64f);
+                    addDynamicFields(row2, 84f);
                 }).left().padTop(2f);
             }else{
                 t.add(text("unitpoolop.pool", "pool")).self(c -> hint(c, "unitpoolop.pool"));
@@ -1025,7 +1025,7 @@ public final class SugarStatements{
                         SugarCanvas.refreshCurrent();
                     });
                 }, Styles.logict, () -> {}).height(38f).minWidth(76f).padLeft(6f).self(c -> hint(c, "unitpoolop.op"));
-                addDynamicFields(t, 72f);
+                addDynamicFields(t, 84f);
             }
         }
 
