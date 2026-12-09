@@ -589,14 +589,14 @@ public final class SugarToTs{
                 String sz = get(tok, 3, "4");
                 String fm = get(tok, 4, "raw");
                 String tm = get(tok, 5, "");
-                boolean rawTable = "raw".equals(tm);
+                boolean bounded = "bounds".equals(tm);
                 declaredVars.add(uname);
                 String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
                 String fmNorm = (fm.isEmpty() || "~".equals(fm)) ? "raw" : fm;
                 String fmArg = declaredVars.contains(fmNorm) ? fmNorm : ("\"" + fmNorm + "\"");
                 String extraArgs;
-                if(rawTable){
-                    extraArgs = ", " + fmArg + ", \"raw\"";
+                if(bounded){
+                    extraArgs = ", " + fmArg + ", \"bounds\"";
                 }else if("raw".equals(fmNorm)){
                     extraArgs = "";
                 }else{

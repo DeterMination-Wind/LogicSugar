@@ -865,8 +865,8 @@ public final class SugarStatements{
         public String unitType = "@poly";
         public String size = "4";
         public String flagMode = "raw";
-        /** When true, emit unchecked bare @counter jump tables (no floor / bounds / oob). */
-        public boolean rawTable;
+        /** Default true: emit bare @counter jump tables (no floor / bounds / oob); click button for bounds mode. */
+        public boolean rawTable = true;
 
         @Override
         public void build(Table table){
@@ -934,7 +934,7 @@ public final class SugarStatements{
                 .append(' ').append(optional(unitType))
                 .append(' ').append(optional(size))
                 .append(' ').append(optional(flagMode == null || flagMode.isEmpty() ? "raw" : flagMode));
-            if(rawTable) out.append(" raw");
+            if(!rawTable) out.append(" bounds");
         }
     }
 
@@ -2075,7 +2075,7 @@ public final class SugarStatements{
         String fm = optionalValue(tokenAt(tokens, 4));
         result.flagMode = fm.isEmpty() ? "raw" : fm;
         String tm = optionalValue(tokenAt(tokens, 5));
-        result.rawTable = "raw".equals(tm);
+        result.rawTable = !"bounds".equals(tm);
         return result;
     }
 

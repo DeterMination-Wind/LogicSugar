@@ -351,8 +351,8 @@ public final class TsCodeGuideCatalog{
                 zh ? "编译期单位池（0 运行时指令）：支持 bind/get/set/readFlag/writeFlag/syncTo/syncFrom，且可作为虚拟内存源直接 read/write。size<=4 用无分支 select，size>=5 用 @counter 跳表子程序（仅用 bind 时自动优化为直绑 ubind 跳表）。槽位本身也可存任意值。"
                    : "Compile-time unit pool (0 runtime instructions) with bind/get/set/readFlag/writeFlag/syncTo/syncFrom and virtual memory read/write. Uses branchless select for size<=4 and shared @counter jump table for size>=5 (direct ubind jump table when bind-only). Slots can also store arbitrary values.",
                 ex,
-                zh ? "单位类型（@poly）与容量（正整数）均为编译期常量，不可填变量；第 3 参 flagMode 可选 \"raw\" / \"none\" / \"auto\" 或已声明的 flaglayout 名称；第 4 参传 \"raw\" 可切为极简裸跳表（去掉 floor 与越界检查）。"
-                   : "unitType (@poly) and size (positive integer) are compile-time constants (no variables). flagMode accepts \"raw\", \"none\", \"auto\", or a declared flaglayout name; optional 4th arg \"raw\" emits an unchecked bare jump table (no floor/bounds checks).",
+                zh ? "单位类型（@poly）与容量（正整数）均为编译期常量，不可填变量；第 3 参 flagMode 可选 \"raw\" / \"none\" / \"auto\" 或已声明的 flaglayout 名称；默认走极简裸跳表（无 floor/越界检查），第 4 参传 \"bounds\" 可开启防 NaN 越界保护。"
+                   : "unitType (@poly) and size (positive integer) are compile-time constants (no variables). flagMode accepts \"raw\", \"none\", \"auto\", or a declared flaglayout name; defaults to bare jump tables (pass 4th arg \"bounds\" for floor + NaN-safe checks).",
                 "unitpool");
         }
         if("flaglayout".equals(sym)){

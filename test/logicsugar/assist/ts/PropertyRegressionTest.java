@@ -320,13 +320,15 @@ public final class PropertyRegressionTest{
             TsDiagnosticsEngine.DeepResult res = TsBridge.compile(src, tsCtx, cCtx);
             assertTrue(res.canSave(), "Trial " + trial + " (size=" + poolSize + ", " + spec + ") failed: " + res.allDiagnostics);
             if(poolSize <= UnitPoolRegistry.SELECT_THRESHOLD){
-                assertTrue(res.compiledMlog.contains("select __ls_up_u equal __ls_up_i 0")
+                assertTrue(res.compiledMlog.contains("select __ls_up_u equal idx 0")
                     && !res.compiledMlog.contains("__ls_up_sq_get:"),
-                    "Trial " + trial + ": size<=4 must use branchless select");
+                    "Trial " + trial + ": size<=4 default raw must use branchless select without floor");
             }else{
-                assertTrue(res.compiledMlog.contains("jump __ls_up_sq_get_ok greaterThanEq __ls_up_sq_idx 0")
+                assertTrue(!res.compiledMlog.contains("op floor __ls_up_sq_idx")
+                    && !res.compiledMlog.contains("_oob")
+                    && res.compiledMlog.contains("op mul __ls_up_sq_idx __ls_up_sq_idx 2")
                     && res.compiledMlog.contains("set @counter __ls_up_sq_ret"),
-                    "Trial " + trial + ": size>=5 must use NaN-safe @counter jump table");
+                    "Trial " + trial + ": size>=5 default raw must use bare @counter jump table");
             }
             // Exact Sugar IR round-trip bijection across TS / C++ / Python
             for(CodeLanguage lang : CodeLanguage.values()){
@@ -370,9 +372,10 @@ public final class PropertyRegressionTest{
                 "Constant bind(2) must lower directly to ubind __ls_up_sq_2");
             assertTrue(bindOnlyRes.compiledMlog.contains("__ls_up_sq_bind:")
                 && bindOnlyRes.compiledMlog.contains("ubind __ls_up_sq_0")
-                && bindOnlyRes.compiledMlog.contains("ubind null")
+                && !bindOnlyRes.compiledMlog.contains("op floor __ls_up_sq_idx")
+                && !bindOnlyRes.compiledMlog.contains("_oob")
                 && !bindOnlyRes.compiledMlog.contains("__ls_up_sq_get:"),
-                "Bind-only size=" + sz + " pool must emit dedicated ubind jump table without get table");
+                "Bind-only size=" + sz + " default raw pool must emit bare dedicated ubind jump table without get table");
 
             String mixedSrc = ""
                 + "const sq = unitpool(@poly, " + sz + ");\n"
@@ -385,27 +388,26 @@ public final class PropertyRegressionTest{
                 && !mixedRes.compiledMlog.contains("__ls_up_sq_bind:"),
                 "Mixed get+bind size=" + sz + " pool must reuse shared get jump table");
 
-            // Unchecked raw table mode: zero op floor, zero _ok/_oob labels, 3-language round-trip
-            String rawSrc = ""
-                + "const sq = unitpool(@poly, " + sz + ", \"raw\", \"raw\");\n"
+            // Explicit bounds mode: floor + NaN-safe _ok/_oob + ubind null + 3-language round-trip
+            String boundedSrc = ""
+                + "const sq = unitpool(@poly, " + sz + ", \"raw\", \"bounds\");\n"
                 + "let i = 0;\n"
                 + "sq.set(i, @unit);\n"
                 + "sq.bind(i);\n";
-            TsDiagnosticsEngine.DeepResult rawRes = TsBridge.compile(rawSrc, tsCtx, cCtx);
-            assertTrue(rawRes.canSave(), "Raw-table unitpool (size=" + sz + ") failed: " + rawRes.allDiagnostics);
-            assertTrue(!rawRes.compiledMlog.contains("op floor __ls_up_sq_idx")
-                && !rawRes.compiledMlog.contains("_oob")
-                && !rawRes.compiledMlog.contains("_ok:")
-                && rawRes.compiledMlog.contains("op mul __ls_up_sq_idx __ls_up_sq_idx 2")
-                && rawRes.compiledMlog.contains("ubind __ls_up_sq_0"),
-                "Raw-table unitpool must emit bare jump tables without floor/bounds/oob:\n" + rawRes.compiledMlog);
+            TsDiagnosticsEngine.DeepResult boundedRes = TsBridge.compile(boundedSrc, tsCtx, cCtx);
+            assertTrue(boundedRes.canSave(), "Bounded unitpool (size=" + sz + ") failed: " + boundedRes.allDiagnostics);
+            assertTrue(boundedRes.compiledMlog.contains("op floor __ls_up_sq_idx")
+                && boundedRes.compiledMlog.contains("jump __ls_up_sq_bind_ok greaterThanEq __ls_up_sq_idx 0")
+                && boundedRes.compiledMlog.contains("ubind null")
+                && boundedRes.compiledMlog.contains("ubind __ls_up_sq_0"),
+                "Bounded unitpool must emit floor + NaN-safe bounds checks:\n" + boundedRes.compiledMlog);
             for(CodeLanguage lang : CodeLanguage.values()){
-                SugarToTs.EmitResult code = TsBridge.sugarToCode(rawRes.sugarCode, false, lang);
-                assertTrue(!code.tsCode.contains("__raw("), "Raw-table unitpool (" + lang + ") leaked __raw()");
+                SugarToTs.EmitResult code = TsBridge.sugarToCode(boundedRes.sugarCode, false, lang);
+                assertTrue(!code.tsCode.contains("__raw("), "Bounded unitpool (" + lang + ") leaked __raw()");
                 TsToSugar.Result back = TsBridge.tsToSugar(code.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
                 assertTrue(back.diagnostics.isEmpty()
-                    && normalizeSugar(back.sugarCode).equals(normalizeSugar(rawRes.sugarCode)),
-                    "Raw-table unitpool (" + lang + ") round-trip mismatch:\nORIG:\n" + rawRes.sugarCode + "\nBACK:\n" + back.sugarCode);
+                    && normalizeSugar(back.sugarCode).equals(normalizeSugar(boundedRes.sugarCode)),
+                    "Bounded unitpool (" + lang + ") round-trip mismatch:\nORIG:\n" + boundedRes.sugarCode + "\nBACK:\n" + back.sugarCode);
             }
             totalChecks += 3;
         }

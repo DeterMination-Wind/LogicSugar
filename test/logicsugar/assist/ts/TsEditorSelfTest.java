@@ -1099,8 +1099,8 @@ public final class TsEditorSelfTest{
             + "squad.syncFrom(bigmem, 0);\n";
         TsDiagnosticsEngine.DeepResult upSmallRes = TsBridge.compile(upSmallTs, aCtx, cCtx);
         assertTrue(upSmallRes.canSave(), "Small unitpool + flaglayout + span sync must compile cleanly: " + upSmallRes.allDiagnostics);
-        assertTrue(upSmallRes.compiledMlog.contains("select __ls_up_u equal __ls_up_i 0 __ls_up_squad_0"),
-            "size=4 unitpool must use branchless select chain:\n" + upSmallRes.compiledMlog);
+        assertTrue(upSmallRes.compiledMlog.contains("select __ls_up_u equal idx 0 __ls_up_squad_0"),
+            "size=4 default raw unitpool must use branchless select chain without op floor:\n" + upSmallRes.compiledMlog);
         assertTrue(upSmallRes.compiledMlog.contains("sensor f __ls_up_u @flag"),
             "read(squad, idx) must emit zero-ubind sensor @flag:\n" + upSmallRes.compiledMlog);
         assertTrue(upSmallRes.compiledMlog.contains("op and __ls_fl_f __ls_fl_f 8998411751653375"),
@@ -1134,9 +1134,17 @@ public final class TsEditorSelfTest{
         assertTrue(bad16.hasErrors(), "16-digit decimal flaglayout must be rejected");
 
         // Formal-verification counterexample regressions:
-        // 1C: NaN-safe inverted lower bound guard in large unitpool jump-table
-        assertTrue(upLargeRes.compiledMlog.contains("jump __ls_up_fleet_bind_ok greaterThanEq __ls_up_fleet_idx 0") && upLargeRes.compiledMlog.contains("ubind __ls_up_fleet_0"),
-            "Large unitpool must use NaN-safe inverted lower-bound guard:\n" + upLargeRes.compiledMlog);
+        // 1C: Default large unitpool emits bare jump table (no floor/oob); explicit bounds mode emits NaN-safe guard
+        assertTrue(!upLargeRes.compiledMlog.contains("op floor __ls_up_fleet_idx")
+            && !upLargeRes.compiledMlog.contains("_oob")
+            && upLargeRes.compiledMlog.contains("ubind __ls_up_fleet_0"),
+            "Default large unitpool must emit bare jump table without floor/oob:\n" + upLargeRes.compiledMlog);
+        String upBoundedTs = "const fleet = unitpool(@flare, 6, \"none\", \"bounds\");\nlet k = 2;\nfleet.set(k, @unit);\nfleet.bind(k);\n";
+        TsDiagnosticsEngine.DeepResult upBoundedRes = TsBridge.compile(upBoundedTs, aCtx, cCtx);
+        assertTrue(upBoundedRes.canSave()
+            && upBoundedRes.compiledMlog.contains("jump __ls_up_fleet_bind_ok greaterThanEq __ls_up_fleet_idx 0")
+            && upBoundedRes.compiledMlog.contains("ubind __ls_up_fleet_0"),
+            "Bounded large unitpool must use NaN-safe inverted lower-bound guard:\n" + upBoundedRes.compiledMlog);
         // 1A/1B: floor + max 0 guard emitted before binary/decimal flaglayout writes
         assertTrue(upSmallRes.compiledMlog.contains("op floor __ls_fl_v 123 0")
             && upSmallRes.compiledMlog.contains("op max __ls_fl_v __ls_fl_v 0"),
