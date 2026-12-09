@@ -148,6 +148,27 @@ public final class TutorialSystemTest{
         TutorialHints.resetAll();
         check(TutorialHints.shouldShowFirstAdd(expr), "After resetAll(), Expr hint should trigger again");
 
+        // UnitPool and FlagLayout first-add hints + Code View guide resolution
+        SugarStatements.UnitPoolStatement up = new SugarStatements.UnitPoolStatement();
+        SugarStatements.FlagLayoutStatement fl = new SugarStatements.FlagLayoutStatement();
+        check("unitpool".equals(TutorialCatalog.firstAddTopic(up)), "UnitPoolStatement must trigger unitpool first-add topic");
+        check("flaglayout".equals(TutorialCatalog.firstAddTopic(fl)), "FlagLayoutStatement must trigger flaglayout first-add topic");
+        check(TutorialHints.onStatementAdded(up), "First UnitPool add must trigger hint");
+        check(!TutorialHints.onStatementAdded(up), "Second UnitPool add must not re-trigger hint");
+        check(TutorialHints.onStatementAdded(fl), "First FlagLayout add must trigger hint");
+        check(!TutorialHints.onStatementAdded(fl), "Second FlagLayout add must not re-trigger hint");
+
+        for(logicsugar.assist.ts.CodeLanguage lang : logicsugar.assist.ts.CodeLanguage.values()){
+            logicsugar.assist.ts.TsCodeGuideCatalog.GuideDoc gUp = logicsugar.assist.ts.TsCodeGuideCatalog.resolve("unitpool", lang);
+            logicsugar.assist.ts.TsCodeGuideCatalog.GuideDoc gFl = logicsugar.assist.ts.TsCodeGuideCatalog.resolve("flaglayout", lang);
+            logicsugar.assist.ts.TsCodeGuideCatalog.GuideDoc gBind = logicsugar.assist.ts.TsCodeGuideCatalog.resolve("squad.bind", lang);
+            logicsugar.assist.ts.TsCodeGuideCatalog.GuideDoc gPack = logicsugar.assist.ts.TsCodeGuideCatalog.resolve("wf.pack", lang);
+            check("unitpool".equals(gUp.tutorialTopic), "Code View guide for unitpool (" + lang + ") must map to unitpool");
+            check("flaglayout".equals(gFl.tutorialTopic), "Code View guide for flaglayout (" + lang + ") must map to flaglayout");
+            check("unitpool".equals(gBind.tutorialTopic), "Code View guide for squad.bind (" + lang + ") must map to unitpool");
+            check("flaglayout".equals(gPack.tutorialTopic), "Code View guide for wf.pack (" + lang + ") must map to flaglayout");
+        }
+
         // Vanilla statement never triggers first-add hint
         check(!TutorialHints.shouldShowFirstAdd(new LStatements.SetStatement()),
             "Vanilla SetStatement must not trigger first-add hint");

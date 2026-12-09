@@ -103,7 +103,7 @@ ucontrol.approach(@thisx, @thisy, 8)
 
 ## Autocomplete, Live Diagnostics & mlog Preview
 
-1. **Autocomplete**: Type `ucontrol.`, `draw.`, `ulocate.`, `Math.`, or press `Ctrl + Space` to open a Mindustry-styled popup with category badges and parameter signatures (`Up/Down`, `Tab`/`Enter`, `Esc`).
+1. **Autocomplete & Ctrl+Click Guide**: Type `ucontrol.`, `draw.`, `ulocate.`, `Math.`, or press `Ctrl + Space` to open a Mindustry-styled popup with category badges and parameter signatures (`Up/Down`, `Tab`/`Enter`, `Esc`); hold `Ctrl` and left-click any command, keyword, container, or `unitpool` / `flaglayout` symbol (including methods like `squad.bind` and `wf.pack`) to open the right-side language-aware Quick Guide.
 2. **Live Diagnostics & Problems Panel**: Writing to a read-only built-in like `@thisx = 10` or mistyping `ucontrol.unknownCmd` immediately flags the gutter and underlines the token; click the error pill in the top bar to open the Problems panel and jump straight to any line.
 3. **Vanilla mlog Preview**: Click `mlog` on the top right to inspect the compiled vanilla `mlog` and exact instruction count (`29 / 1,000`) at any time.
 

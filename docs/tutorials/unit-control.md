@@ -221,7 +221,10 @@ blockend
 - **变量可能为 `null` 或保留旧值。** `unitbind` 找不到单位时把变量置为 `null`；`unitfor` 没单位时变量保持旧值。发 `ucontrol` 之前一定要做判空保护。
 - **原地 `@time` 等帧不重置 `@counter`**：当前认领握手采用 2 次原地 `@time` 等帧（已取代早期的 4 个 `end`），只在首次抓新单位或阵亡补员时触发，稳态复用缓存槽位时 0 等待开销。
 - **常量 `unitfor`（1..16）自动走 O(1) `@counter` 槽位跳表**：当 `count` 为 `1..16` 常量时，`unitfor` 会直接缓存各槽位单位句柄并按跳表 O(1) 切换，缺员补扫带 500ms `@time` 冷却；动态 `count` 或超过 16 时走两阶段扫描。
-- **进阶：单位池（`unitpool`）与标记布局（`flaglayout`）**：若需要在多处按编号随机读写/切换单位，或把 53-bit `@unit.flag` 拆成多字段结构体（如 `owner:16, slot:6, state:4, task:7, tx:10, ty:10` 或十进制 `dec owner:6, slot:2, state:2, task:5`），可使用 `unitpool` 与 `flaglayout` 卡片；`unitpool` 同时是与 `span`（合并内存）平级的虚拟内存源，支持 `read`/`write` 零 `ubind` 读 flag 以及 `syncTo`/`syncFrom` 与合并内存脏检查同步。
+- **进阶：单位池（`unitpool`）与标记布局（`flaglayout`）**：若需要在多处按编号随机读写/切换单位，或把 53-bit `@unit.flag` 拆成多字段结构体（如 `owner:16, slot:6, state:4, task:7, tx:10, ty:10` 或十进制 `dec owner:6, slot:2, state:2, task:5`），可使用 `unitpool` 与 `flaglayout` 卡片（均已接入积木内置速查 Guide、首次添加轻提示与代码视图 Ctrl+点击指南）：
+  - **卡片参数与编译期常量规则**：`单位池` 卡片依次为 `名称 [squad]`、`类型 [@poly]`、`数量 [4]`、`标记 [raw]`（附 `切换` 按钮循环 `raw / none / auto`，也可手填已声明的 `flaglayout` 名称）。其中 **类型**（`@...`）与 **数量**（正整数 `>= 1`）均为编译期常量，不能填变量；`标记布局` 卡片为 `名称 [wf]`、`字段 [owner:16, slot:6, state:4]`。
+  - **常用方法与虚拟内存**：`unitpool` 支持 `bind(i)`、`get(i)`、`set(i, u)`、`readFlag(i)`、`writeFlag(i, v)`、`syncTo(mem, base)`、`syncFrom(mem, base)`，且可作为与 `span` 平级的虚拟内存源直接 `read`/`write` 单位 `@flag`（零 `ubind` 读 flag）；槽位本身是普通变量，也可存任意值。`flaglayout` 支持 `get(u, "字段")`、`extract(f, "字段")`、`set(u, "字段", v)`、`pack(...)`。
+  - **跳表优化**：`size <= 4` 展开为无分支 `select` 链；`size >= 5` 发射防 `NaN` 越界的共享 `@counter` 跳表子程序；若整段代码中对该池**仅调用 `bind(i)`**（无 `get`/`read`/`syncTo` 等读取），会自动生成**直绑 `ubind` 专用跳表**（槽位内直接 `ubind __ls_up_<name>_k; set @counter ret`），常量索引 `bind(2)` 更直接降级为单条 `ubind`。
 - **联机与原版完全兼容，但视图不同。** 保存产物是纯原版 mlog，联机队友无需安装模组；但四张卡片界面只存在于 LogicSugar 编辑器中，纯原版客户端打开时会看到展开后的一长串原版指令。
 - **重载处理器不会保留隐藏变量，也不会清单位 flag。** `held` 等 `__ls_ub_*` 只是普通变量，处理器重新载入或更换后会归零重置，但单位身上的 flag 依然留在那里。千万别把“重载处理器”当成解控手段。
 

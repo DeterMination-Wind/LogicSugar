@@ -215,7 +215,7 @@ static**（MDT 的滑条就会抬高它），所以执行口径不能直接读�
 - 有载体且验证通过 → 声明卡和表达式一并回来（编辑器再 `foldAll` 折回 `buf[i]` / `stack_push` 等）。
 - 没有载体（别人用手写 mlog、或载体被删）→ **不猜测**声明卡，只显示 `read`/`write`/`op`/`jump`。注入函数 `__ls_builtin_*` 的蹦床也不得恢复成用户 `funcdef`。
 - 单位控制卡（`unitbind` / `unitnext` / `unitfor` / `unitfree`）的卡片身份在载体里，lowering 由编译器私有的 `__ls_ub_*` 临时变量构成（认领让出采用 2 次原地 `@time` 等帧而非 `end`，常量 `1..16` 的 `unitfor` 采用 O(1) `@counter` 槽位跳表）；无载体时按名字逐条比对推断恢复，规则见[重建规则](reconstruction.md)「unit-control」。
-- **`UnitPoolRegistry`（单位池与 Flag 位段）**：在 `SugarCompiler.compile` 中与 `ArrayRegistry` / `ConstRegistry` 同级 `enter`/`restore`（`try/finally` 配对清理）。`unitpool` 可作为与 `span` 平级的虚拟内存源接入 `ReadStatement`/`WriteStatement`，`size <= 4` 走无分支 `select` 链，`size >= 5` 在程序尾声按需发射共享 `@counter` 跳表子程序（含 `NaN` 安全的下界检查）；`flaglayout` 校验二进制 ≤ 53 bit / 十进制 ≤ 15 位并在写入前执行 `floor` + `max 0` 钳位。
+- **`UnitPoolRegistry`（单位池与 Flag 位段）**：在 `SugarCompiler.compile` 中与 `ArrayRegistry` / `ConstRegistry` 同级 `enter`/`restore`（`try/finally` 配对清理）。`unitpool` 可作为与 `span` 平级的虚拟内存源接入 `ReadStatement`/`WriteStatement`，`size <= 4` 走无分支 `select` 链，`size >= 5` 在程序尾声按需发射共享 `@counter` 跳表子程序（含 `NaN` 安全的下界检查；编译期扫描若发现该池仅被 `bind(i)` 读取，则生成直绑 `ubind` 专用跳表，常量 `bind(c)` 直接发单条 `ubind`）；`flaglayout` 校验二进制 ≤ 53 bit / 十进制 ≤ 15 位并在写入前执行 `floor` + `max 0` 钳位。
 
 反编译预检必须走 `LogicSugarMod.registerStatements()`（模块 + 解析器），否则载体里的声明卡会被当成未知行。
 

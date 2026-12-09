@@ -48,6 +48,7 @@ public final class UnitPoolRegistry{
         public String retVar(){ return "__ls_up_" + name + "_ret"; }
         public String getLabel(){ return "__ls_up_" + name + "_get"; }
         public String setLabel(){ return "__ls_up_" + name + "_set"; }
+        public String bindLabel(){ return "__ls_up_" + name + "_bind"; }
     }
 
     public static final class FieldSpec{
@@ -85,16 +86,20 @@ public final class UnitPoolRegistry{
 
     private final Map<String, UnitPoolInfo> pools;
     private final Map<String, FlagLayoutInfo> layouts;
+    /** Pools that are read by at least one non-bind operation (get/read/write/readFlag/writeFlag/syncTo/syncFrom). */
+    private final Set<String> nonBindReadPools;
     private final Set<String> usedGetSubs = new LinkedHashSet<>();
     private final Set<String> usedSetSubs = new LinkedHashSet<>();
+    private final Set<String> usedBindSubs = new LinkedHashSet<>();
     private int labelSeq = 0;
 
-    private static final UnitPoolRegistry EMPTY = new UnitPoolRegistry(Collections.emptyMap(), Collections.emptyMap());
+    private static final UnitPoolRegistry EMPTY = new UnitPoolRegistry(Collections.emptyMap(), Collections.emptyMap(), Collections.emptySet());
     private static final ThreadLocal<UnitPoolRegistry> CURRENT = ThreadLocal.withInitial(() -> EMPTY);
 
-    private UnitPoolRegistry(Map<String, UnitPoolInfo> pools, Map<String, FlagLayoutInfo> layouts){
+    private UnitPoolRegistry(Map<String, UnitPoolInfo> pools, Map<String, FlagLayoutInfo> layouts, Set<String> nonBindReadPools){
         this.pools = pools;
         this.layouts = layouts;
+        this.nonBindReadPools = nonBindReadPools;
     }
 
     public static UnitPoolRegistry empty(){ return EMPTY; }
@@ -143,7 +148,7 @@ public final class UnitPoolRegistry{
     }
 
     public boolean hasUsedSubroutines(){
-        return !usedGetSubs.isEmpty() || !usedSetSubs.isEmpty();
+        return !usedGetSubs.isEmpty() || !usedSetSubs.isEmpty() || !usedBindSubs.isEmpty();
     }
 
     private int nextId(){ return labelSeq++; }
@@ -289,7 +294,85 @@ public final class UnitPoolRegistry{
                 pools.put(name, new UnitPoolInfo(name, uType, size, mode));
             }
         }
-        return (pools.isEmpty() && layouts.isEmpty()) ? EMPTY : new UnitPoolRegistry(pools, layouts);
+        if(pools.isEmpty() && layouts.isEmpty()) return EMPTY;
+        Set<String> nonBindReads = collectNonBindReadPools(statements, pools.keySet());
+        return new UnitPoolRegistry(pools, layouts, nonBindReads);
+    }
+
+    /**
+     * Conservatively identifies which pools are read by operations other than {@code bind(i)}
+     * (i.e. {@code get}, {@code read}, {@code write}, {@code readFlag}, {@code writeFlag},
+     * {@code syncTo}, {@code syncFrom}). Pools absent from the returned set may lower dynamic
+     * {@code bind(i)} directly to a dedicated {@code ubind} jump table when {@code size >= 5}.
+     */
+    private static Set<String> collectNonBindReadPools(Seq<LStatement> statements, Set<String> poolNames){
+        if(poolNames.isEmpty() || statements == null) return Collections.emptySet();
+        Set<String> nonBind = new LinkedHashSet<>();
+        StringBuilder buf = new StringBuilder();
+        for(int i = 0; i < statements.size; i++){
+            LStatement st = statements.get(i);
+            if(st == null || st instanceof UnitPoolStatement || st instanceof FlagLayoutStatement) continue;
+            if(st instanceof mindustry.logic.LStatements.ReadStatement r){
+                if(poolNames.contains(r.target)) nonBind.add(r.target);
+                continue;
+            }
+            if(st instanceof mindustry.logic.LStatements.WriteStatement w){
+                if(poolNames.contains(w.target)) nonBind.add(w.target);
+                continue;
+            }
+            if(st instanceof logicsugar.assist.data.DataCallStatement dc){
+                String op = dc.operation == null ? "" : dc.operation.trim();
+                String args = dc.arguments == null ? "" : dc.arguments.trim();
+                int comma = args.indexOf(',');
+                String recv = (comma >= 0 ? args.substring(0, comma) : args).trim();
+                if(poolNames.contains(recv) && !"bind".equals(op) && !"set".equals(op)){
+                    nonBind.add(recv);
+                }
+                continue;
+            }
+            // Any expression-bearing statement (ExprStatement, If/While/For/Return/PrintFmt, etc.):
+            // scan serialized text for `<poolName>.<method>` where method != bind and != set.
+            buf.setLength(0);
+            try{
+                st.write(buf);
+            }catch(Throwable ignored){
+                continue;
+            }
+            String text = buf.toString();
+            for(String poolName : poolNames){
+                if(nonBind.contains(poolName)) continue;
+                if(mentionsNonBindMethod(text, poolName)){
+                    nonBind.add(poolName);
+                }
+            }
+        }
+        return nonBind;
+    }
+
+    private static boolean mentionsNonBindMethod(String text, String poolName){
+        String needle = poolName + ".";
+        int from = 0;
+        while(true){
+            int idx = text.indexOf(needle, from);
+            if(idx < 0) return false;
+            if(idx > 0){
+                char prev = text.charAt(idx - 1);
+                if(Character.isLetterOrDigit(prev) || prev == '_' || prev == '.'){
+                    from = idx + needle.length();
+                    continue;
+                }
+            }
+            int mStart = idx + needle.length();
+            int mEnd = mStart;
+            while(mEnd < text.length() && (Character.isLetterOrDigit(text.charAt(mEnd)) || text.charAt(mEnd) == '_')){
+                mEnd++;
+            }
+            String method = text.substring(mStart, mEnd);
+            if(!"bind".equals(method) && !"set".equals(method)){
+                return true;
+            }
+            from = mEnd;
+        }
     }
 
     // ===== Virtual Memory Integration (read/write) & Pool Lowering =====
@@ -358,8 +441,7 @@ public final class UnitPoolRegistry{
             }
             case "bind": {
                 requireArity(pool.name + ".bind", args, 2);
-                emitPoolGet(out, pool, args.get(1), "__ls_up_u");
-                out.append("ubind __ls_up_u\n");
+                emitPoolBind(out, pool, args.get(1));
                 return;
             }
             case "readFlag": {
@@ -450,6 +532,28 @@ public final class UnitPoolRegistry{
             out.append("jump ").append(pool.getLabel()).append(" always x false\n");
             out.append("set ").append(dst).append(' ').append(pool.valVar()).append('\n');
         }
+    }
+
+    private void emitPoolBind(StringBuilder out, UnitPoolInfo pool, String rawIdx){
+        String idx = rawIdx.trim();
+        Integer c = tryParseInt(idx);
+        if(c != null){
+            if(c < 0 || c >= pool.size){
+                out.append("ubind null\n");
+            }else{
+                out.append("ubind ").append(pool.slotVar(c)).append('\n');
+            }
+            return;
+        }
+        if(pool.size > SELECT_THRESHOLD && !nonBindReadPools.contains(pool.name)){
+            usedBindSubs.add(pool.name);
+            out.append("set ").append(pool.idxVar()).append(' ').append(idx).append('\n');
+            out.append("op add ").append(pool.retVar()).append(" @counter 1\n");
+            out.append("jump ").append(pool.bindLabel()).append(" always x false\n");
+            return;
+        }
+        emitPoolGet(out, pool, idx, "__ls_up_u");
+        out.append("ubind __ls_up_u\n");
     }
 
     private void emitPoolSet(StringBuilder out, UnitPoolInfo pool, String rawIdx, String rawUnit){
@@ -671,6 +775,27 @@ public final class UnitPoolRegistry{
                 out.append("set @counter ").append(pool.retVar()).append('\n');
             }
             out.append(oob).append(":\n");
+            out.append("set @counter ").append(pool.retVar()).append('\n');
+        }
+        for(String poolName : usedBindSubs){
+            UnitPoolInfo pool = pools.get(poolName);
+            if(pool == null) continue;
+            String oob = pool.bindLabel() + "_oob";
+            String ok = pool.bindLabel() + "_ok";
+            out.append(pool.bindLabel()).append(":\n");
+            out.append("op floor ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 0\n");
+            out.append("jump ").append(ok).append(" greaterThanEq ").append(pool.idxVar()).append(" 0\n");
+            out.append("jump ").append(oob).append(" always x false\n");
+            out.append(ok).append(":\n");
+            out.append("jump ").append(oob).append(" greaterThanEq ").append(pool.idxVar()).append(' ').append(pool.size).append('\n');
+            out.append("op mul ").append(pool.idxVar()).append(' ').append(pool.idxVar()).append(" 2\n");
+            out.append("op add @counter @counter ").append(pool.idxVar()).append('\n');
+            for(int k = 0; k < pool.size; k++){
+                out.append("ubind ").append(pool.slotVar(k)).append('\n');
+                out.append("set @counter ").append(pool.retVar()).append('\n');
+            }
+            out.append(oob).append(":\n");
+            out.append("ubind null\n");
             out.append("set @counter ").append(pool.retVar()).append('\n');
         }
     }

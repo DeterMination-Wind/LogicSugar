@@ -16,7 +16,7 @@ import java.util.Set;
 public final class TutorialHints{
     public static final String settingEnabled = "logicsugar.tutorialHints";
     public static final String seenPrefix = "logicsugar.tutorial.seen.";
-    public static final String[] firstAddTopics = {"expr", "map", "uset", "chain", "span", "unit"};
+    public static final String[] firstAddTopics = {"expr", "map", "uset", "chain", "span", "unit", "unitpool", "flaglayout"};
 
     /** 无头环境（Core.settings == null）的已读状态回退集合。 */
     private static final Set<String> memorySeen = new HashSet<>();

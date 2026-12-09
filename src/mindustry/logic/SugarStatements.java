@@ -852,6 +852,13 @@ public final class SugarStatements{
      * <p>存档仍是定长 3 token {@code span <name> "<expr>"}。整段表达式放进引号，
      * 因为 LParser 复用静态 token 数组，可变个数的 cell 名会把上一行的残值读进来。</p>
      */
+    private static String nextUnitPoolFlagMode(String current){
+        String m = current == null ? "raw" : current.trim();
+        if("raw".equals(m)) return "none";
+        if("none".equals(m)) return "auto";
+        return "raw";
+    }
+
     /** Compile-time unit pool declaration card (0 runtime instructions). */
     public static class UnitPoolStatement extends SugarStatement{
         public String name = "squad";
@@ -861,15 +868,46 @@ public final class SugarStatements{
 
         @Override
         public void build(Table table){
-            table.add(text("unitpool.card", "UnitPool")).self(c -> hint(c, "unitpool"));
-            field(table, name, v -> name = v).width(72f);
-            field(table, unitType, v -> unitType = v).width(78f).padLeft(4f);
-            field(table, size, v -> size = v).width(42f).padLeft(4f);
-            field(table, flagMode, v -> flagMode = v).width(68f).padLeft(4f);
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
+                    field(row1, name, v -> name = v).width(96f).padLeft(4f).self(c -> hint(c, "unitpool.name"));
+                    row1.add(text("unitpool.type", "type")).padLeft(8f).self(c -> hint(c, "unitpool.type"));
+                    field(row1, unitType, v -> unitType = v).width(88f).padLeft(4f).self(c -> hint(c, "unitpool.type"));
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.add(text("unitpool.size", "size")).self(c -> hint(c, "unitpool.size"));
+                    field(row2, size, v -> size = v).width(48f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
+                    row2.add(text("unitpool.flag", "flag")).padLeft(8f).self(c -> hint(c, "unitpool.flag"));
+                    TextField flagField = field(row2, flagMode, v -> flagMode = v).width(82f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
+                    row2.button(text("unitpool.flag.cycle", "mode"), Styles.logict, () -> {
+                        flagMode = nextUnitPoolFlagMode(flagMode);
+                        flagField.setText(flagMode);
+                    }).height(36f).minWidth(48f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
+                }).left().padTop(2f);
+            }else{
+                table.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
+                field(table, name, v -> name = v).width(96f).padLeft(4f).self(c -> hint(c, "unitpool.name"));
+                table.add(text("unitpool.type", "type")).padLeft(8f).self(c -> hint(c, "unitpool.type"));
+                field(table, unitType, v -> unitType = v).width(88f).padLeft(4f).self(c -> hint(c, "unitpool.type"));
+                table.add(text("unitpool.size", "size")).padLeft(8f).self(c -> hint(c, "unitpool.size"));
+                field(table, size, v -> size = v).width(48f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
+                table.add(text("unitpool.flag", "flag")).padLeft(8f).self(c -> hint(c, "unitpool.flag"));
+                TextField flagField = field(table, flagMode, v -> flagMode = v).width(84f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
+                table.button(text("unitpool.flag.cycle", "mode"), Styles.logict, () -> {
+                    flagMode = nextUnitPoolFlagMode(flagMode);
+                    flagField.setText(flagMode);
+                }).height(38f).minWidth(48f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
+            }
         }
 
         @Override public String name(){ return cardText("unitpool.card", "UnitPool"); }
         @Override public String typeName(){ return "UnitPool"; }
+        @Override public String searchTerms(){ return "unitpool pool ubind flag squad poly"; }
         @Override public LCategory category(){ return LCategory.unit; }
 
         @Override
@@ -888,14 +926,32 @@ public final class SugarStatements{
 
         @Override
         public void build(Table table){
-            table.add(text("flaglayout.card", "FlagLayout")).self(c -> hint(c, "flaglayout"));
-            field(table, name, v -> name = v).width(68f);
-            table.add(new ExpressionEditor(spec, "owner:16, slot:6, state:4", v -> spec = v))
-                .growX().padLeft(4f);
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("flaglayout.name", "name")).self(c -> hint(c, "flaglayout.name"));
+                    field(row1, name, v -> name = v).width(92f).padLeft(4f).self(c -> hint(c, "flaglayout.name"));
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.add(text("flaglayout.spec", "fields")).self(c -> hint(c, "flaglayout.spec"));
+                    row2.add(new ExpressionEditor(spec, text("flaglayout.spec.hint", "owner:16, slot:6, state:4"), v -> spec = v))
+                        .growX().padLeft(4f).self(c -> hint(c, "flaglayout.spec"));
+                }).growX().fillX().left().padTop(2f);
+            }else{
+                table.add(text("flaglayout.name", "name")).self(c -> hint(c, "flaglayout.name"));
+                field(table, name, v -> name = v).width(92f).padLeft(4f).self(c -> hint(c, "flaglayout.name"));
+                table.add(text("flaglayout.spec", "fields")).padLeft(8f).self(c -> hint(c, "flaglayout.spec"));
+                table.add(new ExpressionEditor(spec, text("flaglayout.spec.hint", "owner:16, slot:6, state:4"), v -> spec = v))
+                    .growX().padLeft(4f).self(c -> hint(c, "flaglayout.spec"));
+            }
         }
 
         @Override public String name(){ return cardText("flaglayout.card", "FlagLayout"); }
         @Override public String typeName(){ return "FlagLayout"; }
+        @Override public String searchTerms(){ return "flaglayout flag bitfield bit dec struct"; }
         @Override public LCategory category(){ return LCategory.unit; }
 
         @Override

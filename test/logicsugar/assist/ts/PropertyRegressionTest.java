@@ -355,6 +355,37 @@ public final class PropertyRegressionTest{
             assertTrue(threw, "Decimal " + over + " digits must be rejected");
             totalChecks++;
         }
+
+        // Dedicated ubind jump table for bind-only pools (size >= 5) vs shared get table when mixed
+        for(int sz : new int[]{5, 8, 12}){
+            String bindOnlySrc = ""
+                + "const sq = unitpool(@poly, " + sz + ");\n"
+                + "let i = 0;\n"
+                + "sq.set(0, @unit);\n"
+                + "sq.bind(2);\n"
+                + "sq.bind(i);\n";
+            TsDiagnosticsEngine.DeepResult bindOnlyRes = TsBridge.compile(bindOnlySrc, tsCtx, cCtx);
+            assertTrue(bindOnlyRes.canSave(), "Bind-only unitpool (size=" + sz + ") failed: " + bindOnlyRes.allDiagnostics);
+            assertTrue(bindOnlyRes.compiledMlog.contains("ubind __ls_up_sq_2"),
+                "Constant bind(2) must lower directly to ubind __ls_up_sq_2");
+            assertTrue(bindOnlyRes.compiledMlog.contains("__ls_up_sq_bind:")
+                && bindOnlyRes.compiledMlog.contains("ubind __ls_up_sq_0")
+                && bindOnlyRes.compiledMlog.contains("ubind null")
+                && !bindOnlyRes.compiledMlog.contains("__ls_up_sq_get:"),
+                "Bind-only size=" + sz + " pool must emit dedicated ubind jump table without get table");
+
+            String mixedSrc = ""
+                + "const sq = unitpool(@poly, " + sz + ");\n"
+                + "let i = 0;\n"
+                + "let u = sq.get(i);\n"
+                + "sq.bind(i);\n";
+            TsDiagnosticsEngine.DeepResult mixedRes = TsBridge.compile(mixedSrc, tsCtx, cCtx);
+            assertTrue(mixedRes.canSave(), "Mixed unitpool (size=" + sz + ") failed: " + mixedRes.allDiagnostics);
+            assertTrue(mixedRes.compiledMlog.contains("__ls_up_sq_get:")
+                && !mixedRes.compiledMlog.contains("__ls_up_sq_bind:"),
+                "Mixed get+bind size=" + sz + " pool must reuse shared get jump table");
+            totalChecks += 2;
+        }
     }
 
     /** Property 9: Code-to-block cursor line mapping via TsSourceMap.sugarIndexForTsLine is monotone & handles blank lines. */

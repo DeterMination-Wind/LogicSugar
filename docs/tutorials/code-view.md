@@ -123,6 +123,7 @@ ucontrol.approach(@thisx, @thisy, 8)
 - **使用中文变量名和颜色标签**：代码视图原生支持中文标识符（如 `let 血量 = 100;`），字符串里的 Mindustry 颜色标签（如 `print("[red]Alert![]")`）也会按字面安全渲染，不会吞字或闪退。
 - **Python 风格的缩进**：Python 风格靠 2 空格或 4 空格缩进划定代码块，空代码块记得写 `pass`；**不要**在同一文件里把 Tab 和空格混着敲。
 - **撤销 / 重做与快捷键**：支持 `Ctrl + Z` / `Ctrl + Y` 多步撤销重做、`Tab` 缩进与 `Enter` 自动对齐。
+- **Ctrl + 左键内联指南（Guide）**：按住 `Ctrl` 点击任意指令、关键字、数据结构或 `unitpool` / `flaglayout`（含 `squad.bind`、`wf.pack` 等成员方法），右侧即展开对应语言的专属语法速查、示例与避坑提示。
 
 ## 进阶：`__raw(...)` 与 `__debug(...)` 无损透传
 

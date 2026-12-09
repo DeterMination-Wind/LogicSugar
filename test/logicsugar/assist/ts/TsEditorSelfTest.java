@@ -1135,7 +1135,7 @@ public final class TsEditorSelfTest{
 
         // Formal-verification counterexample regressions:
         // 1C: NaN-safe inverted lower bound guard in large unitpool jump-table
-        assertTrue(upLargeRes.compiledMlog.contains("jump __ls_up_fleet_get_ok greaterThanEq __ls_up_fleet_idx 0"),
+        assertTrue(upLargeRes.compiledMlog.contains("jump __ls_up_fleet_bind_ok greaterThanEq __ls_up_fleet_idx 0") && upLargeRes.compiledMlog.contains("ubind __ls_up_fleet_0"),
             "Large unitpool must use NaN-safe inverted lower-bound guard:\n" + upLargeRes.compiledMlog);
         // 1A/1B: floor + max 0 guard emitted before binary/decimal flaglayout writes
         assertTrue(upSmallRes.compiledMlog.contains("op floor __ls_fl_v 123 0")
