@@ -348,11 +348,11 @@ public final class TsCodeGuideCatalog{
                 zh ? "单位池 / 寄存器表 (unitpool)" : "Unit / Value Pool (unitpool)",
                 l.displayName + " · unit",
                 syn,
-                zh ? "编译期寄存器表（0 运行时指令）：支持 bind/get/set/readFlag/writeFlag/syncTo/syncFrom 与虚拟内存 read/write。默认「单位」模式（纯 bind 时走直绑 ubind 跳表，出现读取时零拷贝复用 valVar）；「数值」模式专存任意值。默认「裸表」（无 floor/越界检查）。"
-                   : "Compile-time register pool (0 runtime instructions) with bind/get/set/readFlag/writeFlag/syncTo/syncFrom and virtual memory read/write. Defaults to `unit` mode (direct ubind jump table when bind-only; zero-copy valVar when read) and bare `raw` jump tables; pass `\"value\"` for generic register tables.",
+                zh ? "编译期单位/数值寄存器表（0 运行时指令）。形参说明：\n• size（必填）：编译期正整数 >= 1（如 6，不能填变量），决定槽位数量。\n• mode（可选第 2 参）：\"unit\"（默认，专存单位，纯 bind 走直绑 ubind 跳表）或 \"value\"（纯数值寄存器表）。\n• table（可选第 3 参）：\"raw\"（默认，裸跳表省指令）或 \"bounds\"（开启 floor 与防 NaN 越界保护）。"
+                   : "Compile-time unit/value register pool (0 runtime instructions). Parameters:\n• size (required): compile-time positive integer >= 1 (no variables) setting slot count.\n• mode (optional 2nd): \"unit\" (default, direct ubind table when bind-only) or \"value\" (generic register array).\n• table (optional 3rd): \"raw\" (default, bare jump table) or \"bounds\" (floor + NaN-safe guards).",
                 ex,
-                zh ? "容量必须为编译期正整数（>= 1，不可填变量）；第 2 参可选 \"unit\"（默认）/ \"value\"；第 3 参传 \"bounds\" 可开启 floor + 防 NaN 越界保护。"
-                   : "size must be a compile-time positive integer (>= 1, no variables). Optional 2nd arg: \"unit\" (default) or \"value\"; optional 3rd arg: \"bounds\" for floor + NaN-safe checks.",
+                zh ? "支持 bind/set/get/readFlag/writeFlag/syncTo/syncFrom 与 read/write；若全程序共用同一索引变量或写入值，调用点会自动省去 idx/val 赋值。"
+                   : "Supports bind/set/get/readFlag/writeFlag/syncTo/syncFrom and read/write; single index/value across dynamic calls auto-elides call-site copies.",
                 "unitpool");
         }
         if("flaglayout".equals(sym)){
@@ -370,11 +370,11 @@ public final class TsCodeGuideCatalog{
                 zh ? "标记位段布局 (flaglayout)" : "Flag Bitfield Layout (flaglayout)",
                 l.displayName + " · unit",
                 syn,
-                zh ? "编译期 @unit.flag 结构体布局（0 运行时指令）：默认二进制位段总宽 <= 53 bit（低位到高位），加 `dec ` 前缀切换为十进制位段总宽 <= 15 位（高位到低位，便于肉眼调试）。支持 get/extract/set/pack。"
-                   : "Compile-time @unit.flag struct layout (0 runtime instructions): binary mode up to 53 bits (LSB-to-MSB), or prefix `dec ` for decimal mode up to 15 digits (MSB-to-LSB). Supports get/extract/set/pack.",
+                zh ? "编译期 @unit.flag 位段布局（0 运行时指令）。形参说明：\n• spec（必填）：编译期字面量字符串，逗号分隔「字段名:宽度」。默认二进制模式总宽 <= 53 bit（如 \"owner:16, slot:6, state:4\"）；开头加 \"dec \" 切为十进制模式总宽 <= 15 位（如 \"dec owner:6, slot:2, state:2\"）。"
+                   : "Compile-time @unit.flag bitfield layout (0 runtime instructions). Parameter:\n• spec (required): compile-time string of comma-separated \"field:width\". Binary default <= 53 bits (e.g. \"owner:16, slot:6, state:4\"); prefix \"dec \" for <= 15 decimal digits.",
                 ex,
-                zh ? "字段规格必须为编译期字面量字符串；写入前会自动 floor + max 0 钳位防止负数或小数污染相邻位段。"
-                   : "Layout spec must be a compile-time string literal; writes auto-clamp with floor + max 0 to prevent negative/fractional values from corrupting adjacent fields.",
+                zh ? "提供 get(单位, \"字段\") / extract(整数, \"字段\") / set(单位, \"字段\", 值) / pack(v1, ...)；写入前自动 floor + max 0 钳位防污染相邻字段。"
+                   : "Provides get(unit, \"field\"), extract(intVal, \"field\"), set(unit, \"field\", val), pack(v1, ...); writes auto-clamp via floor + max 0.",
                 "flaglayout");
         }
         if("unitfor".equals(sym)){
@@ -488,10 +488,11 @@ public final class TsCodeGuideCatalog{
             case "bind":
                 return new GuideDoc(recv + ".bind", zh ? "单位池绑定 (" + recv + ".bind)" : "UnitPool Bind (" + recv + ".bind)",
                     l.displayName + " · unitpool", recv + ".bind(index)" + semi,
-                    zh ? "按索引直接绑定单位池中的槽位单位（size<=4 走 select，size>=5 走 @counter 跳表；若全程序仅用 bind，自动生成直绑 ubind 跳表，省去临时变量）。"
-                       : "Binds the unit at `index` in the unitpool (branchless select for size<=4, @counter jump table for size>=5, or direct ubind jump table when bind-only).",
+                    zh ? "绑定单位池中指定槽位的单位。形参：index 可填常量整数（直接 1 行 ubind）或变量（走 select 或跳表）。"
+                       : "Binds the unit stored at `index`. Parameter: `index` accepts a constant integer (1-line ubind) or variable (select/jump table).",
                     recv + ".bind(i)" + semi,
-                    zh ? "越界或 NaN 索引会安全绑定 null，不会跳飞 @counter。" : "Out-of-range or NaN indices safely bind null without @counter overrun.",
+                    zh ? "默认裸表模式需保证 index 为 [0, size) 整数；若可能越界或为 NaN，请将 unitpool 切为 \"bounds\"。"
+                       : "Default raw mode assumes integer index in [0, size); switch unitpool to \"bounds\" for NaN-safe null fallback.",
                     "unitpool");
             case "readFlag":
             case "writeFlag":
@@ -542,12 +543,13 @@ public final class TsCodeGuideCatalog{
                     "get".equals(method)
                         ? decl + recv + ".get(indexOrUnit)" + semi
                         : recv + ".set(indexOrUnit, val)" + semi,
-                    zh ? "用于 unitpool 时：get(i) 取槽位值、set(i, v) 写槽位值（可存单位或任意值）；用于 flaglayout 时：get(u, \"field\") 读字段、set(u, \"field\", v) 写字段。"
-                       : "On unitpool: get(i)/set(i, v) reads or writes slot i (units or arbitrary values). On flaglayout: get(u, \"field\")/set(u, \"field\", v) reads or writes a named bitfield.",
+                    zh ? "用于 unitpool：get(index) 读取槽位值、set(index, value) 写入单位或任意值（index 填整数或变量，value 填 @unit/变量/常量）；用于 flaglayout：get(unit, \"field\") 读字段、set(unit, \"field\", value) 写字段。"
+                       : "On unitpool: get(index) reads a slot, set(index, value) stores a unit or value. On flaglayout: get(unit, \"field\") / set(unit, \"field\", value) reads or writes a named bitfield.",
                     "get".equals(method)
                         ? decl + recv + ".get(0)" + semi
                         : recv + ".set(0, @unit)" + semi,
-                    zh ? "动态索引自动 floor 截断并防 NaN 越界；flaglayout 写入自动钳位非负整数。" : "Dynamic indices floor-truncate with NaN-safe bounds checks; flaglayout writes clamp to non-negative integers.",
+                    zh ? "unitpool 默认裸表省略越界检查（可传 \"bounds\" 开启）；flaglayout 写入自动 floor + max 0 钳位。"
+                       : "unitpool defaults to unchecked raw tables (pass \"bounds\" for guards); flaglayout writes auto-clamp non-negative integers.",
                     "unitpool");
             default:
                 return null;
