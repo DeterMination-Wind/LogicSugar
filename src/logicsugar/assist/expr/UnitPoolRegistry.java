@@ -31,16 +31,14 @@ public final class UnitPoolRegistry{
 
     public static final class UnitPoolInfo{
         public final String name;
-        public final String unitType;
         public final int size;
-        public final String flagMode;
+        public final boolean valueMode;
         public final boolean rawTable;
 
-        public UnitPoolInfo(String name, String unitType, int size, String flagMode, boolean rawTable){
+        public UnitPoolInfo(String name, int size, boolean valueMode, boolean rawTable){
             this.name = name;
-            this.unitType = unitType;
             this.size = size;
-            this.flagMode = flagMode;
+            this.valueMode = valueMode;
             this.rawTable = rawTable;
         }
 
@@ -246,7 +244,7 @@ public final class UnitPoolRegistry{
         Map<String, UnitPoolInfo> pools = new LinkedHashMap<>();
         if(statements == null) return EMPTY;
 
-        // Pass 1: collect flaglayouts first so unitpool can reference them in flagMode
+        // Pass 1: collect flaglayouts
         for(int i = 0; i < statements.size; i++){
             LStatement st = statements.get(i);
             if(st instanceof FlagLayoutStatement fl){
@@ -275,10 +273,6 @@ public final class UnitPoolRegistry{
                 if(pools.containsKey(name) || layouts.containsKey(name) || SpanAccess.isSpan(name)){
                     throw new IllegalArgumentException("unitpool at statement " + i + ": duplicate name '" + name + "'");
                 }
-                String uType = up.unitType == null ? "" : up.unitType.trim();
-                if(!uType.startsWith("@") || uType.length() < 2){
-                    throw new IllegalArgumentException("unitpool '" + name + "': unitType must start with '@', got '" + uType + "'");
-                }
                 int size;
                 try{
                     size = Integer.parseInt(up.size == null ? "" : up.size.trim());
@@ -288,12 +282,7 @@ public final class UnitPoolRegistry{
                 if(size <= 0){
                     throw new IllegalArgumentException("unitpool '" + name + "': size must be >= 1, got " + size);
                 }
-                String mode = up.flagMode == null ? "raw" : up.flagMode.trim();
-                if(mode.isEmpty() || "~".equals(mode)) mode = "raw";
-                if(!"raw".equals(mode) && !"none".equals(mode) && !"auto".equals(mode) && !layouts.containsKey(mode)){
-                    throw new IllegalArgumentException("unitpool '" + name + "': unknown flagMode '" + mode + "'");
-                }
-                pools.put(name, new UnitPoolInfo(name, uType, size, mode, up.rawTable));
+                pools.put(name, new UnitPoolInfo(name, size, up.valueMode, up.rawTable));
             }
         }
         if(pools.isEmpty() && layouts.isEmpty()) return EMPTY;
@@ -379,28 +368,26 @@ public final class UnitPoolRegistry{
 
     // ===== Virtual Memory Integration (read/write) & Pool Lowering =====
 
-    /** Lowers {@code read dst pool idx} -> zero-ubind {@code sensor dst u @flag}. */
+    /** Lowers {@code read dst pool idx} -> zero-ubind {@code sensor dst <slot/val> @flag} (zero redundant copy). */
     public static void appendRead(StringBuilder out, String dst, String poolName, String idx){
         UnitPoolRegistry reg = active();
         UnitPoolInfo pool = reg.pools.get(poolName);
         if(pool == null) throw new IllegalArgumentException("Unknown unitpool '" + poolName + "'");
-        String uVar = "__ls_up_u";
-        reg.emitPoolGet(out, pool, idx, uVar);
-        out.append("sensor ").append(dst).append(' ').append(uVar).append(" @flag\n");
+        String uRef = reg.emitPoolGetRef(out, pool, idx, "__ls_up_u");
+        out.append("sensor ").append(dst).append(' ').append(uRef).append(" @flag\n");
     }
 
-    /** Lowers {@code write val pool idx} -> null-guarded {@code ubind u; ucontrol flag val} preserving {@code @unit}. */
+    /** Lowers {@code write val pool idx} -> null-guarded {@code ubind <slot/val>; ucontrol flag val} preserving {@code @unit}. */
     public static void appendWrite(StringBuilder out, String val, String poolName, String idx){
         UnitPoolRegistry reg = active();
         UnitPoolInfo pool = reg.pools.get(poolName);
         if(pool == null) throw new IllegalArgumentException("Unknown unitpool '" + poolName + "'");
-        String uVar = "__ls_up_u";
-        reg.emitPoolGet(out, pool, idx, uVar);
+        String uRef = reg.emitPoolGetRef(out, pool, idx, "__ls_up_u");
         int id = reg.nextId();
         String skip = "__ls_up_wf_" + id;
-        out.append("jump ").append(skip).append(" equal ").append(uVar).append(" null\n");
+        out.append("jump ").append(skip).append(" equal ").append(uRef).append(" null\n");
         out.append("set __ls_up_saved_u @unit\n");
-        out.append("ubind ").append(uVar).append('\n');
+        out.append("ubind ").append(uRef).append('\n');
         out.append("ucontrol flag ").append(val).append(" 0 0 0 0\n");
         out.append("ubind __ls_up_saved_u\n");
         out.append(skip).append(":\n");
@@ -540,6 +527,27 @@ public final class UnitPoolRegistry{
         }
     }
 
+    /**
+     * Evaluates {@code pool[rawIdx]} and returns the variable holding the result directly,
+     * avoiding a redundant {@code set scratch valVar} copy for constant indices and large jump tables.
+     */
+    private String emitPoolGetRef(StringBuilder out, UnitPoolInfo pool, String rawIdx, String scratchVar){
+        String idx = rawIdx.trim();
+        Integer c = tryParseInt(idx);
+        if(c != null){
+            return (c < 0 || c >= pool.size) ? "null" : pool.slotVar(c);
+        }
+        if(pool.size <= SELECT_THRESHOLD){
+            emitPoolGet(out, pool, idx, scratchVar);
+            return scratchVar;
+        }
+        usedGetSubs.add(pool.name);
+        out.append("set ").append(pool.idxVar()).append(' ').append(idx).append('\n');
+        out.append("op add ").append(pool.retVar()).append(" @counter 1\n");
+        out.append("jump ").append(pool.getLabel()).append(" always x false\n");
+        return pool.valVar();
+    }
+
     private void emitPoolBind(StringBuilder out, UnitPoolInfo pool, String rawIdx){
         String idx = rawIdx.trim();
         Integer c = tryParseInt(idx);
@@ -551,15 +559,15 @@ public final class UnitPoolRegistry{
             }
             return;
         }
-        if(pool.size > SELECT_THRESHOLD && !nonBindReadPools.contains(pool.name)){
+        if(pool.size > SELECT_THRESHOLD && !pool.valueMode && !nonBindReadPools.contains(pool.name)){
             usedBindSubs.add(pool.name);
             out.append("set ").append(pool.idxVar()).append(' ').append(idx).append('\n');
             out.append("op add ").append(pool.retVar()).append(" @counter 1\n");
             out.append("jump ").append(pool.bindLabel()).append(" always x false\n");
             return;
         }
-        emitPoolGet(out, pool, idx, "__ls_up_u");
-        out.append("ubind __ls_up_u\n");
+        String uRef = emitPoolGetRef(out, pool, idx, "__ls_up_u");
+        out.append("ubind ").append(uRef).append('\n');
     }
 
     private void emitPoolSet(StringBuilder out, UnitPoolInfo pool, String rawIdx, String rawUnit){
@@ -598,11 +606,11 @@ public final class UnitPoolRegistry{
         String nextLbl = "__ls_up_st_next_" + id;
         out.append("set __ls_up_si 0\n");
         out.append(loopLbl).append(":\n");
-        emitPoolGet(out, pool, "__ls_up_si", "__ls_up_u");
-        out.append("jump ").append(nextLbl).append(" equal __ls_up_u null\n");
-        out.append("sensor __ls_up_dead __ls_up_u @dead\n");
+        String uRef = emitPoolGetRef(out, pool, "__ls_up_si", "__ls_up_u");
+        out.append("jump ").append(nextLbl).append(" equal ").append(uRef).append(" null\n");
+        out.append("sensor __ls_up_dead ").append(uRef).append(" @dead\n");
         out.append("jump ").append(nextLbl).append(" notEqual __ls_up_dead 0\n");
-        out.append("sensor __ls_up_uf __ls_up_u @flag\n");
+        out.append("sensor __ls_up_uf ").append(uRef).append(" @flag\n");
         out.append("op add __ls_up_addr ").append(base).append(" __ls_up_si\n");
         appendMemRead(out, "__ls_up_sv", memTarget, "__ls_up_addr");
         out.append("jump ").append(nextLbl).append(" equal __ls_up_uf __ls_up_sv\n");
@@ -619,15 +627,15 @@ public final class UnitPoolRegistry{
         out.append("set __ls_up_saved_u @unit\n");
         out.append("set __ls_up_si 0\n");
         out.append(loopLbl).append(":\n");
-        emitPoolGet(out, pool, "__ls_up_si", "__ls_up_u");
-        out.append("jump ").append(nextLbl).append(" equal __ls_up_u null\n");
-        out.append("sensor __ls_up_dead __ls_up_u @dead\n");
+        String uRef = emitPoolGetRef(out, pool, "__ls_up_si", "__ls_up_u");
+        out.append("jump ").append(nextLbl).append(" equal ").append(uRef).append(" null\n");
+        out.append("sensor __ls_up_dead ").append(uRef).append(" @dead\n");
         out.append("jump ").append(nextLbl).append(" notEqual __ls_up_dead 0\n");
-        out.append("sensor __ls_up_uf __ls_up_u @flag\n");
+        out.append("sensor __ls_up_uf ").append(uRef).append(" @flag\n");
         out.append("op add __ls_up_addr ").append(base).append(" __ls_up_si\n");
         appendMemRead(out, "__ls_up_sv", memTarget, "__ls_up_addr");
         out.append("jump ").append(nextLbl).append(" equal __ls_up_uf __ls_up_sv\n");
-        out.append("ubind __ls_up_u\n");
+        out.append("ubind ").append(uRef).append('\n');
         out.append("ucontrol flag __ls_up_sv 0 0 0 0\n");
         out.append(nextLbl).append(":\n");
         out.append("op add __ls_up_si __ls_up_si 1\n");

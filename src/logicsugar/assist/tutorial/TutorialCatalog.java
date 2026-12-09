@@ -136,7 +136,7 @@ public final class TutorialCatalog{
                 + "blockend");
 
         register(entries, "unitpool", "unit-control.md",
-            "unitpool squad @poly 4 raw\n"
+            "unitpool squad 4 unit\n"
                 + "datacall set ~ \"squad, 0, @unit\"\n"
                 + "datacall bind ~ \"squad, 0\"\n"
                 + "read flg squad 0");

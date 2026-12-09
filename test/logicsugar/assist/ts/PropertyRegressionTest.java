@@ -309,7 +309,7 @@ public final class PropertyRegressionTest{
             String src = ""
                 + "const big = span(\"cell1 + cell2\");\n"
                 + "const fl = flaglayout(\"" + spec + "\");\n"
-                + "const sq = unitpool(@poly, " + poolSize + ", fl);\n"
+                + "const sq = unitpool(" + poolSize + ");\n"
                 + "let idx = 0;\n"
                 + "sq.set(idx, @unit);\n"
                 + "let f = read(sq, idx);\n"
@@ -326,9 +326,11 @@ public final class PropertyRegressionTest{
             }else{
                 assertTrue(!res.compiledMlog.contains("op floor __ls_up_sq_idx")
                     && !res.compiledMlog.contains("_oob")
+                    && !res.compiledMlog.contains("set __ls_up_u __ls_up_sq_val")
+                    && res.compiledMlog.contains("sensor f __ls_up_sq_val @flag")
                     && res.compiledMlog.contains("op mul __ls_up_sq_idx __ls_up_sq_idx 2")
                     && res.compiledMlog.contains("set @counter __ls_up_sq_ret"),
-                    "Trial " + trial + ": size>=5 default raw must use bare @counter jump table");
+                    "Trial " + trial + ": size>=5 default raw must use bare @counter jump table with zero temp copy");
             }
             // Exact Sugar IR round-trip bijection across TS / C++ / Python
             for(CodeLanguage lang : CodeLanguage.values()){
@@ -358,10 +360,10 @@ public final class PropertyRegressionTest{
             totalChecks++;
         }
 
-        // Dedicated ubind jump table for bind-only pools (size >= 5) vs shared get table when mixed
+        // Dedicated ubind jump table for bind-only unit pools (size >= 5) vs shared get table when mixed or value mode
         for(int sz : new int[]{5, 8, 12}){
             String bindOnlySrc = ""
-                + "const sq = unitpool(@poly, " + sz + ");\n"
+                + "const sq = unitpool(" + sz + ");\n"
                 + "let i = 0;\n"
                 + "sq.set(0, @unit);\n"
                 + "sq.bind(2);\n"
@@ -378,19 +380,41 @@ public final class PropertyRegressionTest{
                 "Bind-only size=" + sz + " default raw pool must emit bare dedicated ubind jump table without get table");
 
             String mixedSrc = ""
-                + "const sq = unitpool(@poly, " + sz + ");\n"
+                + "const sq = unitpool(" + sz + ");\n"
                 + "let i = 0;\n"
                 + "let u = sq.get(i);\n"
                 + "sq.bind(i);\n";
             TsDiagnosticsEngine.DeepResult mixedRes = TsBridge.compile(mixedSrc, tsCtx, cCtx);
             assertTrue(mixedRes.canSave(), "Mixed unitpool (size=" + sz + ") failed: " + mixedRes.allDiagnostics);
             assertTrue(mixedRes.compiledMlog.contains("__ls_up_sq_get:")
+                && mixedRes.compiledMlog.contains("ubind __ls_up_sq_val")
+                && !mixedRes.compiledMlog.contains("set __ls_up_u __ls_up_sq_val")
                 && !mixedRes.compiledMlog.contains("__ls_up_sq_bind:"),
-                "Mixed get+bind size=" + sz + " pool must reuse shared get jump table");
+                "Mixed get+bind size=" + sz + " pool must reuse shared get jump table with direct ubind __ls_up_sq_val");
+
+            // Value mode: always uses shared get jump table and round-trips across all 3 languages
+            String valSrc = ""
+                + "const regs = unitpool(" + sz + ", \"value\");\n"
+                + "let i = 0;\n"
+                + "regs.set(i, 42);\n"
+                + "let v = regs.get(i);\n";
+            TsDiagnosticsEngine.DeepResult valRes = TsBridge.compile(valSrc, tsCtx, cCtx);
+            assertTrue(valRes.canSave()
+                && valRes.compiledMlog.contains("__ls_up_regs_get:")
+                && !valRes.compiledMlog.contains("__ls_up_regs_bind:"),
+                "Value mode pool must use shared get jump table:\n" + valRes.compiledMlog);
+            for(CodeLanguage lang : CodeLanguage.values()){
+                SugarToTs.EmitResult code = TsBridge.sugarToCode(valRes.sugarCode, false, lang);
+                assertTrue(!code.tsCode.contains("__raw("), "Value unitpool (" + lang + ") leaked __raw()");
+                TsToSugar.Result back = TsBridge.tsToSugar(code.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+                assertTrue(back.diagnostics.isEmpty()
+                    && normalizeSugar(back.sugarCode).equals(normalizeSugar(valRes.sugarCode)),
+                    "Value unitpool (" + lang + ") round-trip mismatch:\nORIG:\n" + valRes.sugarCode + "\nBACK:\n" + back.sugarCode);
+            }
 
             // Explicit bounds mode: floor + NaN-safe _ok/_oob + ubind null + 3-language round-trip
             String boundedSrc = ""
-                + "const sq = unitpool(@poly, " + sz + ", \"raw\", \"bounds\");\n"
+                + "const sq = unitpool(" + sz + ", \"unit\", \"bounds\");\n"
                 + "let i = 0;\n"
                 + "sq.set(i, @unit);\n"
                 + "sq.bind(i);\n";
@@ -409,7 +433,7 @@ public final class PropertyRegressionTest{
                     && normalizeSugar(back.sugarCode).equals(normalizeSugar(boundedRes.sugarCode)),
                     "Bounded unitpool (" + lang + ") round-trip mismatch:\nORIG:\n" + boundedRes.sugarCode + "\nBACK:\n" + back.sugarCode);
             }
-            totalChecks += 3;
+            totalChecks += 4;
         }
     }
 

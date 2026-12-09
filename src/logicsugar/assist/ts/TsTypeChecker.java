@@ -490,24 +490,18 @@ public final class TsTypeChecker{
             String fnName = id.name;
             if("unitpool".equals(fnName)){
                 if(!call.incomplete){
-                    if(call.args.size() < 2 || call.args.size() > 4){
+                    if(call.args.size() < 1 || call.args.size() > 3){
                         diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
                             "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
-                            "''unitpool'' expects 2 to 4 argument(s), got {0}", call.args.size()));
+                            "''unitpool'' expects 1 to 3 argument(s), got {0}", call.args.size()));
                     }else{
-                        if(!(call.args.get(0) instanceof TsAst.AtIdentExpr)){
-                            TsAst.Expr a0 = call.args.get(0);
-                            diagnostics.add(TsDiagnostic.error(a0.line, a0.column, a0.endColumn,
-                                "ts.sem.unitpool-type", "logicsugar.ts.diag.unitpool_type",
-                                "unitpool unit type must start with ''@'' (e.g. @poly)"));
-                        }
-                        TsAst.Expr a1 = call.args.get(1);
+                        TsAst.Expr a0 = call.args.get(0);
                         boolean validSize = false;
-                        if(a1 instanceof TsAst.NumberLit n){
+                        if(a0 instanceof TsAst.NumberLit n){
                             try{ validSize = Integer.parseInt(n.raw.replace("_", "")) >= 1; }catch(NumberFormatException ignored){}
                         }
                         if(!validSize){
-                            diagnostics.add(TsDiagnostic.error(a1.line, a1.column, a1.endColumn,
+                            diagnostics.add(TsDiagnostic.error(a0.line, a0.column, a0.endColumn,
                                 "ts.sem.unitpool-size", "logicsugar.ts.diag.unitpool_size",
                                 "unitpool size must be a positive integer (>= 1)"));
                         }

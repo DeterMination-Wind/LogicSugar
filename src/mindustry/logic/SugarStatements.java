@@ -852,20 +852,13 @@ public final class SugarStatements{
      * <p>存档仍是定长 3 token {@code span <name> "<expr>"}。整段表达式放进引号，
      * 因为 LParser 复用静态 token 数组，可变个数的 cell 名会把上一行的残值读进来。</p>
      */
-    private static String nextUnitPoolFlagMode(String current){
-        String m = current == null ? "raw" : current.trim();
-        if("raw".equals(m)) return "none";
-        if("none".equals(m)) return "auto";
-        return "raw";
-    }
-
-    /** Compile-time unit pool declaration card (0 runtime instructions). */
+    /** Compile-time unit/value register pool declaration card (0 runtime instructions). */
     public static class UnitPoolStatement extends SugarStatement{
         public String name = "squad";
-        public String unitType = "@poly";
         public String size = "4";
-        public String flagMode = "raw";
-        /** Default true: emit bare @counter jump tables (no floor / bounds / oob); click button for bounds mode. */
+        /** False (default) = unit pool (bind-first ubind jump table); true = generic value register table. */
+        public boolean valueMode;
+        /** True (default) = bare @counter jump table (no floor / bounds / oob); false = guarded bounds mode. */
         public boolean rawTable = true;
 
         @Override
@@ -876,37 +869,37 @@ public final class SugarStatements{
                     row1.left();
                     row1.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
                     field(row1, name, v -> name = v).width(96f).padLeft(4f).self(c -> hint(c, "unitpool.name"));
-                    row1.add(text("unitpool.type", "type")).padLeft(8f).self(c -> hint(c, "unitpool.type"));
-                    field(row1, unitType, v -> unitType = v).width(88f).padLeft(4f).self(c -> hint(c, "unitpool.type"));
+                    row1.add(text("unitpool.size", "size")).padLeft(8f).self(c -> hint(c, "unitpool.size"));
+                    field(row1, size, v -> size = v).width(52f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
                 }).left().row();
                 table.table(row2 -> {
                     row2.setColor(table.color);
                     row2.left();
-                    row2.add(text("unitpool.size", "size")).self(c -> hint(c, "unitpool.size"));
-                    field(row2, size, v -> size = v).width(48f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
-                    row2.add(text("unitpool.flag", "flag")).padLeft(8f).self(c -> hint(c, "unitpool.flag"));
-                    TextField flagField = field(row2, flagMode, v -> flagMode = v).width(78f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
-                    row2.button(text("unitpool.flag.cycle", "mode"), Styles.logict, () -> {
-                        flagMode = nextUnitPoolFlagMode(flagMode);
-                        flagField.setText(flagMode);
-                    }).height(36f).minWidth(44f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
-                    row2.table(this::rebuildTableMode).padLeft(4f).left();
+                    row2.table(this::rebuildKindMode).left();
+                    row2.table(this::rebuildTableMode).padLeft(6f).left();
                 }).left().padTop(2f);
             }else{
                 table.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
                 field(table, name, v -> name = v).width(96f).padLeft(4f).self(c -> hint(c, "unitpool.name"));
-                table.add(text("unitpool.type", "type")).padLeft(8f).self(c -> hint(c, "unitpool.type"));
-                field(table, unitType, v -> unitType = v).width(88f).padLeft(4f).self(c -> hint(c, "unitpool.type"));
                 table.add(text("unitpool.size", "size")).padLeft(8f).self(c -> hint(c, "unitpool.size"));
-                field(table, size, v -> size = v).width(48f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
-                table.add(text("unitpool.flag", "flag")).padLeft(8f).self(c -> hint(c, "unitpool.flag"));
-                TextField flagField = field(table, flagMode, v -> flagMode = v).width(80f).padLeft(4f).self(c -> hint(c, "unitpool.flag")).get();
-                table.button(text("unitpool.flag.cycle", "mode"), Styles.logict, () -> {
-                    flagMode = nextUnitPoolFlagMode(flagMode);
-                    flagField.setText(flagMode);
-                }).height(38f).minWidth(46f).padLeft(4f).color(table.color).self(c -> hint(c, "unitpool.flag"));
-                table.table(this::rebuildTableMode).padLeft(4f).left();
+                field(table, size, v -> size = v).width(52f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
+                table.table(this::rebuildKindMode).padLeft(8f).left();
+                table.table(this::rebuildTableMode).padLeft(6f).left();
             }
+        }
+
+        private void rebuildKindMode(Table t){
+            t.clearChildren();
+            t.left();
+            t.update(() -> t.setColor(elem == null ? Pal.logicControl : elem.color));
+            t.button(b -> {
+                b.add(text(valueMode ? "unitpool.kind.value" : "unitpool.kind.unit", valueMode ? "value" : "unit"));
+                b.clicked(() -> {
+                    valueMode = !valueMode;
+                    rebuildKindMode(t);
+                    SugarCanvas.refreshCurrent();
+                });
+            }, Styles.logict, () -> {}).height(38f).minWidth(56f).self(c -> hint(c, "unitpool.kind"));
         }
 
         private void rebuildTableMode(Table t){
@@ -925,15 +918,14 @@ public final class SugarStatements{
 
         @Override public String name(){ return cardText("unitpool.card", "UnitPool"); }
         @Override public String typeName(){ return "UnitPool"; }
-        @Override public String searchTerms(){ return "unitpool pool ubind flag squad poly raw"; }
+        @Override public String searchTerms(){ return "unitpool pool ubind flag squad value regarray raw"; }
         @Override public LCategory category(){ return LCategory.unit; }
 
         @Override
         public void write(StringBuilder out){
             out.append("unitpool ").append(optional(name))
-                .append(' ').append(optional(unitType))
                 .append(' ').append(optional(size))
-                .append(' ').append(optional(flagMode == null || flagMode.isEmpty() ? "raw" : flagMode));
+                .append(' ').append(valueMode ? "value" : "unit");
             if(!rawTable) out.append(" bounds");
         }
     }
@@ -2070,11 +2062,10 @@ public final class SugarStatements{
     public static LStatement parseUnitPool(String[] tokens){
         UnitPoolStatement result = new UnitPoolStatement();
         result.name = optionalValue(tokenAt(tokens, 1));
-        result.unitType = optionalValue(tokenAt(tokens, 2));
-        result.size = optionalValue(tokenAt(tokens, 3));
-        String fm = optionalValue(tokenAt(tokens, 4));
-        result.flagMode = fm.isEmpty() ? "raw" : fm;
-        String tm = optionalValue(tokenAt(tokens, 5));
+        result.size = optionalValue(tokenAt(tokens, 2));
+        String kind = optionalValue(tokenAt(tokens, 3));
+        result.valueMode = "value".equals(kind);
+        String tm = optionalValue(tokenAt(tokens, 4));
         result.rawTable = !"bounds".equals(tm);
         return result;
     }

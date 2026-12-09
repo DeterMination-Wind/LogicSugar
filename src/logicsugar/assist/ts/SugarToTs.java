@@ -585,24 +585,23 @@ public final class SugarToTs{
             }
             case "unitpool": {
                 String uname = get(tok, 1, "squad");
-                String uType = get(tok, 2, "@poly");
-                String sz = get(tok, 3, "4");
-                String fm = get(tok, 4, "raw");
-                String tm = get(tok, 5, "");
+                String sz = get(tok, 2, "4");
+                String kind = get(tok, 3, "unit");
+                String tm = get(tok, 4, "");
+                boolean isValue = "value".equals(kind);
                 boolean bounded = "bounds".equals(tm);
                 declaredVars.add(uname);
                 String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
-                String fmNorm = (fm.isEmpty() || "~".equals(fm)) ? "raw" : fm;
-                String fmArg = declaredVars.contains(fmNorm) ? fmNorm : ("\"" + fmNorm + "\"");
+                String kindStr = isValue ? "value" : "unit";
                 String extraArgs;
                 if(bounded){
-                    extraArgs = ", " + fmArg + ", \"bounds\"";
-                }else if("raw".equals(fmNorm)){
-                    extraArgs = "";
+                    extraArgs = ", \"" + kindStr + "\", \"bounds\"";
+                }else if(isValue){
+                    extraArgs = ", \"value\"";
                 }else{
-                    extraArgs = ", " + fmArg;
+                    extraArgs = "";
                 }
-                writeStmt(prefix + uname + " = unitpool(" + uType + ", " + sz + extraArgs + ")", sugarIdx);
+                writeStmt(prefix + uname + " = unitpool(" + sz + extraArgs + ")", sugarIdx);
                 return;
             }
             case "flaglayout": {

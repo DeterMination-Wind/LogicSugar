@@ -1085,9 +1085,10 @@ public final class TsEditorSelfTest{
             + "const bigmem = span(\"cell1 + cell2\");\n"
             + "const wf = flaglayout(\"owner:16, slot:6, state:4, task:7, tx:10, ty:10\");\n"
             + "const decf = flaglayout(\"dec owner:6, slot:2, state:2, task:5\");\n"
-            + "const squad = unitpool(@poly, 4, wf);\n"
+            + "const squad = unitpool(4);\n"
             + "let idx = 1;\n"
             + "squad.set(idx, @unit);\n"
+            + "let f0 = read(squad, 0);\n"
             + "let f = read(squad, idx);\n"
             + "write(f, squad, idx);\n"
             + "let st = wf.get(@unit, \"state\");\n"
@@ -1099,6 +1100,8 @@ public final class TsEditorSelfTest{
             + "squad.syncFrom(bigmem, 0);\n";
         TsDiagnosticsEngine.DeepResult upSmallRes = TsBridge.compile(upSmallTs, aCtx, cCtx);
         assertTrue(upSmallRes.canSave(), "Small unitpool + flaglayout + span sync must compile cleanly: " + upSmallRes.allDiagnostics);
+        assertTrue(upSmallRes.compiledMlog.contains("sensor f0 __ls_up_squad_0 @flag"),
+            "Constant read(squad, 0) must emit 1-line direct sensor without temp copy:\n" + upSmallRes.compiledMlog);
         assertTrue(upSmallRes.compiledMlog.contains("select __ls_up_u equal idx 0 __ls_up_squad_0"),
             "size=4 default raw unitpool must use branchless select chain without op floor:\n" + upSmallRes.compiledMlog);
         assertTrue(upSmallRes.compiledMlog.contains("sensor f __ls_up_u @flag"),
@@ -1109,7 +1112,7 @@ public final class TsEditorSelfTest{
             "syncTo/syncFrom with span must route through SpanAccess:\n" + upSmallRes.compiledMlog);
 
         // Large unitpool (size=6) uses shared @counter jump-table subroutine
-        String upLargeTs = "const fleet = unitpool(@flare, 6, \"none\");\nlet k = 2;\nfleet.set(k, @unit);\nfleet.bind(k);\n";
+        String upLargeTs = "const fleet = unitpool(6);\nlet k = 2;\nfleet.set(k, @unit);\nfleet.bind(k);\n";
         TsDiagnosticsEngine.DeepResult upLargeRes = TsBridge.compile(upLargeTs, aCtx, cCtx);
         assertTrue(upLargeRes.canSave(), "Large unitpool must compile cleanly: " + upLargeRes.allDiagnostics);
         assertTrue(upLargeRes.compiledMlog.contains("op add __ls_up_fleet_ret @counter 1")
@@ -1120,7 +1123,7 @@ public final class TsEditorSelfTest{
         // Cross-language lossless round-trip (TS, C++, Python) with ZERO __raw()
         for(CodeLanguage lang : CodeLanguage.values()){
             SugarToTs.EmitResult rtCode = TsBridge.sugarToCode(upSmallRes.sugarCode, false, lang);
-            assertTrue(!rtCode.tsCode.contains("__raw(") && rtCode.tsCode.contains("unitpool(@poly, 4, wf)")
+            assertTrue(!rtCode.tsCode.contains("__raw(") && rtCode.tsCode.contains("unitpool(4)")
                 && rtCode.tsCode.contains("flaglayout(\"owner:16, slot:6, state:4, task:7, tx:10, ty:10\")"),
                 "unitpool/flaglayout round-trip failed in " + lang + ":\n" + rtCode.tsCode);
         }
@@ -1139,7 +1142,7 @@ public final class TsEditorSelfTest{
             && !upLargeRes.compiledMlog.contains("_oob")
             && upLargeRes.compiledMlog.contains("ubind __ls_up_fleet_0"),
             "Default large unitpool must emit bare jump table without floor/oob:\n" + upLargeRes.compiledMlog);
-        String upBoundedTs = "const fleet = unitpool(@flare, 6, \"none\", \"bounds\");\nlet k = 2;\nfleet.set(k, @unit);\nfleet.bind(k);\n";
+        String upBoundedTs = "const fleet = unitpool(6, \"unit\", \"bounds\");\nlet k = 2;\nfleet.set(k, @unit);\nfleet.bind(k);\n";
         TsDiagnosticsEngine.DeepResult upBoundedRes = TsBridge.compile(upBoundedTs, aCtx, cCtx);
         assertTrue(upBoundedRes.canSave()
             && upBoundedRes.compiledMlog.contains("jump __ls_up_fleet_bind_ok greaterThanEq __ls_up_fleet_idx 0")

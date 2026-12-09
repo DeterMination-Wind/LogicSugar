@@ -335,24 +335,24 @@ public final class TsCodeGuideCatalog{
         }
         if("unitpool".equals(sym)){
             String syn = l == CodeLanguage.PYTHON
-                ? "squad = unitpool(@poly, 4, \"raw\")"
+                ? "squad = unitpool(6)  # 或 unitpool(6, \"value\")"
                 : (l == CodeLanguage.CPP
-                    ? "auto squad = unitpool(@poly, 4, \"raw\");"
-                    : "const squad = unitpool(@poly, 4, \"raw\");");
+                    ? "auto squad = unitpool(6); // 或 unitpool(6, \"value\");"
+                    : "const squad = unitpool(6); // or unitpool(6, \"value\");");
             String ex = l == CodeLanguage.PYTHON
-                ? "squad = unitpool(@poly, 6)\nsquad.set(0, @unit)\nsquad.bind(i)\nf = read(squad, 0)\nwrite(f, squad, 0)\nsquad.syncTo(bigmem, 0)"
+                ? "squad = unitpool(6)\nsquad.set(0, @unit)\nsquad.bind(i)\nf = read(squad, 0)\nwrite(f, squad, 0)\nsquad.syncTo(bigmem, 0)"
                 : (l == CodeLanguage.CPP
-                    ? "auto squad = unitpool(@poly, 6);\nsquad.set(0, @unit);\nsquad.bind(i);\nauto f = read(squad, 0);\nwrite(f, squad, 0);\nsquad.syncTo(bigmem, 0);"
-                    : "const squad = unitpool(@poly, 6);\nsquad.set(0, @unit);\nsquad.bind(i);\nlet f = read(squad, 0);\nwrite(f, squad, 0);\nsquad.syncTo(bigmem, 0);");
+                    ? "auto squad = unitpool(6);\nsquad.set(0, @unit);\nsquad.bind(i);\nauto f = read(squad, 0);\nwrite(f, squad, 0);\nsquad.syncTo(bigmem, 0);"
+                    : "const squad = unitpool(6);\nsquad.set(0, @unit);\nsquad.bind(i);\nlet f = read(squad, 0);\nwrite(f, squad, 0);\nsquad.syncTo(bigmem, 0);");
             return new GuideDoc(sym,
-                zh ? "单位池 (unitpool)" : "Unit Pool (unitpool)",
+                zh ? "单位池 / 寄存器表 (unitpool)" : "Unit / Value Pool (unitpool)",
                 l.displayName + " · unit",
                 syn,
-                zh ? "编译期单位池（0 运行时指令）：支持 bind/get/set/readFlag/writeFlag/syncTo/syncFrom，且可作为虚拟内存源直接 read/write。size<=4 用无分支 select，size>=5 用 @counter 跳表子程序（仅用 bind 时自动优化为直绑 ubind 跳表）。槽位本身也可存任意值。"
-                   : "Compile-time unit pool (0 runtime instructions) with bind/get/set/readFlag/writeFlag/syncTo/syncFrom and virtual memory read/write. Uses branchless select for size<=4 and shared @counter jump table for size>=5 (direct ubind jump table when bind-only). Slots can also store arbitrary values.",
+                zh ? "编译期寄存器表（0 运行时指令）：支持 bind/get/set/readFlag/writeFlag/syncTo/syncFrom 与虚拟内存 read/write。默认「单位」模式（纯 bind 时走直绑 ubind 跳表，出现读取时零拷贝复用 valVar）；「数值」模式专存任意值。默认「裸表」（无 floor/越界检查）。"
+                   : "Compile-time register pool (0 runtime instructions) with bind/get/set/readFlag/writeFlag/syncTo/syncFrom and virtual memory read/write. Defaults to `unit` mode (direct ubind jump table when bind-only; zero-copy valVar when read) and bare `raw` jump tables; pass `\"value\"` for generic register tables.",
                 ex,
-                zh ? "单位类型（@poly）与容量（正整数）均为编译期常量，不可填变量；第 3 参 flagMode 可选 \"raw\" / \"none\" / \"auto\" 或已声明的 flaglayout 名称；默认走极简裸跳表（无 floor/越界检查），第 4 参传 \"bounds\" 可开启防 NaN 越界保护。"
-                   : "unitType (@poly) and size (positive integer) are compile-time constants (no variables). flagMode accepts \"raw\", \"none\", \"auto\", or a declared flaglayout name; defaults to bare jump tables (pass 4th arg \"bounds\" for floor + NaN-safe checks).",
+                zh ? "容量必须为编译期正整数（>= 1，不可填变量）；第 2 参可选 \"unit\"（默认）/ \"value\"；第 3 参传 \"bounds\" 可开启 floor + 防 NaN 越界保护。"
+                   : "size must be a compile-time positive integer (>= 1, no variables). Optional 2nd arg: \"unit\" (default) or \"value\"; optional 3rd arg: \"bounds\" for floor + NaN-safe checks.",
                 "unitpool");
         }
         if("flaglayout".equals(sym)){

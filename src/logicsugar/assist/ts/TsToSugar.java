@@ -1103,11 +1103,11 @@ public final class TsToSugar{
             switch(fn){
                 case "unitpool": {
                     String name = targetVar != null ? targetVar : "squad";
-                    String uType = argOp(call, 0, "@poly", tsLine);
-                    String sz = argOp(call, 1, "4", tsLine);
-                    String fm = call.args.size() >= 3 ? unquoteIdent(call, 2, "raw") : "raw";
-                    String tm = call.args.size() >= 4 ? unquoteIdent(call, 3, "") : "";
-                    emitLine(tsLine, "unitpool " + name + " " + uType + " " + sz + " " + fm + ("bounds".equals(tm) ? " bounds" : ""));
+                    String sz = argOp(call, 0, "4", tsLine);
+                    String kind = call.args.size() >= 2 ? unquoteIdent(call, 1, "unit") : "unit";
+                    if(!"value".equals(kind)) kind = "unit";
+                    String tm = call.args.size() >= 3 ? unquoteIdent(call, 2, "") : "";
+                    emitLine(tsLine, "unitpool " + name + " " + sz + " " + kind + ("bounds".equals(tm) ? " bounds" : ""));
                     return true;
                 }
                 case "flaglayout": {
