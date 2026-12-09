@@ -137,9 +137,9 @@ public final class TutorialCatalog{
 
         register(entries, "unitpool", "unit-control.md",
             "unitpool squad 4 unit\n"
-                + "datacall set ~ \"squad, 0, @unit\"\n"
-                + "datacall bind ~ \"squad, 0\"\n"
-                + "read flg squad 0");
+                + "unitpoolop squad set 0 @unit ~\n"
+                + "unitpoolop squad bind 0 ~ ~\n"
+                + "unitpoolop squad get 0 ~ u");
 
         register(entries, "flaglayout", "unit-control.md",
             "flaglayout wf \"owner:16, slot:6, state:4\"\n"
