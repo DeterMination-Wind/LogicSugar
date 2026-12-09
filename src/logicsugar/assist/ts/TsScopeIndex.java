@@ -212,12 +212,24 @@ public final class TsScopeIndex{
                 if("unitbind".equals(id.name) || "unitnext".equals(id.name) || "spawn".equals(id.name)) return "unit";
                 if("getlink".equals(id.name)) return "building";
                 if("read".equals(id.name) || "packcolor".equals(id.name)) return "number";
+                if("unitpool".equals(id.name)) return "unitpool";
+                if("flaglayout".equals(id.name)) return "flaglayout";
                 Symbol fn = functions.get(id.name);
                 if(fn != null) return fn.typeName;
             }else if(call.callee instanceof TsAst.MemberExpr mem && mem.object instanceof TsAst.IdentExpr ns){
                 if("Math".equals(ns.name)) return "number";
                 if("ucontrol".equals(ns.name) && "within".equals(mem.member)) return "boolean";
                 if("lookup".equals(ns.name)) return "content";
+                Symbol ownerSym = variables.get(ns.name);
+                if(ownerSym != null){
+                    if("unitpool".equals(ownerSym.typeName)){
+                        if("get".equals(mem.member)) return "unit";
+                        if("readFlag".equals(mem.member)) return "number";
+                    }else if("flaglayout".equals(ownerSym.typeName)){
+                        if("get".equals(mem.member) || "readField".equals(mem.member)
+                            || "extract".equals(mem.member) || "pack".equals(mem.member)) return "number";
+                    }
+                }
             }
         }
         if(expr instanceof TsAst.BinaryExpr bin){

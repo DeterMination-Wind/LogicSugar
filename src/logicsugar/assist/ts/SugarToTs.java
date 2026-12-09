@@ -604,6 +604,28 @@ public final class SugarToTs{
                 writeStmt(prefix + uname + " = unitpool(" + sz + extraArgs + ")", sugarIdx);
                 return;
             }
+            case "unitpoolop": {
+                String pool = get(tok, 1, "squad");
+                String uop = get(tok, 2, "bind");
+                String a1 = get(tok, 3, "0");
+                if("~".equals(a1)) a1 = "0";
+                String a2 = get(tok, 4, "~");
+                if("~".equals(a2)) a2 = "";
+                String res = get(tok, 5, "~");
+                if("~".equals(res)) res = "";
+                String callExpr;
+                if("set".equals(uop) || "writeFlag".equals(uop) || "syncTo".equals(uop) || "syncFrom".equals(uop)){
+                    callExpr = pool + "." + uop + "(" + a1 + ", " + a2 + ")";
+                }else{
+                    callExpr = pool + "." + uop + "(" + a1 + ")";
+                }
+                if(("get".equals(uop) || "readFlag".equals(uop)) && !res.isEmpty()){
+                    writeStmt(assignPrefix(res) + callExpr, sugarIdx);
+                }else{
+                    writeStmt(callExpr, sugarIdx);
+                }
+                return;
+            }
             case "flaglayout": {
                 String fname = get(tok, 1, "wf");
                 String spec = unquote(get(tok, 2, "owner:16, slot:6, state:4"));

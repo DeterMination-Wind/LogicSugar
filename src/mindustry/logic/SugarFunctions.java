@@ -2183,7 +2183,20 @@ public final class SugarFunctions{
             }else if(statement instanceof SugarStatements.SpanStatement
                 || statement instanceof SugarStatements.UnitPoolStatement
                 || statement instanceof SugarStatements.FlagLayoutStatement){
-                // span / unitpool / flaglayout 声明卡不产指令；读写在 read/write 与 datacall 分支展开。
+                // span / unitpool / flaglayout 声明卡不产指令；读写在 read/write 与 datacall/unitpoolop 分支展开。
+            }else if(statement instanceof SugarStatements.UnitPoolOpStatement upop){
+                java.util.List<String> upArgs = new java.util.ArrayList<>(3);
+                upArgs.add(upop.pool == null ? "" : upop.pool.trim());
+                if(upop.arg1 != null && !upop.arg1.trim().isEmpty()) upArgs.add(upop.arg1.trim());
+                if(upop.usesArg2() && upop.arg2 != null && !upop.arg2.trim().isEmpty()) upArgs.add(upop.arg2.trim());
+                String dst = upop.usesResult() && upop.result != null && !upop.result.trim().isEmpty() ? upop.result.trim() : "~";
+                try{
+                    if(!logicsugar.assist.expr.UnitPoolRegistry.tryEmitDataCall(upop.op, dst, upArgs, out)){
+                        throw error("unitpoolop", i, "unknown unitpool '" + upop.pool + "'");
+                    }
+                }catch(IllegalArgumentException e){
+                    throw error("unitpoolop", i, e.getMessage());
+                }
             }else if(statement instanceof SugarStatements.WorkersStatement
                 || statement instanceof SugarStatements.SharedStatement){
                 // 多处理器声明卡：纯编译期元数据，不产指令。

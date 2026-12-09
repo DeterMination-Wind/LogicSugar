@@ -553,6 +553,7 @@ public class LogicSugarMod extends Mod{
         LogicIO.allStatements.add(SugarStatements.MatrixStatement::new);
         LogicIO.allStatements.add(SugarStatements.SpanStatement::new);
         LogicIO.allStatements.add(SugarStatements.UnitPoolStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitPoolOpStatement::new);
         LogicIO.allStatements.add(SugarStatements.FlagLayoutStatement::new);
         LogicIO.allStatements.add(SugarStatements.WorkersStatement::new);
         LogicIO.allStatements.add(SugarStatements.SharedStatement::new);

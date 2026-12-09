@@ -125,6 +125,10 @@ public final class TsCompletionEngine{
 
         // Resolve receiver static type (supports chained receivers like u.vel, u.stack, vault1.items)
         String resolvedType = resolveReceiverType(recv, fast, ctx);
+        if(!caret.memberHasAt && ("unitpool".equals(resolvedType) || "flaglayout".equals(resolvedType))){
+            collectUnitPoolOrLayoutMembers(recv, resolvedType, caret, out, seen);
+            return;
+        }
         boolean isChainedSubObject = recv != null && recv.contains(".") && resolvedType != null
             && !"unit".equals(resolvedType) && !"building".equals(resolvedType);
 
@@ -166,6 +170,39 @@ public final class TsCompletionEngine{
             if(!seen.add(prop)) continue;
             out.add(new TsCompletionItem(prop, prop, "sensor", recv + "." + prop,
                 "LAccess @" + prop, TsCompletionItem.Kind.SENSOR, caret.replaceStart, 0, s + 55));
+        }
+    }
+
+    private static final String[][] UNITPOOL_METHODS = {
+        {"bind", "(index)", "void", "Bind unit at slot index (ubind)"},
+        {"set", "(index, value)", "void", "Store unit or value at slot index"},
+        {"get", "(index)", "unit", "Read unit or value at slot index"},
+        {"readFlag", "(index)", "number", "Read @flag of unit at slot index (zero-ubind)"},
+        {"writeFlag", "(index, value)", "void", "Write @flag of unit at slot index"},
+        {"syncTo", "(mem, base)", "void", "Sync all unit flags to memory/span (dirty-checked)"},
+        {"syncFrom", "(mem, base)", "void", "Sync memory/span values back to unit flags"}
+    };
+
+    private static final String[][] FLAGLAYOUT_METHODS = {
+        {"get", "(unit, \"field\")", "number", "Read named bitfield from unit @flag"},
+        {"extract", "(flagVal, \"field\")", "number", "Extract named bitfield from flag integer"},
+        {"set", "(unit, \"field\", value)", "void", "Write named bitfield to unit @flag"},
+        {"pack", "(v1, v2, ...)", "number", "Pack all layout fields into one flag integer"}
+    };
+
+    private static void collectUnitPoolOrLayoutMembers(String recv, String type, TsCaretContext caret,
+                                                       List<TsCompletionItem> out, Set<String> seen){
+        String[][] methods = "unitpool".equals(type) ? UNITPOOL_METHODS : FLAGLAYOUT_METHODS;
+        int rank = methods.length;
+        for(String[] m : methods){
+            String name = m[0];
+            int s = fuzzyScore(caret.prefix, name);
+            if(s < 0) continue;
+            if(!seen.add(name + "()")) continue;
+            out.add(new TsCompletionItem(name + "()", name + "()", m[2],
+                recv + "." + name + m[1], m[3],
+                TsCompletionItem.Kind.SUBCOMMAND, caret.replaceStart, -1, s + 100 + rank));
+            rank--;
         }
     }
 

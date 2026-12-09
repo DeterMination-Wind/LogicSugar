@@ -36,6 +36,7 @@ public final class TsToSugar{
     private final TsSourceMap sourceMap = new TsSourceMap();
     private final List<TsDiagnostic> diagnostics;
     private final java.util.Set<String> knownFunctions = new java.util.HashSet<>();
+    private final java.util.Set<String> declaredUnitPools = new java.util.HashSet<>();
     private final java.util.Map<String, Integer> labelTargets = new java.util.LinkedHashMap<>();
     private final java.util.List<int[]> pendingLabelPatches = new java.util.ArrayList<>();
     private final java.util.List<String> pendingLabelNames = new java.util.ArrayList<>();
@@ -1088,6 +1089,16 @@ public final class TsToSugar{
                     + argOp(call, 1, "0", tsLine) + " " + argOp(call, 2, "0", tsLine) + " " + argOp(call, 3, "0", tsLine));
                 return true;
             }
+            // UnitPool method call: pool.op(args) -> unitpoolop <pool> <op> <arg1> <arg2|~> <result|~>
+            if(declaredUnitPools.contains(nsName) && isUnitPoolOpMethod(sub)){
+                boolean twoArg = "set".equals(sub) || "writeFlag".equals(sub) || "syncTo".equals(sub) || "syncFrom".equals(sub);
+                boolean hasRes = "get".equals(sub) || "readFlag".equals(sub);
+                String a1 = argOp(call, 0, "~", tsLine);
+                String a2 = twoArg ? argOp(call, 1, "~", tsLine) : "~";
+                String res = (hasRes && targetVar != null) ? targetVar : "~";
+                emitLine(tsLine, "unitpoolop " + nsName + " " + sub + " " + a1 + " " + a2 + " " + res);
+                return true;
+            }
             // Data method call: obj.method(args) -> datacall <method> <dest|~> "<obj, args>"
             if(targetVar != null || !TsCatalog.isNamespace(nsName)){
                 String argsStr = call.args.isEmpty() ? nsName : (nsName + ", " + formatCallArgsString(call.args));
@@ -1103,6 +1114,7 @@ public final class TsToSugar{
             switch(fn){
                 case "unitpool": {
                     String name = targetVar != null ? targetVar : "squad";
+                    declaredUnitPools.add(name);
                     String sz = argOp(call, 0, "4", tsLine);
                     String kind = call.args.size() >= 2 ? unquoteIdent(call, 1, "unit") : "unit";
                     if(!"value".equals(kind)) kind = "unit";
@@ -1378,6 +1390,12 @@ public final class TsToSugar{
         String p4 = argOp(call, 3, "0", tsLine);
         String p5 = argOp(call, 4, "0", tsLine);
         emitLine(tsLine, "ucontrol " + sub + " " + p1 + " " + p2 + " " + p3 + " " + p4 + " " + p5);
+    }
+
+    private static boolean isUnitPoolOpMethod(String m){
+        return "bind".equals(m) || "set".equals(m) || "get".equals(m)
+            || "readFlag".equals(m) || "writeFlag".equals(m)
+            || "syncTo".equals(m) || "syncFrom".equals(m);
     }
 
     private String argOp(TsAst.CallExpr call, int index, String def, int tsLine){

@@ -1117,8 +1117,37 @@ public final class TsEditorSelfTest{
         assertTrue(upLargeRes.canSave(), "Large unitpool must compile cleanly: " + upLargeRes.allDiagnostics);
         assertTrue(upLargeRes.compiledMlog.contains("op add __ls_up_fleet_ret @counter 1")
             && upLargeRes.compiledMlog.contains("set @counter __ls_up_fleet_ret")
-            && upLargeRes.compiledMlog.contains("op add @counter @counter __ls_up_fleet_idx"),
-            "size=6 unitpool must emit shared @counter jump-table subroutine:\n" + upLargeRes.compiledMlog);
+            && upLargeRes.compiledMlog.contains("op add @counter @counter __ls_up_fleet_idx")
+            && !upLargeRes.compiledMlog.contains("set __ls_up_fleet_idx")
+            && !upLargeRes.compiledMlog.contains("set __ls_up_fleet_val")
+            && upLargeRes.compiledMlog.contains("op mul __ls_up_fleet_idx k 2")
+            && upLargeRes.compiledMlog.contains("set __ls_up_fleet_0 @unit"),
+            "size=6 unitpool with single idx/val must specialize jump table and omit call-site idx/val copies:\n" + upLargeRes.compiledMlog);
+        assertTrue(upLargeRes.sugarCode.contains("unitpoolop fleet set k @unit ~")
+            && upLargeRes.sugarCode.contains("unitpoolop fleet bind k ~ ~"),
+            "Code View pool.set/bind must emit block-mode unitpoolop cards:\n" + upLargeRes.sugarCode);
+
+        // Code View autocomplete for unitpool and flaglayout members
+        String acPoolSrc = "const sq = unitpool(6);\nsq.";
+        TsDiagnosticsEngine.FastResult acPoolFast = TsDiagnosticsEngine.analyzeFast(acPoolSrc, 1L, aCtx, null);
+        List<TsCompletionItem> poolComps = TsCompletionEngine.complete(acPoolSrc, acPoolSrc.length(), acPoolFast, aCtx, true);
+        boolean hasBind = false, hasSet = false, hasSyncTo = false;
+        for(TsCompletionItem it : poolComps){
+            if("bind()".equals(it.label)) hasBind = true;
+            if("set()".equals(it.label)) hasSet = true;
+            if("syncTo()".equals(it.label)) hasSyncTo = true;
+        }
+        assertTrue(hasBind && hasSet && hasSyncTo, "Autocomplete on unitpool must suggest bind/set/syncTo: " + poolComps.size());
+
+        String acFlSrc = "const wf = flaglayout(\"a:8, b:8\");\nwf.";
+        TsDiagnosticsEngine.FastResult acFlFast = TsDiagnosticsEngine.analyzeFast(acFlSrc, 1L, aCtx, null);
+        List<TsCompletionItem> flComps = TsCompletionEngine.complete(acFlSrc, acFlSrc.length(), acFlFast, aCtx, true);
+        boolean hasPack = false, hasExtract = false;
+        for(TsCompletionItem it : flComps){
+            if("pack()".equals(it.label)) hasPack = true;
+            if("extract()".equals(it.label)) hasExtract = true;
+        }
+        assertTrue(hasPack && hasExtract, "Autocomplete on flaglayout must suggest pack/extract: " + flComps.size());
 
         // Cross-language lossless round-trip (TS, C++, Python) with ZERO __raw()
         for(CodeLanguage lang : CodeLanguage.values()){

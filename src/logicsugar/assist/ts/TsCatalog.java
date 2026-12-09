@@ -166,7 +166,7 @@ public final class TsCatalog{
 
     /** Data structure declaration keywords/factories in LogicSugar. */
     public static final Set<String> DATA_TYPES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "array", "span", "record", "stack", "queue", "deque", "list", "heap", "map", "uset", "bitset", "chain"
+        "array", "span", "record", "unitpool", "flaglayout", "stack", "queue", "deque", "list", "heap", "map", "uset", "bitset", "chain"
     )));
 
     /** Reserved LogicSugar prefixes that user variables must not start with. */
@@ -268,6 +268,8 @@ public final class TsCatalog{
         fn("chain", new String[]{"mem", "base", "capacity"}, new String[]{"any"}, "Declare linked chain in memory block", CommandCategory.SUGAR, false);
         fn("span", new String[]{"expr"}, new String[]{"any"}, "Combine multiple memory blocks into one span", CommandCategory.SUGAR, false);
         fn("record", new String[]{"fields"}, new String[]{"any"}, "Declare compile-time record struct", CommandCategory.SUGAR, false);
+        fn("unitpool", new String[]{"size"}, new String[]{"unitpool"}, "Declare unit/value register pool (optional: \"unit\"|\"value\", \"raw\"|\"bounds\")", CommandCategory.SUGAR, false);
+        fn("flaglayout", new String[]{"spec"}, new String[]{"flaglayout"}, "Declare 53-bit binary or 15-digit decimal @flag bitfield layout", CommandCategory.SUGAR, false);
         fn("arrayinit", new String[]{"arr", "values"}, EMPTY, "Initialize array with literal values", CommandCategory.SUGAR, false);
         fn("workers", new String[]{"procs"}, new String[]{"any"}, "Declare worker processor pool", CommandCategory.SUGAR, false);
         fn("shared", EMPTY, new String[]{"any"}, "Declare shared variable across processors", CommandCategory.SUGAR, false);

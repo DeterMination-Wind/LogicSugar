@@ -125,6 +125,8 @@ public final class TsZhGloss{
         put("unitnext", "下个单位");
         put("unitfor", "遍历单位");
         put("unitfree", "释放单位");
+        put("unitpool", "单位/数值池");
+        put("flaglayout", "标记位段布局");
         put("comment", "注释说明");
         put("__raw", "原样糖指令");
         put("__debug", "MDT调试行");

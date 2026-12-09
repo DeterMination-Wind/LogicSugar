@@ -94,6 +94,7 @@ LogicSugar **不提供通用 `foreach` 语句**；单位控制由四张专用语
 - `unitbind <type> <var>`：绑定并持久认领 1 个空闲单位（重入时优先复核已持有单位）。
 - `unitnext <type> <var>`：认领下一个空闲单位并在交付后释放本地引用（一次性分派）。
 - `unitfor[c] <count> <type> <var> <destIndex>`：在循环体内依次遍历并认领至多 `count` 个指定类型单位（常量 `1..16` 走 O(1) `@counter` 槽位跳表 + 500ms 补员冷却；认领让出采用 2 次原地 `@time` 等帧，不再发射 `end`）。
+- `unitpoolop <pool> <op> <arg1> <arg2|~> <result|~>`：积木模式单位池操作卡（`bind`/`set`/`get`/`readFlag`/`writeFlag`/`syncTo`/`syncFrom`），与代码视图 `pool.op(...)` 双向无损互转，支持全程序单索引变量/单写入值自动特化（调用点省掉 `set idx`/`set val` 仅需 2 条指令）。
 - `unitpool <name> <size> <unit|value> [bounds]`：声明编译期单位/数值寄存器池（0 运行时指令；`size <= 4` 用无分支 `select` 链，`size >= 5` 用共享 `@counter` 跳表子程序；`unit` 模式下若全程序仅用 `bind(i)` 则自动生成直绑 `ubind` 专用跳表，`value` 模式作为纯数值表统一复用 `get` 跳表；常量索引读写/绑定直连槽位变量，大表动态读写直接消费 `__ls_up_<name>_val` 零中转拷贝；默认走 **`裸表`** 去掉 `floor` 与越界保护，每张表省 5~6 条指令与 2 个标签，末尾带 `bounds` 或卡片切换 `带边界` 时开启防 `NaN` 越界保护），可作为与 `span` 平级的虚拟内存源直接 `read`/`write`，并支持 `bind`/`get`/`set`/`readFlag`/`writeFlag`/`syncTo`/`syncFrom`。
 - `flaglayout <name> "<spec>"`：声明 `@unit.flag` 53 位二进制或 `dec` 15 位十进制位段布局（0 运行时指令），支持 `get`/`extract`/`set`/`pack` 安全位段读写。
 - `unitfree <var>`：释放指定单位的 flag（清零为 `0`）。

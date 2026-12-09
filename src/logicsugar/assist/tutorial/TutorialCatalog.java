@@ -268,6 +268,7 @@ types.put("unitbind", "unit");
         types.put("unitfor", "unit");
         types.put("unitfree", "unit");
         types.put("unitpool", "unitpool");
+        types.put("unitpoolop", "unitpool");
         types.put("flaglayout", "flaglayout");
         types.put("array", "array");
         types.put("arrayinit", "array");
