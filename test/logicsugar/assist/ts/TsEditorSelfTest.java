@@ -1187,6 +1187,30 @@ public final class TsEditorSelfTest{
         TsLexer.lexInto(misBr, misBuf, new ArrayList<>(), CodeLanguage.TS);
         assertTrue(logicsugar.assist.ts.ui.CodeTextArea.findMatchingBrackets(misBr, misBuf, 1) == null,
             "Interleaved mismatched brackets `([)]` must return null");
+
+        // Code View Find & Replace engine regression tests (TsFindReplace)
+        String sample = "let Foo = @unit;\nprint(foo + FOO);\n";
+        int[] hits = logicsugar.assist.ts.ui.TsFindReplace.findAllMatches(sample, "foo");
+        assertTrue(hits.length == 3 && hits[0] == 4 && hits[1] == 23 && hits[2] == 29,
+            "findAllMatches must find 3 case-insensitive hits, got " + java.util.Arrays.toString(hits));
+        logicsugar.assist.ts.ui.TsFindReplace.Result singleRep =
+            logicsugar.assist.ts.ui.TsFindReplace.replaceAt(sample, "foo", "bar$1\\x", hits[1]);
+        assertTrue(singleRep.replacedCount == 1
+            && singleRep.text.equals("let Foo = @unit;\nprint(bar$1\\x + FOO);\n")
+            && singleRep.cursorPos == hits[1] + "bar$1\\x".length(),
+            "replaceAt must replace literally without regex expansion: " + singleRep.text);
+        logicsugar.assist.ts.ui.TsFindReplace.Result staleRep =
+            logicsugar.assist.ts.ui.TsFindReplace.replaceAt(sample, "foo", "bar", 0);
+        assertTrue(staleRep.replacedCount == 0 && staleRep.text.equals(sample),
+            "replaceAt must reject non-matching offset");
+        logicsugar.assist.ts.ui.TsFindReplace.Result selfContaining =
+            logicsugar.assist.ts.ui.TsFindReplace.replaceAll("aaa", "a", "aa");
+        assertTrue(selfContaining.replacedCount == 3 && selfContaining.text.equals("aaaaaa"),
+            "replaceAll must handle replacement containing query without looping: " + selfContaining.text);
+        logicsugar.assist.ts.ui.TsFindReplace.Result deleteAll =
+            logicsugar.assist.ts.ui.TsFindReplace.replaceAll(sample, "FOO", "");
+        assertTrue(deleteAll.replacedCount == 3 && deleteAll.text.equals("let  = @unit;\nprint( + );\n"),
+            "replaceAll with empty replacement must delete all matches: " + deleteAll.text);
     }
 
 }

@@ -114,6 +114,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private float savedScaleY = 1.0f;
     private int fontScaleDepth = 0;
     public Runnable onOpenFind;
+    public Runnable onOpenReplace;
     private int[] findMatchStarts = new int[0];
     private int findMatchLen = 0;
     private int findActiveIdx = -1;
@@ -1893,6 +1894,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                 }
                 if(ctrl && keycode == KeyCode.f){
                     if(onOpenFind != null) onOpenFind.run();
+                    cancelKeyRepeat();
+                    if(event != null) event.stop();
+                    return true;
+                }
+                if(ctrl && keycode == KeyCode.h){
+                    if(onOpenReplace != null) onOpenReplace.run();
                     cancelKeyRepeat();
                     if(event != null) event.stop();
                     return true;

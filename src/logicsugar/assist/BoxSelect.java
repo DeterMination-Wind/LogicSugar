@@ -126,10 +126,74 @@ public class BoxSelect{
         }
     }
 
-    /** 临时修改 DragLayout.space 并立即重排：拖动期间用 10f 间距把积木分得更开，
-     *  DragLayout 高度随之增大，滚动条范围同步扩大；结束拖动时传 0f 恢复紧凑布局。 */
+    /**
+     * Computes the compensated ScrollPane {@code scrollY} that keeps an anchor block at the
+     * exact same vertical screen position when {@code DragLayout.space} changes.
+     *
+     * <p>In Arc's {@code ScrollPane}, {@code scrollY = 0} is the top of the content and increases
+     * downward. In {@code DragLayout}, {@code child.y} is measured from the bottom, so the
+     * anchor's distance from the top of {@code statements} is
+     * {@code topDist = layoutHeight - (anchorY + anchorHeight)}.
+     */
+    static float computeCompensatedScrollY(
+        float oldScrollY,
+        float oldLayoutHeight, float oldAnchorY, float oldAnchorHeight,
+        float newLayoutHeight, float newAnchorY, float newAnchorHeight,
+        float newMaxY
+    ){
+        float oldTopDist = oldLayoutHeight - (oldAnchorY + oldAnchorHeight);
+        float newTopDist = newLayoutHeight - (newAnchorY + newAnchorHeight);
+        float deltaTop = newTopDist - oldTopDist;
+        return Mathf.clamp(oldScrollY + deltaTop, 0f, Math.max(0f, newMaxY));
+    }
+
+    /** Picks a visible statement element closest to the viewport center to anchor scrollY across spacing switches. */
+    private static Element findViewportAnchor(LCanvas canvas, boolean preferNonSelected){
+        if(canvas == null || canvas.statements == null) return null;
+        Seq<Element> children = canvas.statements.getChildren();
+        if(children.isEmpty()) return null;
+
+        float targetTopDist;
+        if(canvas.pane != null){
+            targetTopDist = canvas.pane.getScrollY() + canvas.pane.getHeight() * 0.5f;
+        }else{
+            targetTopDist = canvas.statements.getHeight() * 0.5f;
+        }
+        float layoutH = canvas.statements.getHeight();
+
+        Element best = null;
+        float bestDist = Float.MAX_VALUE;
+        for(int pass = 0; pass < (preferNonSelected ? 2 : 1); pass++){
+            boolean skipSelected = preferNonSelected && pass == 0;
+            for(Element child : children){
+                if(!child.visible) continue;
+                if(skipSelected && child instanceof StatementElem && selected.contains(child)) continue;
+                float centerTopDist = layoutH - (child.y + child.getHeight() * 0.5f);
+                float dist = Math.abs(centerTopDist - targetTopDist);
+                if(dist < bestDist){
+                    bestDist = dist;
+                    best = child;
+                }
+            }
+            if(best != null) break;
+        }
+        return best;
+    }
+
+    /** 临时修改 DragLayout.space 并立即重排，同时按锚点积木补偿 ScrollPane 滚动位置，
+     *  避免间距切换时视野向上猛跳、松手又弹回原地。 */
     private static void setDragLayoutSpace(LCanvas canvas, float space){
+        setDragLayoutSpace(canvas, space, findViewportAnchor(canvas, true));
+    }
+
+    private static void setDragLayoutSpace(LCanvas canvas, float space, Element anchor){
+        if(canvas == null || canvas.statements == null || dragLayoutSpaceField == null) return;
         try{
+            float oldScrollY = canvas.pane != null ? canvas.pane.getScrollY() : 0f;
+            float oldLayoutHeight = canvas.statements.getHeight();
+            float oldAnchorY = anchor != null ? anchor.y : 0f;
+            float oldAnchorHeight = anchor != null ? anchor.getHeight() : 0f;
+
             dragLayoutSpaceField.setFloat(canvas.statements, space);
             // 同步所有折叠隐藏语句的 space 抵消值，保证 layout() 里 getPrefHeight()+space=0 始终成立
             SugarCanvas.syncFoldHiddenSpace(canvas, space);
@@ -139,6 +203,29 @@ public class BoxSelect{
             canvas.statements.validate();
             canvas.statements.invalidate();
             canvas.statements.validate();
+
+            // 立刻同步父容器与 ScrollPane 的 maxY，并按锚点积木的顶部距离变化补偿 scrollY，
+            // 同时调用 updateVisualScroll() 消除平滑滚动滞后，防止视野上飞与滚动条抖动。
+            if(canvas.statements.parent instanceof WidgetGroup parentGroup){
+                parentGroup.invalidate();
+                parentGroup.validate();
+            }
+            if(canvas.pane != null){
+                canvas.pane.invalidate();
+                canvas.pane.validate();
+                if(anchor != null && anchor.parent == canvas.statements){
+                    float newScrollY = computeCompensatedScrollY(
+                        oldScrollY,
+                        oldLayoutHeight, oldAnchorY, oldAnchorHeight,
+                        canvas.statements.getHeight(), anchor.y, anchor.getHeight(),
+                        canvas.pane.getMaxY()
+                    );
+                    canvas.pane.setScrollY(newScrollY);
+                    canvas.pane.updateVisualScroll();
+                    canvas.pane.invalidate();
+                    canvas.pane.validate();
+                }
+            }
         }catch(Exception e){
             Log.warn("[LogicAssist] Failed to set layout space", e);
         }
@@ -1147,51 +1234,56 @@ public class BoxSelect{
         //       代价是往折叠语句里拖语句时腾位空间按原间距计算，可能显得随机。
         if(dragExpandSpacingEnabled()){
             spaceSwitchedDuringDrag = true;
-            // 切换布局前记录每个积木的 y（0f 间距布局），用于计算切换补偿。
-            // setDragLayoutSpace(10f) 会触发重排，所有积木上移 (N-i)×10f，
-            // 若不补偿，被拖积木相对鼠标锚点会整体偏移（blockend 等高小的块尤其明显）。
-            float[] yBefore = new float[children.size];
+            // 切换间距前先定位"手指/鼠标按下的选中积木"作为视口锚点。
+            Element anchor = null;
             for(int i = 0; i < children.size; i++){
-                yBefore[i] = children.get(i).y;
-            }
-
-            // 拖动期间把积木间距切到 10f（分得更开，方便操作），并立即重排，
-            // 让 DragLayout 高度/滚动条范围同步变大。结束拖动时恢复 0f。
-            setDragLayoutSpace(canvas, Scl.scl(10f));
-
-            // 保存所有积木的原始 y 坐标（layout() 会修改，拖动期间需要恢复）。
-            // 注意：必须在 setDragLayoutSpace 重排之后记录，基准才是 10f 间距的布局。
-            dragBaseYs = new float[children.size];
-            dragYOffsets = new float[children.size];
-            for(int i = 0; i < children.size; i++){
-                dragBaseYs[i] = children.get(i).y;
-                // 补偿 = 切换前位置 - 切换后位置：让被拖积木视觉上仍锚定在按下点
-                dragYOffsets[i] = yBefore[i] - dragBaseYs[i];
-            }
-
-            // 批量拖拽统一补偿：定位"鼠标按下时所在积木"，取其 dragYOffsets 作为整组统一偏移。
-            // 否则组内每块各自锚定 0f 紧凑布局，导致被拖组内部间距挤成 0f，
-            // 与腾位/指示器/非选中积木（都用 10f）不一致，批量拖拽时间距混乱。
-            int anchorIdx = -1;
-            for(int i = 0; i < children.size; i++){
-                float top = yBefore[i] + children.get(i).getHeight();
-                boolean isSelected = children.get(i) instanceof StatementElem && selected.contains(children.get(i));
-                if(dragStartLocalY >= yBefore[i] && dragStartLocalY <= top && isSelected){
-                    anchorIdx = i;
+                Element c = children.get(i);
+                if(!c.visible) continue;
+                float top = c.y + c.getHeight();
+                boolean isSelected = c instanceof StatementElem && selected.contains(c);
+                if(dragStartLocalY >= c.y && dragStartLocalY <= top && isSelected){
+                    anchor = c;
                     break;
                 }
             }
-            if(anchorIdx < 0){
-                // 兜底：选中组里最靠前的一块
+            if(anchor == null){
                 for(int i = 0; i < children.size; i++){
-                    if(children.get(i) instanceof StatementElem && selected.contains(children.get(i))){
-                        anchorIdx = i;
+                    Element c = children.get(i);
+                    if(c.visible && c instanceof StatementElem && selected.contains(c)){
+                        anchor = c;
                         break;
                     }
                 }
             }
-            if(anchorIdx >= 0){
-                dragAnchorOffset = dragYOffsets[anchorIdx];
+            if(anchor == null){
+                anchor = findViewportAnchor(canvas, false);
+            }
+
+            float anchorStageYBefore = anchor != null
+                ? anchor.localToStageCoordinates(Tmp.v1.set(0f, anchor.getHeight())).y
+                : Float.NaN;
+
+            // 拖动期间把积木间距切到 10f，同时按锚点积木补偿 ScrollPane.scrollY，
+            // 让视口与被抓起的积木停留在原屏幕位置，不再向上猛飞。
+            setDragLayoutSpace(canvas, Scl.scl(10f), anchor);
+
+            // 关键：间距和滚动位置都已更新，必须在新的 statements 坐标系下重算拖拽起点，
+            // 否则 updateDrag 的 localMouse - dragStartLocal 会混入旧/新坐标系差值。
+            Vec2 startLocalAfter = canvas.statements.stageToLocalCoordinates(Tmp.v2.set(mx, my));
+            dragStartLocalX = startLocalAfter.x;
+            dragStartLocalY = startLocalAfter.y;
+
+            // 保存所有积木在新 10f 布局下的基准 y。
+            dragBaseYs = new float[children.size];
+            for(int i = 0; i < children.size; i++){
+                dragBaseYs[i] = children.get(i).y;
+            }
+
+            // 未触顶/触底裁剪时 anchorStageYAfter == anchorStageYBefore，dragAnchorOffset 为 0；
+            // 若在列表极顶部因 scrollY>=0 被裁剪，仅补偿剩余极小差值，保证积木仍紧贴手指。
+            if(anchor != null && !Float.isNaN(anchorStageYBefore)){
+                float anchorStageYAfter = anchor.localToStageCoordinates(Tmp.v1.set(0f, anchor.getHeight())).y;
+                dragAnchorOffset = anchorStageYBefore - anchorStageYAfter;
             }
         }else{
             // 关闭间距扩展（默认）：不切换 space，积木保持当前布局。记录当前 y 作为拖动基准，
