@@ -321,6 +321,23 @@ public class SugarCanvas extends LCanvas{
         }
     }
 
+    /**
+     * Scrollable canvas lives inside a {@code .grow()} cell in {@code SugarLogicDialog}.
+     * Vanilla {@code ScrollPane.getPrefHeight()} reports the full unclipped height of all
+     * statements (e.g. 2,500+ px for 20+ blocks), which makes Arc's {@code Table} shrink
+     * sibling rows — pushing the bottom button bar off screen proportionally to block count.
+     * Returning 0 lets {@code .grow()} fill the exact remaining viewport between top and bottom bars.
+     */
+    @Override
+    public float getPrefHeight(){
+        return 0f;
+    }
+
+    @Override
+    public float getMinHeight(){
+        return 0f;
+    }
+
     @Override
     public void rebuild(){
         BoxSelect.canvasWillChange(this);

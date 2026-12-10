@@ -513,7 +513,7 @@ public class SugarLogicDialog extends LogicDialog{
         buttons.clearChildren();
         // See the method comment: vanilla's 160px default maximum would clamp the containers
         // below to a single button and let their fixed-size children overlap each other.
-        buttons.defaults().maxWidth(0f);
+        buttons.defaults().maxWidth(0f).maxHeight(0f).minHeight(0f);
 
         Table centeredTable = new Table();
         centeredTable.defaults().size(barButtonWidth, barButtonHeight);
@@ -578,8 +578,8 @@ public class SugarLogicDialog extends LogicDialog{
 
             Table row1 = new Table();
             row1.center();
-            float iconRowH = 48f;
-            row1.defaults().growX().height(iconRowH).pad(2f);
+            float iconRowH = 58f;
+            row1.defaults().growX().height(iconRowH).pad(0f, 1f, 0f, 1f);
 
             arc.scene.ui.ImageButton cBack = row1.button(Icon.left, Styles.defaulti, this::hide).get();
             cBack.name = "back";
@@ -600,14 +600,14 @@ public class SugarLogicDialog extends LogicDialog{
 
             Table row2 = new Table();
             row2.center();
-            float textRowH = 54f;
-            row2.defaults().growX().minWidth(0f).height(textRowH).pad(2f);
+            float textRowH = 62f;
+            row2.defaults().growX().minWidth(0f).height(textRowH).pad(0f, 1f, 0f, 1f);
             if(varsBtn != null && varsBtn.visible) row2.add(varsBtn);
             if(editBtn != null && editBtn.visible) row2.add(editBtn);
             if(addBtn != null && addBtn.visible) row2.add(addBtn);
 
-            buttons.add(row1).growX().minWidth(0f).padLeft(4f).padRight(4f).padTop(2f).row();
-            buttons.add(row2).growX().minWidth(0f).padLeft(4f).padRight(4f).padBottom(2f);
+            buttons.add(row1).growX().minWidth(0f).height(iconRowH).pad(0f, 3f, 0f, 3f).row();
+            buttons.add(row2).growX().minWidth(0f).height(textRowH).pad(0f, 3f, 0f, 3f);
             buttons.invalidateHierarchy();
             return;
         }
@@ -2005,13 +2005,20 @@ public class SugarLogicDialog extends LogicDialog{
     private void setBottomButtonsCollapsedForIme(boolean collapsed){
         if(buttons == null) return;
         // On mobile with dedicated TsMobileEditorDialog, the code editor lives in its own
-        // full-screen modal dialog; never collapse SugarLogicDialog's Block Mode bottom bar.
-        boolean hide = collapsed && editorMode == EditorMode.CODE && Vars.mobile && mobileCodeDialog == null;
+        // full-screen modal dialog; never touch SugarLogicDialog's buttons cell constraints
+        // (setting cell.minHeight(0f) on buttons lets Arc shrink/clip the bottom bar).
+        if(!Vars.mobile || mobileCodeDialog != null){
+            if(!buttons.visible){
+                buttons.visible = true;
+                invalidateHierarchy();
+            }
+            return;
+        }
+        boolean hide = collapsed && editorMode == EditorMode.CODE;
         buttons.visible = !hide;
         arc.scene.ui.layout.Cell<?> cell = getCell(buttons);
         if(cell != null){
-            cell.minHeight(0f);
-            cell.maxHeight(hide ? 0f : 10000f);
+            cell.maxHeight(hide ? 0f : 0f);
             invalidateHierarchy();
         }
     }

@@ -64,6 +64,7 @@ public class BottomBarLayoutTest{
         narrowBarWouldOverlapSoItMustWrap();
         anonymousAddButtonSurvivesTheInstallOrder();
         addClaimIsIdempotentAndLeavesNamedButtons();
+        tallCanvasNeverPushesBottomBarOffScreen();
 
         System.out.println("LogicSugar BottomBarLayout self-test passed.");
     }
@@ -487,6 +488,55 @@ public class BottomBarLayoutTest{
         Bounds(float left, float right){
             this.left = left;
             this.right = right;
+        }
+    }
+
+    private static void tallCanvasNeverPushesBottomBarOffScreen(){
+        Scl.setProduct(1f);
+        for(int count : new int[]{1, 5, 13, 23, 127, 400, 1000}){
+            final int n = count;
+            Table dialog = new Table();
+            dialog.setBounds(0f, 0f, 420f, 900f);
+
+            Table topBar = new Table(){
+                @Override public float getPrefHeight(){ return 40f; }
+                @Override public float getMinHeight(){ return 40f; }
+            };
+            Table canvas = new Table(){
+                @Override public float getPrefHeight(){ return 0f; }
+                @Override public float getMinHeight(){ return 0f; }
+            };
+            Element pane = new Element(){
+                @Override public float getPrefWidth(){ return 300f; }
+                @Override public float getPrefHeight(){ return n * 110f; }
+                @Override public float getMinHeight(){ return 0f; }
+            };
+            canvas.add(pane).grow();
+
+            Table buttons = new Table();
+            buttons.defaults().size(160f, 64f);
+            buttons.defaults().maxWidth(0f).maxHeight(0f).minHeight(0f);
+            Table r1 = new Table(){
+                @Override public float getPrefHeight(){ return 58f; }
+                @Override public float getMinHeight(){ return 58f; }
+            };
+            Table r2 = new Table(){
+                @Override public float getPrefHeight(){ return 62f; }
+                @Override public float getMinHeight(){ return 62f; }
+            };
+            buttons.add(r1).growX().minWidth(0f).height(58f).pad(0f).row();
+            buttons.add(r2).growX().minWidth(0f).height(62f).pad(0f);
+
+            dialog.add(topBar).growX().minWidth(0f).row();
+            dialog.add(canvas).grow().minHeight(0f).row();
+            dialog.add(buttons).growX();
+            dialog.layout();
+            buttons.layout();
+
+            check(Math.abs(buttons.y) < 0.5f && Math.abs(buttons.getHeight() - 120f) < 0.5f,
+                "bottom bar drifted for n=" + n + ": y=" + buttons.y + " h=" + buttons.getHeight());
+            check(Math.abs(r1.y - (r2.y + r2.getHeight())) < 0.5f,
+                "gap appeared between row1 and row2: r1.y=" + r1.y + " r2.top=" + (r2.y + r2.getHeight()));
         }
     }
 
