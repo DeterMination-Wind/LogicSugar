@@ -1514,11 +1514,7 @@ public class SugarLogicDialog extends LogicDialog{
         this.editingPrivileged = privileged;
         discardButton.visible = executor == null;
         this.openedCode = code == null ? "" : code;
-        if(executor != null && SugarMultiThread.isManagedWorkerCode(code)){
-            String info = SugarMultiThread.managedWorkerInfo(code);
-            Core.app.post(() -> Vars.ui.showInfoFade(
-                Core.bundle.format("logicsugar.worker.managedNotice", info == null ? "" : info)));
-        }
+        boolean managedWorker = executor != null && SugarMultiThread.isManagedWorkerCode(code);
         this.openedUnreadable = false;
         this.originalCode = null;
         this.recoveredSugar = null;
@@ -1588,11 +1584,10 @@ public class SugarLogicDialog extends LogicDialog{
             originalCode = null;
             recoveredSugar = null;
             showingOriginal = false;
-            clearNoticeBanner();
             clearOriginalViewCache();
             announceMode = null;
             Log.warn("[LogicSugar] processor code could not be parsed, opening an empty editor: @", reason);
-            Core.app.post(() -> Vars.ui.showInfoFade(Core.bundle.format("logicsugar.open.unreadable", reason)));
+            showNoticeBanner(Core.bundle.format("logicsugar.open.unreadable", reason));
         }else if(decision.fallback){
             final String reason = decision.failure;
             if(fromDraft) drafts.remove(key);
@@ -1603,10 +1598,13 @@ public class SugarLogicDialog extends LogicDialog{
             clearOriginalViewCache();
             announceMode = null;
             Log.warn("[LogicSugar] the sugar source could not be parsed, opening the stored program: @", reason);
-            Core.app.post(() -> Vars.ui.showInfoFade(Core.bundle.format(fromDraft
-                ? "logicsugar.open.draftDropped" : "logicsugar.open.fallback", reason)));
+            showNoticeBanner(Core.bundle.format(fromDraft
+                ? "logicsugar.open.draftDropped" : "logicsugar.open.fallback", reason));
+        }else if(managedWorker){
+            String info = SugarMultiThread.managedWorkerInfo(code);
+            showNoticeBanner(Core.bundle.format("logicsugar.worker.managedNotice", info == null ? "" : info));
         }else if(announceMode == SugarDecompiler.OpeningMode.inferred){
-            Core.app.post(() -> Vars.ui.showInfoFade("@logicsugar.recovered"));
+            showNoticeBanner(Core.bundle.get("logicsugar.recovered"));
         }else if(announceMode == SugarDecompiler.OpeningMode.raw && !SugarDecompiler.isBlankCode(code)){
             showNoticeBanner(Core.bundle.get("logicsugar.external.edit"));
         }
