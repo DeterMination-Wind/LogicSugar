@@ -50,6 +50,7 @@ public class TsMobileEditorDialog extends Dialog{
         default void onBeforeOpenModal(){}
         default void onPasteClipboard(){}
         default void onSelectAll(){}
+        default void onDismissNotice(){}
     }
 
     private final Callbacks cb;
@@ -271,7 +272,10 @@ public class TsMobileEditorDialog extends Dialog{
             TextButton close = new TextButton("×", Styles.cleart);
             close.getLabel().setFontScale(0.95f);
             close.getLabel().setColor(RustwrightTheme.TEXT_MUTED);
-            close.clicked(this::clearNotice);
+            close.clicked(() -> {
+                clearNotice();
+                if(cb != null) cb.onDismissNotice();
+            });
             bar.add(close).size(28f).right();
         }).growX().minWidth(0f).row();
         noticeSlot.image(Tex.whiteui).color(RustwrightTheme.DIVIDER).height(1f).growX();

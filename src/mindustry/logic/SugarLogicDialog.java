@@ -268,6 +268,7 @@ public class SugarLogicDialog extends LogicDialog{
                     @Override public void onBeforeOpenModal(){ if(tsCodeView != null) tsCodeView.endMobileIme(); }
                     @Override public void onPasteClipboard(){ if(tsCodeView != null) tsCodeView.pasteFromClipboard(); }
                     @Override public void onSelectAll(){ if(tsCodeView != null){ tsCodeView.selectAllCode(); } }
+                    @Override public void onDismissNotice(){ clearNoticeBanner(); }
                 });
         }
         tsCodeView.bindContexts(this::buildTsAnalysisContext, this::buildTsCompileContext,
