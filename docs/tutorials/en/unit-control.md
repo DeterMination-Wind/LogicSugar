@@ -271,3 +271,5 @@ Ready to read every single lowered instruction, label, and jump? Continue to the
 - [Glossary](../../glossary.md): unit-control cards, carrier, hidden state variables.
 - [Testing guide](../../testing.md): `unitControlTest` and the manual checklist.
 - [Chinese](../unit-control.md).
+
+> **Compiler optimization**: Consecutive `flaglayout.get(...)` calls targeting the same unit (with no intervening label, jump, `ubind`, `ucontrol`, or reassignment to the target unit variable) automatically reuse the already-loaded `__ls_fl_f` register and elide redundant `sensor @flag` instructions.

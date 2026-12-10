@@ -47,13 +47,16 @@ public class TsTopBar extends Table{
     private final TextButton blockBtn;
     private final TextButton codeBtn;
     private final Label budgetLabel;
+    private final Label blockBudgetLabel;
     private final Label caretLabel;
     private final TextButton diagBtn;
     private final TextButton langBtn;
 
     private Table codeTools;
+    private Table blockBudgetTable;
     private Table compactStatusRow;
     private boolean codeMode = false;
+    private boolean blockBudgetVisible = false;
     private boolean compactLayout = false;
 
     public TsTopBar(Callbacks cb){
@@ -76,6 +79,12 @@ public class TsTopBar extends Table{
         budgetLabel = new Label("0 / 1000", Styles.outlineLabel);
         budgetLabel.setFontScale(0.84f);
         budgetLabel.setColor(Pal.heal);
+
+        blockBudgetLabel = new Label("", Styles.outlineLabel);
+        blockBudgetLabel.setFontScale(0.72f);
+        blockBudgetLabel.setAlignment(arc.util.Align.right);
+        blockBudgetLabel.setWrap(false);
+        blockBudgetLabel.setColor(Color.lightGray);
 
         caretLabel = new Label("L1:1", Styles.outlineLabel);
         caretLabel.setFontScale(0.80f);
@@ -152,6 +161,9 @@ public class TsTopBar extends Table{
         clearChildren();
         codeTools = new Table();
         codeTools.left();
+        blockBudgetTable = new Table();
+        blockBudgetTable.right();
+        blockBudgetTable.add(blockBudgetLabel).right().minWidth(0f);
         compactStatusRow = null;
 
         if(compactLayout){
@@ -183,7 +195,8 @@ public class TsTopBar extends Table{
                 }).size(34f).padRight(1f);
                 codeTools.button(Icon.list, Styles.clearNonei, this::openMobileMoreMenu).size(34f);
 
-                row1.add(codeTools).growX().minWidth(0f);
+                blockBudgetLabel.setFontScale(0.70f);
+                row1.stack(codeTools, blockBudgetTable).growX().minWidth(0f);
             }).growX().minWidth(0f).padBottom(2f).row();
 
             // Row 2 (slim borderless status strip, code mode only): [0 / 1000]  [1警告]  <spacer>  [L12:2]
@@ -251,7 +264,8 @@ public class TsTopBar extends Table{
                 codeTools.button(Icon.list, Styles.flati, this::openMobileMoreMenu).size(34f, 32f);
             }
 
-            add(codeTools).growX().minWidth(0f);
+            blockBudgetLabel.setFontScale(0.78f);
+            stack(codeTools, blockBudgetTable).growX().minWidth(0f);
             row();
             image(Tex.whiteui).color(Pal.gray).height(2f).growX().colspan(3);
         }
@@ -276,6 +290,7 @@ public class TsTopBar extends Table{
         blockBtn.getLabel().setColor(codeMode ? Color.lightGray : Pal.accent);
         codeBtn.getLabel().setColor(codeMode ? Pal.accent : Color.lightGray);
         if(codeTools != null) codeTools.visible = codeMode;
+        if(blockBudgetTable != null) blockBudgetTable.visible = !codeMode && blockBudgetVisible;
         if(compactStatusRow != null){
             compactStatusRow.visible = codeMode;
             Cell<?> cell = getCell(compactStatusRow);
@@ -332,5 +347,18 @@ public class TsTopBar extends Table{
         if(langBtn != null && lang != null){
             langBtn.setText(lang.displayName);
         }
+    }
+
+    /** Updates the Block Mode instruction & storage readout shown in the top-right corner on compact/narrow screens. */
+    public void updateBlockBudget(String text, Color color){
+        if(blockBudgetLabel == null) return;
+        blockBudgetLabel.setText(text == null ? "" : text);
+        if(color != null) blockBudgetLabel.setColor(color);
+    }
+
+    /** Controls whether the top-right Block Mode readout is shown (enabled when the bottom bar uses compact 2-row layout). */
+    public void setBlockBudgetVisible(boolean visible){
+        this.blockBudgetVisible = visible;
+        if(blockBudgetTable != null) blockBudgetTable.visible = !codeMode && blockBudgetVisible;
     }
 }

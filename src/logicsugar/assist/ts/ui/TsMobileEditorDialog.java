@@ -53,6 +53,7 @@ public class TsMobileEditorDialog extends Dialog{
     }
 
     private final Callbacks cb;
+    private final Table noticeSlot = new Table();
     private final Table editorHost = new Table();
     private final TextButton langBtn;
     private final TextButton diagBtn;
@@ -184,8 +185,12 @@ public class TsMobileEditorDialog extends Dialog{
         // Hairline divider
         image(Tex.whiteui).color(RustwrightTheme.DIVIDER).height(1f).growX().row();
 
+        // Inline notice banner (layout-participating, pushes editor down instead of overlapping line 1)
+        noticeSlot.name = "logicsugar-mobile-notice";
+        add(noticeSlot).growX().minWidth(0f).row();
+
         // Row 3: Full-height editor host (edge-to-edge down to y=0 / soft keyboard)
-        add(editorHost).grow().minWidth(0f);
+        add(editorHost).grow().minWidth(0f).minHeight(0f);
 
         // Mobile Back / Escape handling: dismiss soft keyboard first, never accidentally close page
         addCaptureListener(new InputListener(){
@@ -247,6 +252,37 @@ public class TsMobileEditorDialog extends Dialog{
 
     public void detachEditor(){
         editorHost.clearChildren();
+    }
+
+    /** Shows a non-overlapping inline notice strip above the code editor (pushes line 1 down cleanly). */
+    public void showNotice(String text){
+        noticeSlot.clearChildren();
+        if(text == null || text.isEmpty()){
+            invalidateHierarchy();
+            return;
+        }
+        noticeSlot.table(RustwrightTheme.solid(RustwrightTheme.BG_STRIP), bar -> {
+            bar.left().margin(4f, 10f, 4f, 6f);
+            Label lbl = new Label(text, Styles.defaultLabel);
+            lbl.setFontScale(0.76f);
+            lbl.setColor(RustwrightTheme.WARN_AMBER);
+            lbl.setWrap(true);
+            bar.add(lbl).left().growX().minWidth(0f).padRight(6f);
+            TextButton close = new TextButton("×", Styles.cleart);
+            close.getLabel().setFontScale(0.95f);
+            close.getLabel().setColor(RustwrightTheme.TEXT_MUTED);
+            close.clicked(this::clearNotice);
+            bar.add(close).size(28f).right();
+        }).growX().minWidth(0f).row();
+        noticeSlot.image(Tex.whiteui).color(RustwrightTheme.DIVIDER).height(1f).growX();
+        invalidateHierarchy();
+    }
+
+    public void clearNotice(){
+        if(noticeSlot.hasChildren()){
+            noticeSlot.clearChildren();
+            invalidateHierarchy();
+        }
     }
 
     public void updateLanguage(CodeLanguage lang){

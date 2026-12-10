@@ -830,6 +830,11 @@ public class SugarCanvas extends LCanvas{
     final class StructureController{
         final Seq<Pair> pairs = new Seq<>();
         final IdentityHashMap<StatementElem, Integer> indices = new IdentityHashMap<>();
+
+        void clear(){
+            pairs.clear();
+            indices.clear();
+        }
         boolean[] compilerInvalid = {};
         private int signature;
         /** 复用缓冲：refresh() 每帧对每条语句算一次签名，复用可避免每帧等量垃圾。 */
@@ -1129,6 +1134,16 @@ public class SugarCanvas extends LCanvas{
         }
     }
     /** Detaches any floating autocomplete / escape-preview overlays from Core.scene when the dialog closes. */
+    /** Releases heavy statement UI subtrees once the dialog has closed and saved, lowering idle heap on Android. */
+    public void clearForHide(){
+        cleanupOverlays();
+        BoxSelect.canvasWillChange(this);
+        if(statements != null){
+            statements.clearChildren();
+        }
+        structure.clear();
+    }
+
     public void cleanupOverlays(){
         if(autocomplete != null) autocomplete.cleanup();
         if(escapePreview != null) escapePreview.cleanup();

@@ -20,7 +20,7 @@ import logicsugar.assist.expr.ExprCompiler;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.IdentityHashMap;
+import java.util.WeakHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -76,11 +76,11 @@ public final class VarDisplayFilter{
     private static float timer;
 
     /** Pre-filter full arrays, cached for restore. Keyed by executor. */
-    private static final Map<LExecutor, LVar[]> fullAllVars = new IdentityHashMap<>();
-    private static final Map<LExecutor, LVar[]> fullVars = new IdentityHashMap<>();
+    private static final Map<LExecutor, LVar[]> fullAllVars = new WeakHashMap<>();
+    private static final Map<LExecutor, LVar[]> fullVars = new WeakHashMap<>();
     /** Code each cache was captured for; mismatches mean the executor was reloaded. */
-    private static final Map<LExecutor, String> allVarsCode = new IdentityHashMap<>();
-    private static final Map<LExecutor, String> varsCode = new IdentityHashMap<>();
+    private static final Map<LExecutor, String> allVarsCode = new WeakHashMap<>();
+    private static final Map<LExecutor, String> varsCode = new WeakHashMap<>();
 
     private VarDisplayFilter(){}
 

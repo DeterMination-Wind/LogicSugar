@@ -144,8 +144,8 @@ public final class TutorialCatalog{
         register(entries, "flaglayout", "unit-control.md",
             "flaglayout wf \"owner:16, slot:6, state:4\"\n"
                 + "datacall pack f \"wf, 1001, 2, 1\"\n"
-                + "datacall set ~ \"wf, @unit, \\\"state\\\", 2\"\n"
-                + "datacall get st \"wf, @unit, \\\"state\\\"\"");
+                + "datacall set ~ \"wf, @unit, ~qstate~q, 2\"\n"
+                + "datacall get st \"wf, @unit, ~qstate~q\"");
 
         register(entries, "array", "array.md",
             "array buf cell1 0 16\n"

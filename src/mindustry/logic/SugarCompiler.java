@@ -899,7 +899,7 @@ public final class SugarCompiler{
             // final destination directly. Semantics-preserving; merges stacked structure-exit
             // defaults and jump-table hole rows that would otherwise hop twice at runtime.
             String rawLowered = hasConcurrency ? SugarMultiThread.rewriteMasterMemoryShared(out.toString(), mtCtx) : out.toString();
-            String lowered = threadAlwaysJumpTargets(rawLowered);
+            String lowered = dedupConsecutiveFlagSensors(threadAlwaysJumpTargets(rawLowered));
             // Anything still in the reserved constant namespace at this point came from a raw
             // token position (plain set/op card, simple condition fields, case values, raw jump).
             // Reject it instead of writing a variable whose name vanilla will never resolve.
@@ -1828,6 +1828,71 @@ public final class SugarCompiler{
      * persistence carriers are simply not jumps, so they terminate adjacency scans and no
      * metadata is ever rewritten.</p>
      */
+    /**
+     * Peephole pass: eliminates redundant consecutive {@code sensor __ls_fl_f <unit> @flag}
+     * instructions emitted by back-to-back {@code flaglayout.get} calls targeting the same unit.
+     *
+     * <p>The cached unit is invalidated on any label (potential jump target), any control-flow or
+     * unit/flag-mutating instruction, or any write to {@code __ls_fl_f}, {@code @counter}, or the
+     * cached unit variable itself. Only pure {@code op}, {@code set}, and non-conflicting
+     * {@code sensor} instructions preserve the cached {@code __ls_fl_f} value.</p>
+     */
+    public static String dedupConsecutiveFlagSensors(String code){
+        if(code == null || code.isEmpty() || !code.contains("sensor __ls_fl_f ")) return code == null ? "" : code;
+        String[] lines = code.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        StringBuilder out = new StringBuilder(code.length());
+        String cachedUnit = null;
+        boolean first = true;
+        for(String line : lines){
+            String trimmed = line.trim();
+            if(trimmed.isEmpty() || trimmed.startsWith("#")){
+                if(!first) out.append('\n');
+                out.append(line);
+                first = false;
+                continue;
+            }
+            if(trimmed.endsWith(":") && !trimmed.contains(" ")){
+                cachedUnit = null;
+                if(!first) out.append('\n');
+                out.append(line);
+                first = false;
+                continue;
+            }
+            String[] toks = trimmed.split("\\s+");
+            if(toks.length == 4 && "sensor".equals(toks[0])
+                && "__ls_fl_f".equals(toks[1]) && "@flag".equals(toks[3])){
+                String unit = toks[2];
+                if(cachedUnit != null && cachedUnit.equals(unit)){
+                    // Redundant consecutive flag read for the exact same unit: elide.
+                    continue;
+                }
+                cachedUnit = unit;
+                if(!first) out.append('\n');
+                out.append(line);
+                first = false;
+                continue;
+            }
+            if(cachedUnit != null){
+                String op = toks[0];
+                boolean safe = false;
+                if("op".equals(op) && toks.length >= 3){
+                    String dest = toks[2];
+                    safe = !"__ls_fl_f".equals(dest) && !"@counter".equals(dest) && !cachedUnit.equals(dest);
+                }else if(("set".equals(op) || "sensor".equals(op)) && toks.length >= 2){
+                    String dest = toks[1];
+                    safe = !"__ls_fl_f".equals(dest) && !"@counter".equals(dest) && !cachedUnit.equals(dest);
+                }
+                if(!safe){
+                    cachedUnit = null;
+                }
+            }
+            if(!first) out.append('\n');
+            out.append(line);
+            first = false;
+        }
+        return out.toString();
+    }
+
     public static String threadAlwaysJumpTargets(String code){
         if(code == null || code.isEmpty()) return code == null ? "" : code;
         String[] lines = code.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
@@ -2025,7 +2090,9 @@ public final class SugarCompiler{
             return false;
         }
         try{
-            return left.equals(executableStream(threadAlwaysJumpTargets(stored)));
+            String threaded = threadAlwaysJumpTargets(stored);
+            if(left.equals(executableStream(threaded))) return true;
+            return left.equals(executableStream(dedupConsecutiveFlagSensors(threaded)));
         }catch(RuntimeException ignored){
             return false;
         }

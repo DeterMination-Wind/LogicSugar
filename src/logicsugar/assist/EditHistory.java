@@ -10,6 +10,9 @@ import java.util.ArrayDeque;
  */
 public final class EditHistory{
     public static final int LIMIT = 80;
+    /** Soft character budget across undo stack so huge 400+ statement scripts do not bloat mobile heap. */
+    public static final int MAX_UNDO_CHARS = 1_500_000;
+    private static final int MIN_UNDO_STEPS = 10;
 
     private final ArrayDeque<String> undo = new ArrayDeque<>();
     private final ArrayDeque<String> redo = new ArrayDeque<>();
@@ -66,7 +69,7 @@ public final class EditHistory{
         }
         if(redo.isEmpty()) return null;
         undo.addLast(baseline);
-        while(undo.size() > LIMIT) undo.removeFirst();
+        trimUndo();
         baseline = redo.removeLast();
         restoring = true;
         return baseline;
@@ -86,9 +89,20 @@ public final class EditHistory{
         String now = current == null ? "" : current;
         if(now.equals(baseline)) return;
         undo.addLast(baseline);
-        while(undo.size() > LIMIT) undo.removeFirst();
+        trimUndo();
         baseline = now;
         if(clearRedo) redo.clear();
+    }
+
+    private void trimUndo(){
+        while(undo.size() > LIMIT) undo.removeFirst();
+        if(undo.size() <= MIN_UNDO_STEPS) return;
+        long total = 0L;
+        for(String snap : undo) total += snap.length();
+        while(undo.size() > MIN_UNDO_STEPS && total > MAX_UNDO_CHARS){
+            String dropped = undo.removeFirst();
+            total -= dropped.length();
+        }
     }
 
     private static boolean same(String a, String b){

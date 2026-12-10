@@ -53,6 +53,7 @@ public final class TutorialSystemTest{
         firstAddHintLifecycle();
         preconditionGuardChecks();
         sourceWiringNails();
+        flagLayoutPreviewHasCleanQuotes();
         System.out.println("LogicSugar tutorial system self-test passed.");
     }
 
@@ -260,6 +261,22 @@ public final class TutorialSystemTest{
             "Neon aggregate settings must also register tutorial prefs");
     }
 
+
+
+    private static void flagLayoutPreviewHasCleanQuotes(){
+        TutorialCatalog.GuideEntry entry = TutorialCatalog.resolveByTopic("flaglayout");
+        check(entry != null, "flaglayout guide entry missing");
+        java.util.List<MiniBlockPreview.BlockRow> rows = MiniBlockPreview.parse(entry.exampleCode);
+        check(rows.size() == 4, "flaglayout example should parse to 4 blocks, got " + rows.size());
+        boolean sawCleanState = false;
+        for(MiniBlockPreview.BlockRow row : rows){
+            for(MiniBlockPreview.FieldChip chip : row.chips){
+                check(!chip.value.contains("\\\""), "stray backslash quote in flaglayout preview: " + chip.value);
+                if(chip.value.contains("\"state\"")) sawCleanState = true;
+            }
+        }
+        check(sawCleanState, "flaglayout preview must render clean \"state\" without backslashes");
+    }
 
     private static ExprStatement exprOf(String dest, String expr){
         ExprStatement st = new ExprStatement();

@@ -875,11 +875,29 @@ public class TsCodeEditorView extends Table{
                 Core.scene.setKeyboardFocus(null);
             }
         }
+        if(lastImeVisible){
+            lastImeVisible = false;
+            if(onImeVisibilityChanged != null) onImeVisibilityChanged.get(false);
+        }
         if(lastImeBottomPad > 0f){
             lastImeBottomPad = 0f;
             imeSpacer.invalidateHierarchy();
             invalidateHierarchy();
         }
+    }
+
+    /** Releases editor buffers, undo history, and diagnostic caches when the logic dialog closes. */
+    public void releaseOnHide(){
+        cleanupPopup();
+        history.reset("");
+        undoCarets.clear();
+        redoCarets.clear();
+        findMatches = new int[0];
+        findActiveIndex = -1;
+        dirty = false;
+        codeArea.setDiagnostics(java.util.Collections.emptyList());
+        codeArea.setText("");
+        diagnosticsPanel.setDiagnostics(java.util.Collections.emptyList(), "");
     }
 
     public float getImeSpacerHeight(){

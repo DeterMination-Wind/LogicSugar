@@ -67,7 +67,7 @@ import java.util.Set;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.IdentityHashMap;
+import java.util.WeakHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -88,7 +88,7 @@ public class SugarLogicDialog extends LogicDialog{
     /** Mirrors LogicBlock.maxCompressedLen (private upstream); read reflectively so the limit
      *  tracks upstream instead of drifting silently when the game adjusts it. */
     private static final int maxCompressedBytes = compressedLimit();
-    private final Map<Object, String> drafts = new IdentityHashMap<>();
+    private final Map<Object, String> drafts = new WeakHashMap<>();
 
     public enum EditorMode{
         BLOCK,
@@ -96,8 +96,8 @@ public class SugarLogicDialog extends LogicDialog{
     }
 
     private EditorMode editorMode = EditorMode.BLOCK;
-    private final Map<Object, logicsugar.assist.ts.TsDraftStore.Entry> tsDrafts = new IdentityHashMap<>();
-    private final Map<Object, Map<Integer, String>> tsLabelNames = new IdentityHashMap<>();
+    private final Map<Object, logicsugar.assist.ts.TsDraftStore.Entry> tsDrafts = new WeakHashMap<>();
+    private final Map<Object, Map<Integer, String>> tsLabelNames = new WeakHashMap<>();
     private TsTopBar tsTopBar;
     private TsCodeEditorView tsCodeView;
     private logicsugar.assist.ts.TsSourceMap lastCodeSourceMap;
@@ -171,6 +171,8 @@ public class SugarLogicDialog extends LogicDialog{
     private float historyIdle;
     private Button undoButton;
     private Button redoButton;
+    private final Table noticeSlot = new Table();
+    private String activeNoticeText = null;
     /** Width used by the last desktop bottom-bar layout; changed after the dialog gets a real size. */
     private float bottomButtonsWidth = -1f;
 
@@ -192,8 +194,12 @@ public class SugarLogicDialog extends LogicDialog{
         super();
         hidden(() -> {
             FirstAddHintBar.dismiss();
-            if(canvas instanceof SugarCanvas sc) sc.cleanupOverlays();
-            if(tsCodeView != null) tsCodeView.cleanupPopup();
+            clearNoticeBanner();
+            history.reset("");
+            lastHistorySnap = "";
+            lastCodeSourceMap = null;
+            if(tsCodeView != null) tsCodeView.releaseOnHide();
+            if(canvas instanceof SugarCanvas sc) sc.clearForHide();
             if(mobileCodeDialog != null && mobileCodeDialog.isShown()){ mobileCodeDialog.clearActions(); mobileCodeDialog.hide(null); }
         });
         clearChildren();
@@ -289,10 +295,13 @@ public class SugarLogicDialog extends LogicDialog{
         canvas.name = "canvas";
         add(tsTopBar).growX().minWidth(0f).name("logicsugar-ts-topbar");
         row();
+        noticeSlot.name = "logicsugar-notice-banner";
+        add(noticeSlot).growX().minWidth(0f);
+        row();
         if(Vars.mobile){
-            add(canvas).grow().name("logicsugar-editor-stack");
+            add(canvas).grow().minHeight(0f).name("logicsugar-editor-stack");
         }else{
-            stack(canvas, tsCodeView).grow().name("logicsugar-editor-stack");
+            stack(canvas, tsCodeView).grow().minHeight(0f).name("logicsugar-editor-stack");
         }
         row();
         add(buttons).growX().name("buttons");
@@ -545,6 +554,7 @@ public class SugarLogicDialog extends LogicDialog{
         float sideWidth = debugTable.getPrefWidth() + Scl.scl(12f);
         float wideEnough = centeredTable.getPrefWidth() + 2f * sideWidth + Scl.scl(barRowPad);
         if(available >= wideEnough){
+            if(tsTopBar != null) tsTopBar.setBlockBudgetVisible(false);
             Table debugRegion = new Table();
             debugRegion.right();
             debugRegion.add(debugTable).right();
@@ -553,7 +563,56 @@ public class SugarLogicDialog extends LogicDialog{
             return;
         }
 
-        // 2) Narrow (every phone, and any window too small for the centered stack): pack the
+        // 2a) Narrow Block Mode (mobile portrait / narrow window):
+        //     Move instruction & storage readout to the empty top-right corner of TsTopBar,
+        //     and pack all bottom actions into a compact 2-row layout:
+        //       Row 1 (icon-only): Back, FuncLib, Undo, Redo (+ Discard in library sessions)
+        //       Row 2 (icon+text): Variables, Edit, Add
+        if(editorMode == EditorMode.BLOCK){
+            if(tsTopBar != null) tsTopBar.setBlockBudgetVisible(true);
+            Element varsBtn = findInArray(centered, "variables");
+            Element editBtn = findInArray(centered, "edit");
+            Element addBtn = findInArray(centered, "add");
+            Element discardEl = findInArray(centered, "funclib-discard");
+            boolean showDiscard = discardEl != null && discardEl.visible;
+
+            Table row1 = new Table();
+            row1.center();
+            float iconRowH = 48f;
+            row1.defaults().growX().height(iconRowH).pad(2f);
+
+            arc.scene.ui.ImageButton cBack = row1.button(Icon.left, Styles.defaulti, this::hide).get();
+            cBack.name = "back";
+            arc.scene.ui.ImageButton cFunc = row1.button(Icon.book, Styles.defaulti, () -> new FunctionLibraryDialog().show()).get();
+            cFunc.name = "funclib";
+            arc.scene.ui.ImageButton cUndo = row1.button(Icon.undo, Styles.defaulti, this::performUndo).get();
+            cUndo.name = "logicsugar-undo";
+            undoButton = cUndo;
+            arc.scene.ui.ImageButton cRedo = row1.button(Icon.redo, Styles.defaulti, this::performRedo).get();
+            cRedo.name = "logicsugar-redo";
+            redoButton = cRedo;
+            if(showDiscard){
+                arc.scene.ui.ImageButton cDiscard = row1.button(Icon.cancel, Styles.defaulti, this::discardLibraryChanges).get();
+                cDiscard.name = "funclib-discard";
+                discardButton = cDiscard;
+            }
+            refreshHistoryButtons();
+
+            Table row2 = new Table();
+            row2.center();
+            float textRowH = 54f;
+            row2.defaults().growX().minWidth(0f).height(textRowH).pad(2f);
+            if(varsBtn != null && varsBtn.visible) row2.add(varsBtn);
+            if(editBtn != null && editBtn.visible) row2.add(editBtn);
+            if(addBtn != null && addBtn.visible) row2.add(addBtn);
+
+            buttons.add(row1).growX().minWidth(0f).padLeft(4f).padRight(4f).padTop(2f).row();
+            buttons.add(row2).growX().minWidth(0f).padLeft(4f).padRight(4f).padBottom(2f);
+            buttons.invalidateHierarchy();
+            return;
+        }
+
+        // 2b) Narrow Code Mode fallback: pack the
         //    individual cells into rows that really fit, so nothing is squeezed into its
         //    neighbour.  A cell never shares a row unless that row can hold it; at worst a
         //    single cell keeps a row to itself rather than being dropped or overlapped.
@@ -602,6 +661,14 @@ public class SugarLogicDialog extends LogicDialog{
      * where {@link #barBudgetWidth} comes from, so the two must stay in step or the row packing
      * measures a cell the layout does not actually produce.
      */
+    private static Element findInArray(Element[] arr, String name){
+        if(arr == null || name == null) return null;
+        for(Element e : arr){
+            if(e != null && name.equals(e.name)) return e;
+        }
+        return null;
+    }
+
     private void addBarCell(Table row, Element element){
         if(element == budgetLabel){
             row.add(element).width(barBudgetWidth - 2f * barCellPad).height(barButtonHeight)
@@ -614,13 +681,13 @@ public class SugarLogicDialog extends LogicDialog{
     private void installHistoryButtons(){
         if(!Vars.mobile) return;
         if(buttons.find("logicsugar-undo") == null){
-            undoButton = buttons.button("@logicsugar.undo", Icon.left, this::performUndo).get();
+            undoButton = buttons.button("@logicsugar.undo", Icon.undo, this::performUndo).get();
             undoButton.name = "logicsugar-undo";
         }else if(buttons.find("logicsugar-undo") instanceof Button button){
             undoButton = button;
         }
         if(buttons.find("logicsugar-redo") == null){
-            redoButton = buttons.button("@logicsugar.redo", Icon.rightOpen, this::performRedo).get();
+            redoButton = buttons.button("@logicsugar.redo", Icon.redo, this::performRedo).get();
             redoButton.name = "logicsugar-redo";
         }else if(buttons.find("logicsugar-redo") instanceof Button button){
             redoButton = button;
@@ -1512,6 +1579,7 @@ public class SugarLogicDialog extends LogicDialog{
             showCompileError(new IllegalArgumentException("Cannot open the logic editor: " + decision.failure), false);
             return;
         }
+        clearNoticeBanner();
         if(decision.unreadable){
             final String reason = decision.failure;
             if(fromDraft) drafts.remove(key);
@@ -1520,6 +1588,7 @@ public class SugarLogicDialog extends LogicDialog{
             originalCode = null;
             recoveredSugar = null;
             showingOriginal = false;
+            clearNoticeBanner();
             clearOriginalViewCache();
             announceMode = null;
             Log.warn("[LogicSugar] processor code could not be parsed, opening an empty editor: @", reason);
@@ -1539,7 +1608,7 @@ public class SugarLogicDialog extends LogicDialog{
         }else if(announceMode == SugarDecompiler.OpeningMode.inferred){
             Core.app.post(() -> Vars.ui.showInfoFade("@logicsugar.recovered"));
         }else if(announceMode == SugarDecompiler.OpeningMode.raw && !SugarDecompiler.isBlankCode(code)){
-            Core.app.post(() -> Vars.ui.showInfoFade("@logicsugar.external.edit"));
+            showNoticeBanner(Core.bundle.get("logicsugar.external.edit"));
         }
 
         Cons<String> submit = sugar -> submit(sugar, executor, modified, key, false);
@@ -1831,11 +1900,13 @@ public class SugarLogicDialog extends LogicDialog{
             lastBudget = null;
             int libraryLines = SugarCompiler.emittedInstructionCount(sugar);
             boolean libraryOver = libraryLines > SugarFunctions.libraryInstructionLimit;
-            budgetLabel.setText(Core.bundle.format(
+            String libText = Core.bundle.format(
                 libraryOver ? "logicsugar.budget.library.over" : "logicsugar.budget.library",
-                libraryLines, SugarFunctions.libraryInstructionLimit));
-
-            budgetLabel.setColor(libraryOver ? Pal.remove : Color.lightGray);
+                libraryLines, SugarFunctions.libraryInstructionLimit);
+            Color libColor = libraryOver ? Pal.remove : Color.lightGray;
+            budgetLabel.setText(libText);
+            budgetLabel.setColor(libColor);
+            if(tsTopBar != null) tsTopBar.updateBlockBudget(libText, libColor);
             return;
         }
         SugarCompiler.FuncMode currentMode = SugarCompiler.currentMode();
@@ -1879,8 +1950,10 @@ public class SugarLogicDialog extends LogicDialog{
         if(storage >= 0){
             text += "\n" + Core.bundle.format("logicsugar.budget.storage", storage, maxCompressedBytes);
         }
+        Color col = over ? Pal.remove : Color.lightGray;
         budgetLabel.setText(text);
-        budgetLabel.setColor(over ? Pal.remove : Color.lightGray);
+        budgetLabel.setColor(col);
+        if(tsTopBar != null) tsTopBar.updateBlockBudget(text, col);
     }
 
     private int compressedSize(InstructionBudget.Snapshot snapshot){
@@ -1931,13 +2004,50 @@ public class SugarLogicDialog extends LogicDialog{
 
     private void setBottomButtonsCollapsedForIme(boolean collapsed){
         if(buttons == null) return;
-        boolean hide = collapsed && editorMode == EditorMode.CODE && Vars.mobile;
+        // On mobile with dedicated TsMobileEditorDialog, the code editor lives in its own
+        // full-screen modal dialog; never collapse SugarLogicDialog's Block Mode bottom bar.
+        boolean hide = collapsed && editorMode == EditorMode.CODE && Vars.mobile && mobileCodeDialog == null;
         buttons.visible = !hide;
         arc.scene.ui.layout.Cell<?> cell = getCell(buttons);
         if(cell != null){
             cell.minHeight(0f);
             cell.maxHeight(hide ? 0f : 10000f);
             invalidateHierarchy();
+        }
+    }
+
+    /** Shows a non-overlapping inline notice banner above the editor area (both Block/Desktop and Mobile Code View). */
+    private void showNoticeBanner(String text){
+        activeNoticeText = (text == null || text.isEmpty()) ? null : text;
+        noticeSlot.clearChildren();
+        if(activeNoticeText != null){
+            noticeSlot.table(Styles.black8, bar -> {
+                bar.left().margin(4f, 10f, 4f, 6f);
+                Label lbl = new Label(activeNoticeText, Styles.defaultLabel);
+                lbl.setFontScale(0.80f);
+                lbl.setColor(Pal.accent);
+                lbl.setWrap(true);
+                bar.add(lbl).left().growX().minWidth(0f).padRight(6f);
+                TextButton close = new TextButton("×", Styles.cleart);
+                close.getLabel().setColor(Color.lightGray);
+                close.clicked(this::clearNoticeBanner);
+                bar.add(close).size(28f).right();
+            }).growX().minWidth(0f);
+            invalidateHierarchy();
+        }
+        if(mobileCodeDialog != null){
+            mobileCodeDialog.showNotice(activeNoticeText);
+        }
+    }
+
+    private void clearNoticeBanner(){
+        activeNoticeText = null;
+        if(noticeSlot.hasChildren()){
+            noticeSlot.clearChildren();
+            invalidateHierarchy();
+        }
+        if(mobileCodeDialog != null){
+            mobileCodeDialog.clearNotice();
         }
     }
 
@@ -2134,6 +2244,7 @@ public class SugarLogicDialog extends LogicDialog{
             if(isCode){
                 mobileCodeDialog.clearActions();
                 mobileCodeDialog.attachEditor(tsCodeView);
+                mobileCodeDialog.showNotice(activeNoticeText);
                 if(!mobileCodeDialog.isShown()){
                     mobileCodeDialog.show(Core.scene, null);
                 }
@@ -2144,7 +2255,9 @@ public class SugarLogicDialog extends LogicDialog{
                 }
                 mobileCodeDialog.detachEditor();
                 if(tsCodeView != null) tsCodeView.visible = false;
+                setBottomButtonsCollapsedForIme(false);
                 installSugarButtons();
+                invalidateHierarchy();
             }
         }else{
             if(canvas != null) canvas.visible = !isCode;

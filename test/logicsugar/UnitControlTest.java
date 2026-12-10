@@ -20,6 +20,7 @@ public class UnitControlTest{
         threeModesCompileAndRoundTrip();
         productIsVanilla();
         carrierRoundTrip();
+        flagLayoutConsecutiveGetDedup();
         System.out.println("LogicSugar unit control self-test passed.");
     }
 
@@ -135,6 +136,43 @@ public class UnitControlTest{
         check(restored.contains("unitnext @mega extra"), restored);
         check(restored.contains("unitfree unit"), restored);
         check(SugarCompiler.verifyRestore(compiled, restored), "verifyRestore rejected the unit-control carrier");
+    }
+
+
+    private static void flagLayoutConsecutiveGetDedup(){
+        // Back-to-back get on the same unit should share a single `sensor __ls_fl_f @unit @flag`.
+        String consecutive = "flaglayout wf \"owner:16, slot:6, state:4\"\n"
+            + "datacall get a \"wf, @unit, ~qslot~q\"\n"
+            + "datacall get b \"wf, @unit, ~qowner~q\"\n";
+        String exec = executable(consecutive);
+        check(count(exec, "sensor __ls_fl_f @unit @flag") == 1,
+            "consecutive flaglayout.get on @unit should emit only 1 sensor @flag:\n" + exec);
+
+        // Intervening set mutates @flag -> must NOT elide the subsequent sensor.
+        String withSet = "flaglayout wf \"owner:16, slot:6, state:4\"\n"
+            + "datacall get a \"wf, @unit, ~qslot~q\"\n"
+            + "datacall set ~ \"wf, @unit, ~qstate~q, 2\"\n"
+            + "datacall get b \"wf, @unit, ~qowner~q\"\n";
+        String execSet = executable(withSet);
+        check(count(execSet, "sensor __ls_fl_f @unit @flag") == 3,
+            "flaglayout.get -> set -> get must keep fresh sensor @flag:\n" + execSet);
+
+        // Intervening ubind changes @unit -> must NOT elide the subsequent sensor.
+        String withUbind = "flaglayout wf \"owner:16, slot:6, state:4\"\n"
+            + "datacall get a \"wf, @unit, ~qslot~q\"\n"
+            + "ubind @mega\n"
+            + "datacall get b \"wf, @unit, ~qowner~q\"\n";
+        String execUbind = executable(withUbind);
+        check(count(execUbind, "sensor __ls_fl_f @unit @flag") == 2,
+            "ubind between flaglayout.get calls must invalidate cached @flag:\n" + execUbind);
+
+        // Overwriting the unit variable itself must invalidate cached @flag.
+        String overwriteUnit = "flaglayout wf \"owner:16, slot:6, state:4\"\n"
+            + "datacall get u \"wf, u, ~qslot~q\"\n"
+            + "datacall get b \"wf, u, ~qowner~q\"\n";
+        String execOv = executable(overwriteUnit);
+        check(count(execOv, "sensor __ls_fl_f u @flag") == 2,
+            "writing to unit variable u must invalidate cached @flag:\n" + execOv);
     }
 
     private static String executable(String sugar){

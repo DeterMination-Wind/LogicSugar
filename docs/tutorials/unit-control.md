@@ -274,3 +274,5 @@ blockend
 - [术语表](../glossary.md)：单位控制卡、载体、隐藏状态变量等名词。
 - [测试指南](../testing.md)：`unitControlTest` 的手测与自测清单。
 - [English](en/unit-control.md)。
+
+> **编译器优化**：对同一单位连续调用多次 `flaglayout.get(...)` 读取不同字段时（中间无跳转标签、`ubind`、`ucontrol` 或目标变量重赋值），编译器会自动复用已读取的 `__ls_fl_f`，省去重复的 `sensor @flag` 指令。
