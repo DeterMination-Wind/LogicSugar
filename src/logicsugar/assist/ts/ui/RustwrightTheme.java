@@ -89,6 +89,8 @@ public final class RustwrightTheme{
             @Override public void resize(int width, int height){}
             @Override public void pause(){}
             @Override public void exit(){}
+            // Android desugars ApplicationListener default methods to abstract; override it explicitly.
+            @Override public void fileDropped(arc.files.Fi file){}
 
             @Override
             public void resume(){

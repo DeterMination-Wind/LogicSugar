@@ -1,6 +1,6 @@
 apply plugin: "java"
 
-version = "6.2.1"
+version = "6.3.0"
 sourceSets{
     main.java.srcDirs = ["src"]
     test.java.srcDirs = ["test"]
@@ -131,6 +131,12 @@ tasks.register("unitFlagsTest", JavaExec){
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = "logicsugar.assist.UnitFlagsSelfTest"
+}
+
+tasks.register("worldAnnotationTest", JavaExec){
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "logicsugar.assist.WorldAnnotationSelfTest"
 }
 
 // MDT debug opcodes as text only: all 13 wire shapes round-trip byte-identically (including the
@@ -422,7 +428,7 @@ tasks.register("propertyRegressionTest", JavaExec){
 }
 
 test.enabled = false
-check.dependsOn selfTest, ifElseTest, decompileTest, reconstructionTest, reconstructionMatrixTest, recoveryPredicateTest, shortCircuitTest, crossLoaderTest, boxSelectTest, cfgTest, lintTest, varClipboardTest, unitFlagsTest, debugPassthroughTest, arrayTest, arrayBulkTest, dataFrameworkTest, recordTest, containerTest, bitsetTest, mapTest, setTest, listHeapTest, chainTest, dataSubsystemTest, dataCallTest, editHistoryTest, bottomBarLayoutTest, escapePreviewTest, v160SensorAccessTest, funclibLimitTest, dataRuntimeTest, exprTextImportTest, exprCardTest, conditionLabelTest, editorConflictTest, textWrapTest, paletteHintTest, statementClipboardTest, canvasSourceTest, unitControlTest, spanTest, unitClassTest, postHogTest, mdtRecommendTest, autocompleteTest, exprEnhancementTest, carrierAndDataEnhancementTest, ideAssistTest, multiThreadTest, mobileUiTest, tsEditorTest, propertyRegressionTest
+check.dependsOn selfTest, ifElseTest, decompileTest, reconstructionTest, reconstructionMatrixTest, recoveryPredicateTest, shortCircuitTest, crossLoaderTest, boxSelectTest, cfgTest, lintTest, varClipboardTest, unitFlagsTest, worldAnnotationTest, debugPassthroughTest, arrayTest, arrayBulkTest, dataFrameworkTest, recordTest, containerTest, bitsetTest, mapTest, setTest, listHeapTest, chainTest, dataSubsystemTest, dataCallTest, editHistoryTest, bottomBarLayoutTest, escapePreviewTest, v160SensorAccessTest, funclibLimitTest, dataRuntimeTest, exprTextImportTest, exprCardTest, conditionLabelTest, editorConflictTest, textWrapTest, paletteHintTest, statementClipboardTest, canvasSourceTest, unitControlTest, spanTest, unitClassTest, postHogTest, mdtRecommendTest, autocompleteTest, exprEnhancementTest, carrierAndDataEnhancementTest, ideAssistTest, multiThreadTest, mobileUiTest, tsEditorTest, propertyRegressionTest
 
 // ===== Android packaging (D8) =====
 // The plain `jar` task only works on desktop: it contains .class bytecode, which
