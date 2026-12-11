@@ -57,6 +57,8 @@ public class TsMobileSymbolBar extends Table{
         new SymbolDef("}", "}", 0),
         new SymbolDef("[", "[]", 1),
         new SymbolDef("]", "]", 0),
+        new SymbolDef("<", "<", 0),
+        new SymbolDef(">", ">", 0),
         new SymbolDef(";", ";", 0),
         new SymbolDef(":", ":", 0),
         new SymbolDef("=", " = ", 0),
@@ -84,6 +86,70 @@ public class TsMobileSymbolBar extends Table{
         new SymbolDef("-", " - ", 0),
         new SymbolDef("#", "#", 0),
     };
+
+    /** Result of a smart mobile symbol edit (e.g. tapping {@code =} repeatedly for {@code ==} / {@code ===}). */
+    public static final class SmartEdit{
+        public final String text;
+        public final int caret;
+
+        public SmartEdit(String text, int caret){
+            this.text = text;
+            this.caret = caret;
+        }
+    }
+
+    /**
+     * Applies smart operator merging when the mobile symbol bar's {@code =} key (which normally
+     * inserts {@code " = "}) is tapped repeatedly or after comparison/arithmetic operators:
+     * <ul>
+     *   <li>{@code " = "} + {@code =} &rarr; {@code " == "}</li>
+     *   <li>{@code " == "} + {@code =} &rarr; {@code " === "}</li>
+     *   <li>{@code " != "} + {@code =} &rarr; {@code " !== "}</li>
+     *   <li>{@code "!"} / {@code " !"} + {@code =} &rarr; {@code " != "}</li>
+     *   <li>{@code "<"} / {@code " <"} + {@code =} &rarr; {@code " <= "}</li>
+     *   <li>{@code ">"} / {@code " >"} + {@code =} &rarr; {@code " >= "}</li>
+     *   <li>{@code " + "} / {@code " - "} + {@code =} &rarr; {@code " += "} / {@code " -= "}</li>
+     * </ul>
+     */
+    public static SmartEdit smartInsertEquals(String src, int start, int end){
+        String safe = src == null ? "" : src;
+        int s = Math.max(0, Math.min(start, safe.length()));
+        int e = Math.max(s, Math.min(end, safe.length()));
+        String before = safe.substring(0, s);
+        String after = safe.substring(e);
+        if(s == e){
+            String[][] upgrades = {
+                {" == ", " === "},
+                {" = ", " == "},
+                {" != ", " !== "},
+                {" + ", " += "},
+                {" - ", " -= "},
+                {" !", " != "},
+                {"!", " != "},
+                {" <", " <= "},
+                {"<", " <= "},
+                {" >", " >= "},
+                {">", " >= "},
+                {"==", "=== "},
+                {"=", "== "},
+            };
+            for(String[] pair : upgrades){
+                if(before.endsWith(pair[0])){
+                    String head = before.substring(0, before.length() - pair[0].length());
+                    String rep = pair[1];
+                    if(head.endsWith(" ") && rep.startsWith(" ")) rep = rep.substring(1);
+                    String next = head + rep + after;
+                    return new SmartEdit(next, head.length() + rep.length());
+                }
+            }
+            if(before.endsWith(" ")){
+                String next = before + "= " + after;
+                return new SmartEdit(next, before.length() + 2);
+            }
+        }
+        String next = before + " = " + after;
+        return new SmartEdit(next, before.length() + 3);
+    }
 
     private final Callbacks cb;
     private final Boolp completionOpen;
@@ -156,8 +222,8 @@ public class TsMobileSymbolBar extends Table{
                 row1.touchable = Touchable.enabled;
                 row1.left().margin(3f, 8f, 1f, 6f);
                 addPinnedTabAndArrows(row1, 36f);
-                SymbolDef[] brackets = new SymbolDef[6];
-                System.arraycopy(SYMBOLS_ROW1, 0, brackets, 0, 6);
+                SymbolDef[] brackets = new SymbolDef[8];
+                System.arraycopy(SYMBOLS_ROW1, 0, brackets, 0, 8);
                 addScrollableSymbols(row1, brackets, 38f);
                 addRowToggle(row1, L10n.text("logicsugar.ts.symbol.rows1", "1 Row"), 34f);
             }).growX().minWidth(0f).height(42f).row();
@@ -228,7 +294,7 @@ public class TsMobileSymbolBar extends Table{
         pane.setFadeScrollBars(true);
         pane.setScrollingDisabled(false, true);
         pane.setOverscroll(true, false);
-        pane.setCancelTouchFocus(false);
+        pane.setCancelTouchFocus(true);
         pane.setFlickScrollTapSquareSize(Scl.scl(24f));
         row.add(pane).growX().minWidth(0f).height(h);
     }

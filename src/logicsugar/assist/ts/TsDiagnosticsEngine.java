@@ -178,7 +178,39 @@ public final class TsDiagnosticsEngine{
         boolean priv = ctx != null && ctx.privileged;
         Map<String, Integer> libArity = ctx != null ? ctx.libraryArity : Collections.emptyMap();
         TsTypeChecker.check(ast, scope, diags, priv, libArity, lang);
+        warnTrailingComments(buf, diags);
         return new FastResult(version, src, buf, ast, scope, diags);
+    }
+
+    /**
+     * Emits a warning for inline/trailing comments that share a line with preceding code tokens.
+     * Mindustry mlog and LogicSugar comment cards only preserve standalone full-line comments, so
+     * trailing comments are dropped on save or switch to Blocks mode.
+     */
+    private static void warnTrailingComments(TsTokenBuffer buf, List<TsDiagnostic> diags){
+        if(buf == null || buf.count <= 0) return;
+        int lastCodeLine = -1;
+        for(int i = 0; i < buf.count; i++){
+            int kind = buf.kinds[i];
+            int start = buf.starts[i];
+            int end = buf.ends[i];
+            int startLine = buf.lineOf(start);
+            if(kind == TsTokenBuffer.COMMENT){
+                if(startLine == lastCodeLine){
+                    int col = buf.colOf(start);
+                    int endCol = Math.max(col + 1, col + Math.max(1, end - start));
+                    diags.add(TsDiagnostic.warning(
+                        startLine, col, endCol,
+                        "ts.comment.trailing",
+                        "logicsugar.ts.diag.trailing_comment",
+                        "Trailing comments after code are not saved; place comments on their own line."
+                    ));
+                }
+            }else{
+                int endOff = end > start ? end - 1 : start;
+                lastCodeLine = buf.lineOf(endOff);
+            }
+        }
     }
 
     public static DeepResult analyzeDeep(FastResult fast, CompileContext ctx){

@@ -132,7 +132,7 @@ public class TsCodeEditorView extends Table{
             @Override
             public void onInsert(String text, int cursorBack){
                 if(mobileCompletionBar.isShowing()) mobileCompletionBar.hideBar();
-                codeArea.insertText(text, cursorBack);
+                codeArea.insertMobileSymbol(text, cursorBack);
             }
 
             @Override

@@ -116,7 +116,8 @@ ucontrol.approach(@thisx, @thisy, 8)
 ### Common Pitfalls
 
 - **Switching back to Blocks with errors**: The editor will never silently wipe your blocks—if there is a syntax/semantic error, it prompts you either to stay and fix it or explicitly discard code edits.
-- **Unicode identifiers & Mindustry color tags**: Non-ASCII identifiers and literal color tags like `print("[red]Alert![]")` render safely without eating markup or crashing.
+- **Unicode identifiers & Mindustry color tags**: Non-ASCII identifiers (including Chinese variable names with live autocomplete) and literal color tags like `print("[red]Alert![]")` render safely without eating markup or crashing.
+- **Standalone comments**: Because mlog only stores full-line comments, trailing inline comments after code emit a warning so you know to put preserved comments on their own line.
 - **Python indentation**: Use consistent spaces (2 or 4) and write `pass` for empty blocks; **do not** mix tabs and spaces.
 
 ## Lossless Passthrough: `__raw(...)` & `__debug(...)`

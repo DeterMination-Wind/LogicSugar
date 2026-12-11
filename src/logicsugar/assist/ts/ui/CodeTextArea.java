@@ -193,7 +193,21 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             public void keyboardFocusChanged(FocusEvent event, arc.scene.Element actor, boolean focused){
                 if(!focused){
                     cancelKeyRepeat();
-                    if(isMobileAccessoryElement(event != null ? event.relatedActor : null)){
+                    arc.scene.Element target = event != null ? event.relatedActor : null;
+                    if(target == null && Core.scene != null){
+                        target = Core.scene.getHoverElement();
+                    }
+                    if(target == null && Core.scene != null && Core.input != null && Core.input.isTouched()){
+                        arc.math.geom.Vec2 stagePos = Core.scene.screenToStageCoordinates(
+                            arc.util.Tmp.v1.set(Core.input.mouseX(), Core.input.mouseY()));
+                        target = Core.scene.hit(stagePos.x, stagePos.y, true);
+                    }
+                    if(isMobileAccessoryElement(target)){
+                        // Mindustry's UI.update() calls setKeyboardFocus(null) on touchDown over any
+                        // non-TextField element (including horizontal drags on TsMobileSymbolBar).
+                        // Cancelling the focus event keeps keyboardFocus on CodeTextArea and keeps
+                        // the soft keyboard alive without resetting the symbol bar's scroll state.
+                        if(event != null) event.cancel();
                         return;
                     }
                     endMobileIme();
@@ -2406,6 +2420,28 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     }
 
     /** Public insertion helper for mobile symbol/Tab accessory bars (supports cursorBack for paired brackets). */
+    /** Inserts a mobile symbol bar snippet, applying smart {@code = -> == -> ===} merging for {@code " = "}. */
+    public void insertMobileSymbol(String snippet, int cursorBack){
+        if(snippet == null) return;
+        if(" = ".equals(snippet) && cursorBack == 0){
+            clearComposing();
+            String src = getText();
+            int cur = Math.max(0, Math.min(getCursorPosition(), src.length()));
+            int start = hasSelection ? Math.min(cur, selectionStart) : cur;
+            int end = hasSelection ? Math.max(cur, selectionStart) : cur;
+            TsMobileSymbolBar.SmartEdit edit = TsMobileSymbolBar.smartInsertEquals(src, start, end);
+            setCodeText(edit.text);
+            clearSelection();
+            setCursorPosition(edit.caret);
+            ensureCursorVisible();
+            keepMobileImeAlive();
+            if(onTextEdited != null) onTextEdited.get(edit.text);
+            if(onCaretMoved != null) onCaretMoved.run();
+            return;
+        }
+        insertText(snippet, cursorBack);
+    }
+
     public void insertText(String snippet, int cursorBack){
         if(snippet == null) return;
         clearComposing();

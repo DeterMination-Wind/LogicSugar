@@ -1211,6 +1211,80 @@ public final class TsEditorSelfTest{
             logicsugar.assist.ts.ui.TsFindReplace.replaceAll(sample, "FOO", "");
         assertTrue(deleteAll.replacedCount == 3 && deleteAll.text.equals("let  = @unit;\nprint( + );\n"),
             "replaceAll with empty replacement must delete all matches: " + deleteAll.text);
+
+        // 1. Chinese variable name completion (TsCaretContext + TsCompletionEngine)
+        String zhSrc = "let 血量上限 = 100;\nlet 当前 = 血";
+        TsDiagnosticsEngine.FastResult zhFast = TsDiagnosticsEngine.analyzeFast(zhSrc, 1L, aCtx, null);
+        TsCaretContext zhCaret = TsCaretContext.analyze(zhSrc, zhSrc.length(), zhFast.tokens);
+        assertTrue("血".equals(zhCaret.prefix),
+            "Chinese identifier prefix must be extracted, got: '" + zhCaret.prefix + "'");
+        assertTrue(TsCompletionEngine.shouldAutoTrigger(zhSrc, zhSrc.length(), '血', zhFast.tokens),
+            "Typing a Chinese variable character must auto-trigger completion");
+        List<TsCompletionItem> zhItems = TsCompletionEngine.complete(zhSrc, zhSrc.length(), zhFast, aCtx, false);
+        boolean foundZhVar = false;
+        for(TsCompletionItem it : zhItems){
+            if("血量上限".equals(it.label)){ foundZhVar = true; break; }
+        }
+        assertTrue(foundZhVar, "Chinese variable 血量上限 must appear in completion candidates");
+
+        // 2. Trailing inline comment warning (standalone comments must stay clean)
+        TsDiagnosticsEngine.FastResult standComment = TsDiagnosticsEngine.analyzeFast(
+            "// standalone comment\nlet a = 1;\n", 1L, aCtx, null);
+        assertTrue(standComment.warningCount == 0,
+            "Standalone comment must not emit trailing-comment warning, got " + standComment.warningCount);
+        TsDiagnosticsEngine.FastResult trailTs = TsDiagnosticsEngine.analyzeFast(
+            "let a = 1; // will be dropped\n", 1L, aCtx, null);
+        boolean hasTrailWarn = false;
+        for(TsDiagnostic d : trailTs.diagnostics){
+            if("ts.comment.trailing".equals(d.code) && d.severity == TsDiagnostic.Severity.WARNING){
+                hasTrailWarn = true;
+            }
+        }
+        assertTrue(hasTrailWarn, "Trailing // comment after code must emit ts.comment.trailing warning");
+        TsDiagnosticsEngine.AnalysisContext pyTrailCtx = new TsDiagnosticsEngine.AnalysisContext(
+            false, false, java.util.Collections.emptySet(), java.util.Collections.emptySet(),
+            java.util.Collections.emptyMap(), CodeLanguage.PYTHON);
+        TsDiagnosticsEngine.FastResult trailPy = TsDiagnosticsEngine.analyzeFast(
+            "a = 1 # inline py comment\n", 1L, pyTrailCtx, null);
+        boolean hasPyTrailWarn = false;
+        for(TsDiagnostic d : trailPy.diagnostics){
+            if("ts.comment.trailing".equals(d.code) && d.severity == TsDiagnostic.Severity.WARNING){
+                hasPyTrailWarn = true;
+            }
+        }
+        assertTrue(hasPyTrailWarn, "Trailing # comment in Python mode must emit ts.comment.trailing warning");
+
+        // 3. Mobile symbol bar smart = -> == -> === / != / <= / >= / += merging
+        logicsugar.assist.ts.ui.TsMobileSymbolBar.SmartEdit eq1 =
+            logicsugar.assist.ts.ui.TsMobileSymbolBar.smartInsertEquals("a", 1, 1);
+        assertTrue("a = ".equals(eq1.text) && eq1.caret == 4, "first = expected 'a = ', got '" + eq1.text + "'");
+        logicsugar.assist.ts.ui.TsMobileSymbolBar.SmartEdit eq2 =
+            logicsugar.assist.ts.ui.TsMobileSymbolBar.smartInsertEquals(eq1.text, eq1.caret, eq1.caret);
+        assertTrue("a == ".equals(eq2.text) && eq2.caret == 5, "second = expected 'a == ', got '" + eq2.text + "'");
+        logicsugar.assist.ts.ui.TsMobileSymbolBar.SmartEdit eq3 =
+            logicsugar.assist.ts.ui.TsMobileSymbolBar.smartInsertEquals(eq2.text, eq2.caret, eq2.caret);
+        assertTrue("a === ".equals(eq3.text) && eq3.caret == 6, "third = expected 'a === ', got '" + eq3.text + "'");
+        logicsugar.assist.ts.ui.TsMobileSymbolBar.SmartEdit neq =
+            logicsugar.assist.ts.ui.TsMobileSymbolBar.smartInsertEquals("a!", 2, 2);
+        assertTrue("a != ".equals(neq.text), "a! + = expected 'a != ', got '" + neq.text + "'");
+        logicsugar.assist.ts.ui.TsMobileSymbolBar.SmartEdit lte =
+            logicsugar.assist.ts.ui.TsMobileSymbolBar.smartInsertEquals("a<", 2, 2);
+        assertTrue("a <= ".equals(lte.text), "a< + = expected 'a <= ', got '" + lte.text + "'");
+        logicsugar.assist.ts.ui.TsMobileSymbolBar.SmartEdit gte =
+            logicsugar.assist.ts.ui.TsMobileSymbolBar.smartInsertEquals("a>", 2, 2);
+        assertTrue("a >= ".equals(gte.text), "a> + = expected 'a >= ', got '" + gte.text + "'");
+
+        // 4. @ and bare LAccess sensor Chinese glosses must not fall back to generic labels
+        assertTrue("当前血量".equals(TsZhGloss.lookup(new TsCompletionItem("health", "health", "", "", "", TsCompletionItem.Kind.SENSOR, 0, 0, 0))),
+            "Bare sensor 'health' must resolve to '当前血量'");
+        assertTrue("当前弹药类型".equals(TsZhGloss.lookup(new TsCompletionItem("currentAmmoType", "currentAmmoType", "", "", "", TsCompletionItem.Kind.SENSOR, 0, 0, 0))),
+            "Bare sensor 'currentAmmoType' must resolve to '当前弹药类型'");
+        assertTrue("圆周率π".equals(TsZhGloss.lookup(new TsCompletionItem("@pi", "@pi", "", "", "", TsCompletionItem.Kind.AT_VAR, 0, 0, 0))),
+            "@pi must resolve to '圆周率π'");
+        assertTrue("显示屏宽度".equals(TsZhGloss.lookup(new TsCompletionItem("@displayWidth", "@displayWidth", "", "", "", TsCompletionItem.Kind.SENSOR, 0, 0, 0))),
+            "@displayWidth must resolve to '显示屏宽度'");
+        assertTrue("铍".equals(TsZhGloss.lookup(new TsCompletionItem("@beryllium", "@beryllium", "", "", "", TsCompletionItem.Kind.CONSTANT, 0, 0, 0))),
+            "@beryllium must resolve to '铍'");
     }
 
 }

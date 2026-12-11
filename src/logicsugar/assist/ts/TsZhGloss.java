@@ -262,6 +262,125 @@ public final class TsZhGloss{
         put("@controller", "控制者");
         put("@name", "名称");
         put("@id", "内容ID");
+
+        // Additional LAccess sensors (Mindustry v7 / v8 / v160)
+        put("@currentAmmoType", "当前弹药类型");
+        put("@memoryCapacity", "内存容量");
+        put("@cameraX", "相机X");
+        put("@cameraY", "相机Y");
+        put("@cameraWidth", "相机宽度");
+        put("@cameraHeight", "相机高度");
+        put("@displayWidth", "显示屏宽度");
+        put("@displayHeight", "显示屏高度");
+        put("@bufferSize", "文本缓冲大小");
+        put("@operations", "绘制队列数");
+        put("@buildX", "建造X");
+        put("@buildY", "建造Y");
+        put("@pingX", "标记X");
+        put("@pingY", "标记Y");
+        put("@pingText", "标记文本");
+        put("@building", "正在建造");
+        put("@breaking", "正在拆除");
+        put("@totalPayload", "载荷总面积");
+        put("@maxUnits", "单位上限");
+        put("@selectedBlock", "选中方块");
+        put("@selectedRotation", "选中朝向");
+        put("@bulletLifetime", "子弹寿命");
+        put("@bulletTime", "子弹已存时间");
+        put("@shoot", "瞄准射击");
+        put("@shootp", "预测射击");
+
+        // Additional GlobalVars built-in constants
+        put("@pi", "圆周率π");
+        put("@e", "自然常数e");
+        put("@degToRad", "角度转弧度");
+        put("@radToDeg", "弧度转角度");
+        put("@clientMusicPlaying", "正在播放音乐");
+        put("@clientCurrentMusic", "当前播放音乐");
+        put("@unitCap", "单位上限");
+        put("@teamCount", "阵营总数");
+        put("@weatherCount", "天气总数");
+        put("@soundCount", "音效总数");
+        put("@statusCount", "状态总数");
+
+        // Vanilla items, liquids & units fallback glosses (when Vars.content lookup is unavailable)
+        put("@metaglass", "钢化玻璃");
+        put("@sand", "沙");
+        put("@coal", "煤炭");
+        put("@scrap", "废料");
+        put("@plastanium", "塑钢");
+        put("@phase-fabric", "相织布");
+        put("@surge-alloy", "巨浪合金");
+        put("@spore-pod", "孢子荚");
+        put("@blast-compound", "爆炸混合物");
+        put("@pyratite", "硫化物");
+        put("@beryllium", "铍");
+        put("@tungsten", "钨");
+        put("@oxide", "氧化物");
+        put("@carbide", "碳化物");
+        put("@water", "水");
+        put("@slag", "矿渣");
+        put("@oil", "石油");
+        put("@cryofluid", "冷冻液");
+        put("@neoplasm", "肿瘤液");
+        put("@arkycite", "芳油");
+        put("@gallium", "镓");
+        put("@ozone", "臭氧");
+        put("@hydrogen", "氢气");
+        put("@nitrogen", "氮气");
+        put("@cyanogen", "氰气");
+        put("@dagger", "尖刀");
+        put("@mace", "狼牙");
+        put("@fortress", "堡垒");
+        put("@scepter", "权杖");
+        put("@reign", "帝君");
+        put("@nova", "新星");
+        put("@pulsar", "脉冲");
+        put("@quasar", "耀星");
+        put("@vela", "灾星");
+        put("@corvus", "死星");
+        put("@crawler", "爬虫");
+        put("@atrax", "毒蛛");
+        put("@spiroct", "血蛭");
+        put("@arkyid", "凶蛛");
+        put("@toxopid", "天蝎");
+        put("@horizon", "天垠");
+        put("@zenith", "苍穹");
+        put("@antumbra", "昏星");
+        put("@eclipse", "日蚀");
+        put("@quad", "要塞");
+        put("@oct", "卫护");
+        put("@risso", "梭鱼");
+        put("@minke", "戟鲸");
+        put("@bryde", "鲸鲨");
+        put("@sei", "巨鲸");
+        put("@omura", "海王");
+        put("@retusa", "海螺");
+        put("@oxynoe", "海蜗");
+        put("@cyerce", "海天使");
+        put("@aegires", "海盾");
+        put("@navanax", "海神");
+        put("@alpha", "阿尔法");
+        put("@beta", "贝塔");
+        put("@gamma", "伽马");
+        put("@stell", "星辉战车");
+        put("@locus", "轨迹");
+        put("@precept", "戒律");
+        put("@vanquish", "征服");
+        put("@conquer", "霸主");
+        put("@merui", "梅鲁");
+        put("@cleroi", "克勒罗");
+        put("@anthicus", "安提库斯");
+        put("@tecta", "泰克塔");
+        put("@collaris", "科拉里斯");
+        put("@elude", "幽影");
+        put("@avert", "驱逐");
+        put("@obviate", "消除");
+        put("@quell", "镇压");
+        put("@disrupt", "瓦解");
+        put("@evoke", "唤起");
+        put("@incite", "煽动");
+        put("@emanate", "散逸");
     }
 
     private TsZhGloss(){}
@@ -278,6 +397,16 @@ public final class TsZhGloss{
         if(paren > 0) key = key.substring(0, paren);
         String exact = BY_NAME.get(key);
         if(exact != null) return exact;
+        if(!key.startsWith("@")){
+            String atGloss = BY_NAME.get("@" + key);
+            if(atGloss != null) return atGloss;
+            if(item.kind == TsCompletionItem.Kind.SENSOR){
+                TsCatalog.ContentEntry ce = TsCatalog.lookupContent(key);
+                if(ce != null && !ce.localizedName.isEmpty()){
+                    return ce.localizedName;
+                }
+            }
+        }
         if(item.label != null && item.label.startsWith("@")){
             TsCatalog.ContentEntry ce = TsCatalog.lookupContent(item.label);
             if(ce != null && !ce.localizedName.isEmpty()){

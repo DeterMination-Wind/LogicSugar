@@ -137,6 +137,7 @@ public final class TsCaretContext{
 
     private static boolean isIdentChar(char c){
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-            || (c >= '0' && c <= '9') || c == '_' || c == '$';
+            || (c >= '0' && c <= '9') || c == '_' || c == '$'
+            || (c > 127 && (Character.isUnicodeIdentifierPart(c) || Character.isLetter(c)));
     }
 }
