@@ -44,6 +44,7 @@ public final class PaletteHintTest{
         keyRule();
         realPalette();
         paletteWiring();
+        advancedControlOrderAndColors();
 
         System.out.println("LogicSugar palette hint self-test passed.");
     }
@@ -171,6 +172,45 @@ public final class PaletteHintTest{
             "调色板不得自己拼原版提示键：issue #24 正是这样丢掉 \"lst.\" 前缀的");
         check(!dialog.contains("statementBundleKey"),
             "丢掉 \"lst.\" 前缀的 statementBundleKey() 必须保持删除");
+    }
+
+    private static void advancedControlOrderAndColors(){
+        LogicSugarMod.registerStatements();
+        java.util.List<Class<?>> actualOrder = new java.util.ArrayList<>();
+        java.util.Set<Integer> distinctColors = new java.util.LinkedHashSet<>();
+        for(Prov<LStatement> prov : LogicIO.allStatements){
+            LStatement st = prov.get();
+            if(st.category() == SugarStatements.advancedControl && !st.hidden()){
+                actualOrder.add(st.getClass());
+                arc.graphics.Color c = SugarLogicDialog.paletteButtonColor(st, st.category());
+                check(c != null, "advancedControl paletteButtonColor must not be null");
+                distinctColors.add(c.rgba());
+            }
+        }
+        java.util.List<Class<?>> expectedOrder = java.util.Arrays.asList(
+            SugarStatements.ForBeginStatement.class,
+            SugarStatements.IfBeginStatement.class,
+            SugarStatements.ElseIfStatement.class,
+            SugarStatements.ElseStatement.class,
+            SugarStatements.BreakStatement.class,
+            SugarStatements.ContinueStatement.class,
+            SugarStatements.SwitchBeginStatement.class,
+            SugarStatements.CaseStatement.class,
+            SugarStatements.DefaultStatement.class,
+            SugarStatements.WhileBeginStatement.class,
+            SugarStatements.FuncDefStatement.class,
+            SugarStatements.FuncCallStatement.class,
+            SugarStatements.ReturnStatement.class,
+            SugarStatements.BlockEndStatement.class,
+            SugarStatements.UnitBindStatement.class,
+            SugarStatements.UnitNextStatement.class,
+            SugarStatements.UnitForBeginStatement.class,
+            SugarStatements.UnitFreeStatement.class
+        );
+        check(expectedOrder.equals(actualOrder),
+            "高级流程控制面板顺序不符: expected=" + expectedOrder + " actual=" + actualOrder);
+        check(distinctColors.size() == 4,
+            "高级流程控制面板应区分 4 组颜色（循环/条件/函数/单位），实际颜色数: " + distinctColors.size());
     }
 
     // ===== 工具 =====

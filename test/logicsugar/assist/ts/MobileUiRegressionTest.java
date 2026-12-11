@@ -76,6 +76,7 @@ public final class MobileUiRegressionTest{
             testTopBarPortraitFit();
             testMobileEditorDialogHighDpiImeDocking(mockIme);
             testDualJavaSourceCompletionSimulatedClick(mockIme);
+            testFindReplaceBarPortraitFit();
         }finally{
             Vars.mobile = prevMobile;
             MobileImeBridge.setBackendForTest(null);
@@ -539,6 +540,38 @@ public final class MobileUiRegressionTest{
         int prevBegin = mockIme.beginCount;
         area.forceShowMobileIme();
         assertTrue(mockIme.beginCount == prevBegin + 1, "forceShowMobileIme() must call begin() to re-raise IME");
+    }
+
+    private static void testFindReplaceBarPortraitFit() throws Exception{
+        Scene scene = new Scene(new ScreenViewport());
+        scene.resize(360, 740);
+        Core.scene = scene;
+
+        TsCodeEditorView view = new TsCodeEditorView();
+        view.setBounds(0f, 0f, 360f, 640f);
+        scene.add(view);
+        view.openReplaceBar();
+        view.validate();
+
+        Field findBarField = TsCodeEditorView.class.getDeclaredField("findBar");
+        findBarField.setAccessible(true);
+        arc.scene.ui.layout.Table findBar = (arc.scene.ui.layout.Table)findBarField.get(view);
+        assertTrue(findBar.getWidth() <= 360.5f,
+            "findBar must fit within 360dp portrait width, got " + findBar.getWidth());
+
+        Field replaceRowField = TsCodeEditorView.class.getDeclaredField("replaceRow");
+        replaceRowField.setAccessible(true);
+        arc.scene.ui.layout.Table replaceRow = (arc.scene.ui.layout.Table)replaceRowField.get(view);
+        assertTrue(replaceRow.getWidth() <= 360.5f,
+            "replaceRow must fit within 360dp portrait width, got " + replaceRow.getWidth());
+        for(Element child : replaceRow.getChildren()){
+            Vec2 rightEdge = child.localToStageCoordinates(new Vec2(child.getWidth(), 0f));
+            assertTrue(rightEdge.x <= 360.5f,
+                "replaceRow child clipped past 360dp right edge: x=" + rightEdge.x + " class=" + child.getClass().getSimpleName());
+            if(child instanceof arc.scene.ui.Button && !(child instanceof TextButton)){
+                assertTrue(child.getHeight() >= 28f, "Replace action button height should be >= 28dp");
+            }
+        }
     }
 
     private static boolean isLabelWrapped(arc.scene.ui.Label lbl){

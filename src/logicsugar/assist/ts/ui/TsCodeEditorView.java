@@ -171,7 +171,7 @@ public class TsCodeEditorView extends Table{
 
         // Collapsible Ctrl+F / Ctrl+H Find & Replace bar
         findBar = new Table(Styles.black8);
-        findBar.left().margin(4f, 8f, 4f, 8f);
+        findBar.left().margin(4f, mindustry.Vars.mobile ? 6f : 8f, 4f, mindustry.Vars.mobile ? 6f : 8f);
         findField = createInlineBarField(
             text -> runFind(text, true),
             () -> navigateFind(Core.input.shift() ? -1 : 1),
@@ -219,45 +219,45 @@ public class TsCodeEditorView extends Table{
         replaceToggleBtn.clicked(() -> setReplaceVisible(!replaceVisible, true));
         updateReplaceToggleVisual();
 
+        boolean mobileBar = mindustry.Vars.mobile;
+        float barIconSize = mobileBar ? 16f : 18f;
+        float barBtnSize = mobileBar ? 26f : 28f;
+
         Table findRow = new Table();
         findRow.left();
-        findRow.image(mindustry.gen.Icon.zoomSmall).color(mindustry.graphics.Pal.accent).size(18f).padRight(6f);
-        if(mindustry.Vars.mobile){
-            findRow.add(findField).growX().minWidth(70f).height(30f).padRight(4f);
+        findRow.image(mindustry.gen.Icon.zoomSmall).color(mindustry.graphics.Pal.accent).size(barIconSize).padRight(mobileBar ? 4f : 6f);
+        if(mobileBar){
+            findRow.add(findField).growX().minWidth(40f).height(30f).padRight(4f);
         }else{
             findRow.add(findField).width(260f).height(30f).padRight(8f);
         }
-        findRow.add(findCountLabel).minWidth(36f).padRight(4f);
-        findRow.button(mindustry.gen.Icon.upSmall, Styles.clearNonei, () -> navigateFind(-1)).size(28f).padRight(2f);
-        findRow.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(28f).padRight(2f);
-        findRow.add(replaceToggleBtn).size(28f).padRight(2f);
-        if(!mindustry.Vars.mobile) findRow.add().growX();
-        findRow.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(28f);
+        findRow.add(findCountLabel).minWidth(mobileBar ? 30f : 36f).padRight(mobileBar ? 2f : 4f);
+        findRow.button(mindustry.gen.Icon.upSmall, Styles.clearNonei, () -> navigateFind(-1)).size(barBtnSize).padRight(2f);
+        findRow.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(barBtnSize).padRight(2f);
+        findRow.add(replaceToggleBtn).size(barBtnSize).padRight(2f);
+        if(!mobileBar) findRow.add().growX();
+        findRow.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(barBtnSize);
 
         replaceRow = new Table();
         replaceRow.left().marginTop(4f);
-        replaceRow.image(mindustry.gen.Icon.editSmall).color(mindustry.graphics.Pal.accent).size(18f).padRight(6f);
-        if(mindustry.Vars.mobile){
-            replaceRow.add(replaceField).growX().minWidth(70f).height(30f).padRight(4f);
+        replaceRow.image(mindustry.gen.Icon.editSmall).color(mindustry.graphics.Pal.accent).size(barIconSize).padRight(mobileBar ? 4f : 6f);
+        if(mobileBar){
+            replaceRow.add(replaceField).growX().minWidth(40f).height(30f).padRight(4f);
         }else{
             replaceRow.add(replaceField).width(260f).height(30f).padRight(8f);
         }
-        arc.scene.ui.TextButton replaceOneBtn = new arc.scene.ui.TextButton(
-            logicsugar.assist.L10n.text("logicsugar.ts.replace.one", "Replace"), Styles.flatBordert);
-        replaceOneBtn.getLabel().setFontScale(0.82f);
-        replaceOneBtn.clicked(this::replaceCurrent);
-        arc.scene.ui.TextButton replaceAllBtn = new arc.scene.ui.TextButton(
-            logicsugar.assist.L10n.text("logicsugar.ts.replace.all", "All"), Styles.flatBordert);
-        replaceAllBtn.getLabel().setFontScale(0.82f);
-        replaceAllBtn.clicked(this::replaceAllMatches);
-        replaceRow.add(replaceOneBtn).height(28f).minWidth(mindustry.Vars.mobile ? 48f : 60f).padRight(4f);
-        replaceRow.add(replaceAllBtn).height(28f).minWidth(mindustry.Vars.mobile ? 48f : 60f);
-        if(!mindustry.Vars.mobile) replaceRow.add().growX();
+        arc.scene.ui.Button replaceOneBtn = createFindBarActionBtn(
+            logicsugar.assist.L10n.text("logicsugar.ts.replace.one", "Replace"), this::replaceCurrent);
+        arc.scene.ui.Button replaceAllBtn = createFindBarActionBtn(
+            logicsugar.assist.L10n.text("logicsugar.ts.replace.all", "All"), this::replaceAllMatches);
+        replaceRow.add(replaceOneBtn).height(30f).padRight(4f);
+        replaceRow.add(replaceAllBtn).height(30f);
+        if(!mobileBar) replaceRow.add().growX();
 
-        findBar.add(findRow).growX().row();
-        findBar.add(replaceSlot).growX();
+        findBar.add(findRow).growX().minWidth(0f).row();
+        findBar.add(replaceSlot).growX().minWidth(0f);
 
-        add(findSlot).growX().row();
+        add(findSlot).growX().minWidth(0f).row();
         add(mobileCompletionSlot).growX().minWidth(0f).row();
 
         // Main horizontal split: gutter + scrollable code area + right-edge diagnostic stripe + quick guide
@@ -349,7 +349,7 @@ public class TsCodeEditorView extends Table{
     public void openFindBar(){
         findVisible = true;
         findSlot.clearChildren();
-        findSlot.add(findBar).growX();
+        findSlot.add(findBar).growX().minWidth(0f);
         syncReplaceRow();
         String sel = codeArea.getSelection();
         if(sel != null && !sel.isEmpty() && sel.indexOf('\n') < 0 && sel.length() <= 60){
@@ -381,7 +381,7 @@ public class TsCodeEditorView extends Table{
     private void syncReplaceRow(){
         replaceSlot.clearChildren();
         if(replaceVisible){
-            replaceSlot.add(replaceRow).growX();
+            replaceSlot.add(replaceRow).growX().minWidth(0f);
         }
         updateReplaceToggleVisual();
         findBar.invalidateHierarchy();
@@ -636,6 +636,23 @@ public class TsCodeEditorView extends Table{
         addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.paste", "Paste"), () -> {
             codeArea.pasteFromClipboard();
         });
+    }
+
+    private static arc.scene.ui.Button createFindBarActionBtn(String text, Runnable action){
+        arc.scene.ui.Button.ButtonStyle st = new arc.scene.ui.Button.ButtonStyle(Styles.cleart);
+        st.up = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 5, 1f);
+        st.over = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.ACCENT_BLUE, 5, 1f);
+        st.down = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.ACCENT_BLUE, 5, 1f);
+        arc.scene.ui.Button btn = new arc.scene.ui.Button(st);
+        arc.scene.ui.Label lbl = new arc.scene.ui.Label(text, Styles.defaultLabel);
+        lbl.setFontScale(0.80f);
+        lbl.setColor(RustwrightTheme.TEXT_PRIMARY);
+        lbl.setWrap(false);
+        lbl.setAlignment(arc.util.Align.center);
+        btn.center();
+        btn.add(lbl).center().pad(0f, mindustry.Vars.mobile ? 8f : 10f, 0f, mindustry.Vars.mobile ? 8f : 10f);
+        btn.clicked(action);
+        return btn;
     }
 
     private static void addSelActionBtn(Table bar, arc.scene.style.Drawable bg, String text, Runnable action){

@@ -531,24 +531,30 @@ public class LogicSugarMod extends Mod{
         if(registered) return;
         registered = true;
 
+        // Advanced flow control (ordered in 6x3 palette rows by frequency)
         LogicIO.allStatements.add(SugarStatements.ForBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitBindStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitNextStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitForBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitFreeStatement::new);
-        LogicIO.allStatements.add(SugarStatements.WhileBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.SwitchBeginStatement::new);
         LogicIO.allStatements.add(SugarStatements.IfBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.CaseStatement::new);
-        LogicIO.allStatements.add(SugarStatements.DefaultStatement::new);
         LogicIO.allStatements.add(SugarStatements.ElseIfStatement::new);
+
         LogicIO.allStatements.add(SugarStatements.ElseStatement::new);
         LogicIO.allStatements.add(SugarStatements.BreakStatement::new);
         LogicIO.allStatements.add(SugarStatements.ContinueStatement::new);
-        LogicIO.allStatements.add(SugarStatements.BlockEndStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.SwitchBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.CaseStatement::new);
+        LogicIO.allStatements.add(SugarStatements.DefaultStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.WhileBeginStatement::new);
         LogicIO.allStatements.add(SugarStatements.FuncDefStatement::new);
         LogicIO.allStatements.add(SugarStatements.FuncCallStatement::new);
+
         LogicIO.allStatements.add(SugarStatements.ReturnStatement::new);
+        LogicIO.allStatements.add(SugarStatements.BlockEndStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitBindStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.UnitNextStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitForBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitFreeStatement::new);
         LogicIO.allStatements.add(SugarStatements.ArrayStatement::new);
         LogicIO.allStatements.add(SugarStatements.MatrixStatement::new);
         LogicIO.allStatements.add(SugarStatements.SpanStatement::new);
