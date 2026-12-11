@@ -1442,6 +1442,18 @@ public class SugarLogicDialog extends LogicDialog{
      * loops/flow, functions, and unit-claim statements are visually distinct without splitting
      * the palette into extra categories.
      */
+    /**
+     * Only warn about external modification when the stored program actually carries a Logic Sugar
+     * persistence carrier whose source no longer matches the stored compiled code. Pure vanilla
+     * programs (with no Logic Sugar exclusive instructions) never emit a carrier and must open
+     * quietly without a false mismatch warning.
+     */
+    static boolean shouldShowExternalEditNotice(SugarDecompiler.OpeningMode mode, String code){
+        return mode == SugarDecompiler.OpeningMode.raw
+            && !SugarDecompiler.isBlankCode(code)
+            && SugarCompiler.isSugarProgram(code);
+    }
+
     static Color paletteButtonColor(LStatement example, LCategory category){
         if(category == SugarStatements.advancedControl && example != null){
             if(example instanceof SugarStatements.IfBeginStatement
@@ -1640,7 +1652,7 @@ public class SugarLogicDialog extends LogicDialog{
             showNoticeBanner(Core.bundle.format("logicsugar.worker.managedNotice", info == null ? "" : info));
         }else if(announceMode == SugarDecompiler.OpeningMode.inferred){
             showNoticeBanner(Core.bundle.get("logicsugar.recovered"));
-        }else if(announceMode == SugarDecompiler.OpeningMode.raw && !SugarDecompiler.isBlankCode(code)){
+        }else if(shouldShowExternalEditNotice(announceMode, code)){
             showNoticeBanner(Core.bundle.get("logicsugar.external.edit"));
         }
 

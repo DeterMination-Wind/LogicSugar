@@ -313,10 +313,22 @@ public final class SugarDecompilerTest{
             "library text was routed through inference: " + libraryOpening.mode);
         check(libraryOpening.source.contains("funcdef f"), "library text was rewritten");
 
-        // Genuinely unstructured vanilla keeps the old raw behavior (and its notice).
+        // Genuinely unstructured vanilla keeps OpeningMode.raw, but must NOT trigger the
+        // "modified outside Logic Sugar" warning because it carries no sugar source.
         String plain = "set x 1\nprint x\n";
-        check(SugarDecompiler.openingSource(plain, true, false).mode == SugarDecompiler.OpeningMode.raw,
+        SugarDecompiler.Opening plainOpening = SugarDecompiler.openingSource(plain, true, false);
+        check(plainOpening.mode == SugarDecompiler.OpeningMode.raw,
             "an unstructured vanilla program should open as raw code");
+        check(!SugarLogicDialog.shouldShowExternalEditNotice(plainOpening.mode, plain),
+            "pure vanilla program without sugar carrier must not show external-edit warning");
+
+        // A compiled Logic Sugar program tampered with outside Logic Sugar still carries its
+        // carrier, so falling back to OpeningMode.raw MUST show the external-edit warning.
+        String tampered = "wait 0.5\n" + stored;
+        check(SugarLogicDialog.shouldShowExternalEditNotice(SugarDecompiler.OpeningMode.raw, tampered),
+            "tampered sugar program falling back to raw must show external-edit warning");
+        check(!SugarLogicDialog.shouldShowExternalEditNotice(SugarDecompiler.OpeningMode.stored, stored),
+            "verified stored sugar program must not show external-edit warning");
 
         // Blank / newly created / cleared processors must not trigger the external-edit notice.
         for(String blank : new String[]{"", "   \n\t\r\n  ", null}){
