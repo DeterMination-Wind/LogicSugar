@@ -78,6 +78,7 @@ Mindustry Java mod：在逻辑编辑器里提供 `for` / `while` / `switch` / �
 
 ## Git 纪律
 
+- **提交者身份**：所有 commit 的 author 与 committer 必须使用仓库所有者账户 `DeterMination-Wind <228482103+DeterMination-Wind@users.noreply.github.com>`（提交前确认 `git config user.name` 与 `user.email`），严禁使用 `LogicSugar Bot`、`LogicSugar Dev` 或任何占位 bot 身份。
 - 提交前 `git status --short` 与 `git diff --check` 干净；只 stage 本次相关文件，不提交 `build/`、`构建/` 等产物。
 - 不 push；不修改上级工作区根 `AGENTS.md` 或其他兄弟仓库。
 - 实现/命令事实以代码、`build.gradle`、docs 为准；AGENTS 只约束代理行为与流程。每次变更提交前必须复核并同步 `docs/` 中涉及的规范与教程。
