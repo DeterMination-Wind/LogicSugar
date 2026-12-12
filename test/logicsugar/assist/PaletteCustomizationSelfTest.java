@@ -68,6 +68,15 @@ public final class PaletteCustomizationSelfTest{
         check(Arrays.asList("else", "for", "if", "elif", "break")
             .equals(PaletteCustomization.resolveKeys(cat, defaults, valid)), "moveDown mismatch");
 
+        // Direct drag-and-drop moveTo: move "break" (4) -> 1, then back 1 -> 4
+        check(PaletteCustomization.moveTo(cat, defaults, valid, 4, 1), "moveTo 4->1 should succeed");
+        check(Arrays.asList("else", "break", "for", "if", "elif")
+            .equals(PaletteCustomization.resolveKeys(cat, defaults, valid)), "moveTo 4->1 mismatch");
+        check(!PaletteCustomization.moveTo(cat, defaults, valid, 2, 2), "moveTo same index must return false");
+        check(PaletteCustomization.moveTo(cat, defaults, valid, 1, 4), "moveTo 1->4 should succeed");
+        check(Arrays.asList("else", "for", "if", "elif", "break")
+            .equals(PaletteCustomization.resolveKeys(cat, defaults, valid)), "moveTo 1->4 restore mismatch");
+
         // Remove a default statement ("elif")
         check(PaletteCustomization.remove(cat, defaults, valid, "elif"), "remove elif should succeed");
         check(Arrays.asList("else", "for", "if", "break")

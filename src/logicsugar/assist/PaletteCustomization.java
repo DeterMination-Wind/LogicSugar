@@ -169,6 +169,23 @@ public final class PaletteCustomization{
         return true;
     }
 
+    /** Moves the statement at {@code fromIndex} directly to {@code toIndex} (drag-and-drop reorder). */
+    public static boolean moveTo(String categoryName, List<String> defaultKeys, Set<String> validKeys,
+                                 int fromIndex, int toIndex){
+        ensureLoaded();
+        List<String> cur = resolveKeys(categoryName, defaultKeys, validKeys);
+        if(fromIndex < 0 || fromIndex >= cur.size()) return false;
+        int clampedTo = Math.max(0, Math.min(cur.size() - 1, toIndex));
+        if(fromIndex == clampedTo) return false;
+        String moved = cur.remove(fromIndex);
+        cur.add(clampedTo, moved);
+        CategoryConfig cfg = getOrCreate(categoryName);
+        cfg.order.clear();
+        cfg.order.addAll(cur);
+        save();
+        return true;
+    }
+
     /** Removes (hides) {@code key} from {@code categoryName}. */
     public static boolean remove(String categoryName, List<String> defaultKeys, Set<String> validKeys, String key){
         ensureLoaded();

@@ -3,20 +3,31 @@ package logicsugar.assist;
 import arc.Core;
 import arc.func.Prov;
 import arc.graphics.Color;
+import arc.input.KeyCode;
+import arc.math.geom.Vec2;
+import arc.scene.Element;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
+import arc.scene.event.Touchable;
+import arc.scene.ui.Button;
 import arc.scene.ui.Dialog;
+import arc.scene.ui.Image;
 import arc.scene.ui.Label;
 import arc.scene.ui.ScrollPane;
 import arc.scene.ui.TextButton;
 import arc.scene.ui.TextField;
+import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import arc.util.Align;
+import arc.util.Time;
 import mindustry.Vars;
 import mindustry.gen.Icon;
+import mindustry.gen.LogicIO;
 import mindustry.gen.Tex;
+import mindustry.graphics.Pal;
 import mindustry.logic.LCategory;
 import mindustry.logic.LStatement;
 import mindustry.logic.LStatements;
-import mindustry.gen.LogicIO;
 import mindustry.logic.SugarLogicDialog;
 import mindustry.logic.SugarStatements;
 import mindustry.ui.Fonts;
@@ -31,10 +42,16 @@ import java.util.Map;
 
 /**
  * Dedicated dialog for customizing the Add-Statement palette:
- * users can switch categories, reorder statements with Up/Down buttons,
- * remove/hide statements, add hidden or cross-category statements, and reset to defaults.
+ * users can switch categories, reorder statements by long-pressing any row (or dragging the
+ * {@code ≡} handle) as well as Up/Down buttons, remove/hide statements, add hidden or
+ * cross-category statements, and reset to defaults.
  */
 public final class PaletteCustomizationDialog{
+    private static final long LONG_PRESS_MS = 260L;
+    private static final float MOVE_SLOP_DP = 12f;
+    private static final float EDGE_SCROLL_DP = 46f;
+    private static final float EDGE_SCROLL_SPEED = 360f;
+
     private static final class Entry{
         final String key;
         final LStatement example;
@@ -46,6 +63,37 @@ public final class PaletteCustomizationDialog{
             this.example = example;
             this.defaultCategory = defaultCategory;
             this.displayName = displayName;
+        }
+    }
+
+    private static final class DragSession{
+        boolean active;
+        int fromIndex = -1;
+        int targetIndex = -1;
+        float pointerStageY;
+        float rowStageX;
+        float rowWidth;
+        float rowHeight;
+        Table sourceRow;
+        Table ghost;
+        Image dropIndicator;
+
+        void cleanup(){
+            if(sourceRow != null){
+                sourceRow.color.a = 1f;
+                sourceRow = null;
+            }
+            if(ghost != null){
+                ghost.remove();
+                ghost = null;
+            }
+            if(dropIndicator != null){
+                dropIndicator.remove();
+                dropIndicator = null;
+            }
+            active = false;
+            fromIndex = -1;
+            targetIndex = -1;
         }
     }
 
@@ -94,9 +142,93 @@ public final class PaletteCustomizationDialog{
         Table listTable = new Table();
         listTable.top().left();
 
+        ScrollPane tabPane = new ScrollPane(catTabs, Styles.noBarPane);
+        tabPane.setScrollingDisabled(false, true);
+        tabPane.setFadeScrollBars(false);
+
+        ScrollPane listPane = new ScrollPane(listTable, Styles.smallPane);
+        listPane.setScrollingDisabled(true, false);
+        listPane.setFadeScrollBars(false);
+
+        final DragSession drag = new DragSession();
+        final List<Table> rowActors = new ArrayList<>();
+        final Vec2 tmpVec = new Vec2();
+
+        Runnable updateDropPreview = () -> {
+            if(!drag.active || rowActors.isEmpty()) return;
+
+            // Keep ghost centered vertically on finger
+            if(drag.ghost != null){
+                Vec2 local = dialog.stageToLocalCoordinates(tmpVec.set(drag.rowStageX, drag.pointerStageY - drag.rowHeight * 0.5f));
+                drag.ghost.setPosition(local.x, local.y);
+                drag.ghost.toFront();
+            }
+
+            // Compute gap index 0..N (Arc Y increases upward: row 0 is at top with largest Y)
+            int insertPos = rowActors.size();
+            for(int i = 0; i < rowActors.size(); i++){
+                Table r = rowActors.get(i);
+                float centerY = r.localToStageCoordinates(tmpVec.set(0f, r.getHeight() * 0.5f)).y;
+                if(drag.pointerStageY > centerY){
+                    insertPos = i;
+                    break;
+                }
+            }
+
+            int toIndex = insertPos > drag.fromIndex ? insertPos - 1 : insertPos;
+            drag.targetIndex = Math.max(0, Math.min(rowActors.size() - 1, toIndex));
+
+            if(drag.dropIndicator != null){
+                float indicatorStageY;
+                if(insertPos == 0){
+                    Table first = rowActors.get(0);
+                    indicatorStageY = first.localToStageCoordinates(tmpVec.set(0f, first.getHeight())).y;
+                }else if(insertPos < rowActors.size()){
+                    Table prev = rowActors.get(insertPos - 1);
+                    Table next = rowActors.get(insertPos);
+                    float prevBottom = prev.localToStageCoordinates(tmpVec.set(0f, 0f)).y;
+                    float nextTop = next.localToStageCoordinates(tmpVec.set(0f, next.getHeight())).y;
+                    indicatorStageY = (prevBottom + nextTop) * 0.5f;
+                }else{
+                    Table last = rowActors.get(rowActors.size() - 1);
+                    indicatorStageY = last.localToStageCoordinates(tmpVec.set(0f, 0f)).y;
+                }
+                Vec2 indLocal = dialog.stageToLocalCoordinates(tmpVec.set(drag.rowStageX, indicatorStageY - Scl.scl(1.5f)));
+                drag.dropIndicator.setBounds(indLocal.x, indLocal.y, drag.rowWidth, Scl.scl(3f));
+                drag.dropIndicator.toFront();
+                if(drag.ghost != null) drag.ghost.toFront();
+            }
+        };
+
+        // Edge auto-scroll while dragging near top/bottom of listPane
+        dialog.update(() -> {
+            if(!drag.active) return;
+            float paneBottom = listPane.localToStageCoordinates(tmpVec.set(0f, 0f)).y;
+            float paneTop = paneBottom + listPane.getHeight();
+            float zone = Scl.scl(EDGE_SCROLL_DP);
+            float dt = Core.graphics != null ? Core.graphics.getDeltaTime() : (1f / 60f);
+            boolean scrolled = false;
+            if(drag.pointerStageY > paneTop - zone){
+                float ratio = Math.min(1f, (drag.pointerStageY - (paneTop - zone)) / Math.max(1f, zone));
+                listPane.setScrollY(Math.max(0f, listPane.getScrollY() - EDGE_SCROLL_SPEED * ratio * dt));
+                scrolled = true;
+            }else if(drag.pointerStageY < paneBottom + zone){
+                float ratio = Math.min(1f, ((paneBottom + zone) - drag.pointerStageY) / Math.max(1f, zone));
+                listPane.setScrollY(Math.min(listPane.getMaxY(), listPane.getScrollY() + EDGE_SCROLL_SPEED * ratio * dt));
+                scrolled = true;
+            }
+            if(scrolled){
+                updateDropPreview.run();
+            }
+        });
+
         Runnable[] rebuildAll = {() -> {}};
 
         rebuildAll[0] = () -> {
+            drag.cleanup();
+            rowActors.clear();
+            float savedScrollY = listPane.getScrollY();
+
             // 1. Rebuild category selector strip
             catTabs.clearChildren();
             catTabs.left();
@@ -110,6 +242,7 @@ public final class PaletteCustomizationDialog{
                 tab.getLabel().setWrap(false);
                 tab.clicked(() -> {
                     selectedCat[0] = cat;
+                    listPane.setScrollYForce(0f);
                     rebuildAll[0].run();
                 });
                 catTabs.add(tab).height(42f).padRight(4f).padBottom(2f);
@@ -130,45 +263,175 @@ public final class PaletteCustomizationDialog{
                 for(int i = 0; i < currentKeys.size(); i++){
                     final int idx = i;
                     final String key = currentKeys.get(i);
-                    Entry entry = allByKey.get(key);
+                    final Entry entry = allByKey.get(key);
                     if(entry == null) continue;
 
-                    Table row = new Table(Tex.button);
-                    row.margin(4f, 8f, 4f, 6f);
+                    final Table row = new Table(Tex.button);
+                    row.margin(4f, 6f, 4f, 6f);
                     row.left();
+                    row.touchable = Touchable.enabled;
+
+                    // Dedicated drag handle (starts drag immediately without waiting for long-press)
+                    Label handleLbl = new Label("≡", Styles.defaultLabel);
+                    handleLbl.setColor(Color.lightGray);
+                    handleLbl.setFontScale(1.05f);
+                    handleLbl.setAlignment(Align.center);
+                    row.add(handleLbl).width(24f).padRight(2f);
 
                     Label idxLbl = new Label(String.valueOf(i + 1), Styles.defaultLabel);
                     idxLbl.setColor(Color.gray);
                     idxLbl.setFontScale(0.85f);
-                    row.add(idxLbl).width(28f).left();
+                    row.add(idxLbl).width(24f).left();
 
                     Label nameLbl = new Label(entry.displayName, Styles.outlineLabel);
                     nameLbl.setColor(cat.color != null ? cat.color : Color.white);
                     nameLbl.setWrap(false);
                     nameLbl.setEllipsis(true);
-                    row.add(nameLbl).growX().minWidth(0f).left().padRight(6f);
+                    row.add(nameLbl).growX().minWidth(0f).left().padRight(4f);
 
                     row.button(Icon.upSmall, Styles.clearNonei, () -> {
                         if(PaletteCustomization.moveUp(cat.name, defaults, allByKey.keySet(), idx)){
                             if(onChanged != null) onChanged.run();
                             rebuildAll[0].run();
                         }
-                    }).disabled(i == 0).size(38f).padRight(2f);
+                    }).disabled(i == 0).size(34f).padRight(2f);
 
                     row.button(Icon.downSmall, Styles.clearNonei, () -> {
                         if(PaletteCustomization.moveDown(cat.name, defaults, allByKey.keySet(), idx)){
                             if(onChanged != null) onChanged.run();
                             rebuildAll[0].run();
                         }
-                    }).disabled(i == currentKeys.size() - 1).size(38f).padRight(2f);
+                    }).disabled(i == currentKeys.size() - 1).size(34f).padRight(2f);
 
                     row.button(Icon.cancelSmall, Styles.clearNonei, () -> {
                         if(PaletteCustomization.remove(cat.name, defaults, allByKey.keySet(), key)){
                             if(onChanged != null) onChanged.run();
                             rebuildAll[0].run();
                         }
-                    }).size(38f);
+                    }).size(34f);
 
+                    // Long-press anywhere on the row (or immediate drag on ≡ handle) to reorder
+                    final boolean[] armed = {false};
+                    final long[] downTime = {0L};
+                    final float[] downStageX = {0f};
+                    final float[] downStageY = {0f};
+
+                    final InputListener[] listenerRef = {null};
+                    Runnable startDragNow = () -> {
+                        if(drag.active) return;
+                        armed[0] = false;
+                        drag.active = true;
+                        drag.fromIndex = idx;
+                        drag.targetIndex = idx;
+                        drag.sourceRow = row;
+                        Vec2 rowOrigin = row.localToStageCoordinates(tmpVec.set(0f, 0f));
+                        drag.rowStageX = rowOrigin.x;
+                        drag.rowWidth = row.getWidth();
+                        drag.rowHeight = row.getHeight();
+                        row.color.a = 0.32f;
+
+                        listPane.cancel();
+                        if(Core.scene != null && listenerRef[0] != null){
+                            Core.scene.cancelTouchFocusExcept(listenerRef[0], row);
+                        }
+
+                        Image indicator = new Image(Tex.whiteui);
+                        indicator.setColor(Pal.accent);
+                        indicator.touchable = Touchable.disabled;
+                        dialog.addChild(indicator);
+                        drag.dropIndicator = indicator;
+
+                        Table ghost = new Table(Tex.buttonOver);
+                        ghost.margin(4f, 8f, 4f, 8f);
+                        ghost.left();
+                        ghost.touchable = Touchable.disabled;
+                        Label gHandle = new Label("≡", Styles.defaultLabel);
+                        gHandle.setColor(Pal.accent);
+                        ghost.add(gHandle).width(24f).padRight(4f);
+                        Label gName = new Label(entry.displayName, Styles.outlineLabel);
+                        gName.setColor(cat.color != null ? cat.color : Color.white);
+                        gName.setWrap(false);
+                        gName.setEllipsis(true);
+                        ghost.add(gName).growX().minWidth(0f).left();
+                        ghost.setSize(drag.rowWidth, drag.rowHeight);
+                        dialog.addChild(ghost);
+                        drag.ghost = ghost;
+
+                        updateDropPreview.run();
+                    };
+
+                    InputListener dragListener = new InputListener(){
+                        @Override
+                        public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                            if(pointer != 0 || drag.active) return false;
+                            // Don't hijack clicks on Up / Down / Remove action buttons
+                            for(Element cur = event.targetActor; cur != null && cur != row; cur = cur.parent){
+                                if(cur instanceof Button) return false;
+                            }
+                            Vec2 st = row.localToStageCoordinates(tmpVec.set(x, y));
+                            downStageX[0] = st.x;
+                            downStageY[0] = st.y;
+                            drag.pointerStageY = st.y;
+                            downTime[0] = Time.millis();
+                            armed[0] = true;
+
+                            // Immediate drag when touching the left ≡ handle
+                            if(event.targetActor == handleLbl || x <= Scl.scl(32f)){
+                                startDragNow.run();
+                                event.stop();
+                            }
+                            return true;
+                        }
+
+                        @Override
+                        public void touchDragged(InputEvent event, float x, float y, int pointer){
+                            if(pointer != 0) return;
+                            Vec2 st = row.localToStageCoordinates(tmpVec.set(x, y));
+                            drag.pointerStageY = st.y;
+                            if(drag.active && drag.sourceRow == row){
+                                updateDropPreview.run();
+                                event.stop();
+                                return;
+                            }
+                            if(armed[0]){
+                                float dist = (float)Math.hypot(st.x - downStageX[0], st.y - downStageY[0]);
+                                if(dist > Scl.scl(MOVE_SLOP_DP)){
+                                    // User is scrolling the list rather than long-pressing
+                                    armed[0] = false;
+                                }else if(Time.timeSinceMillis(downTime[0]) >= LONG_PRESS_MS){
+                                    startDragNow.run();
+                                    event.stop();
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
+                            if(pointer != 0) return;
+                            armed[0] = false;
+                            if(drag.active && drag.sourceRow == row){
+                                int from = drag.fromIndex;
+                                int to = drag.targetIndex;
+                                drag.cleanup();
+                                if(from != to && PaletteCustomization.moveTo(cat.name, defaults, allByKey.keySet(), from, to)){
+                                    if(onChanged != null) onChanged.run();
+                                    rebuildAll[0].run();
+                                }
+                                event.stop();
+                            }
+                        }
+                    };
+                    listenerRef[0] = dragListener;
+                    row.addListener(dragListener);
+
+                    // Fire long-press even if finger stays completely still
+                    row.update(() -> {
+                        if(armed[0] && !drag.active && Time.timeSinceMillis(downTime[0]) >= LONG_PRESS_MS){
+                            startDragNow.run();
+                        }
+                    });
+
+                    rowActors.add(row);
                     listTable.add(row).growX().minWidth(0f).padBottom(4f).row();
                 }
             }
@@ -183,44 +446,64 @@ public final class PaletteCustomizationDialog{
                     });
                 }
             ).growX().height(48f).padTop(6f).row();
+
+            if(savedScrollY > 0f){
+                Core.app.post(() -> listPane.setScrollYForce(Math.min(savedScrollY, listPane.getMaxY())));
+            }
         };
 
         float dialogW = Core.graphics != null
-            ? Math.min(540f, Math.max(320f, Core.graphics.getWidth() / arc.scene.ui.layout.Scl.scl(1f) - 40f))
+            ? Math.min(540f, Math.max(320f, Core.graphics.getWidth() / Scl.scl(1f) - 40f))
             : 480f;
         float dialogH = Core.graphics != null
-            ? Math.min(520f, Math.max(280f, Core.graphics.getHeight() / arc.scene.ui.layout.Scl.scl(1f) * 0.68f))
+            ? Math.min(520f, Math.max(280f, Core.graphics.getHeight() / Scl.scl(1f) * 0.65f))
             : 440f;
 
-        ScrollPane tabPane = new ScrollPane(catTabs, Styles.noBarPane);
-        tabPane.setScrollingDisabled(false, true);
-        tabPane.setFadeScrollBars(false);
-
-        ScrollPane listPane = new ScrollPane(listTable, Styles.smallPane);
-        listPane.setScrollingDisabled(true, false);
-        listPane.setFadeScrollBars(false);
-
-        dialog.cont.add(tabPane).width(dialogW).height(50f).padBottom(6f).row();
+        dialog.cont.add(tabPane).width(dialogW).height(50f).padBottom(2f).row();
+        Label hintLbl = new Label(
+            L10n.text("logicsugar.palette.customize.dragHint", "Long-press any row or drag ≡ to reorder"),
+            Styles.defaultLabel
+        );
+        hintLbl.setColor(Color.lightGray);
+        hintLbl.setFontScale(0.78f);
+        hintLbl.setAlignment(Align.center);
+        dialog.cont.add(hintLbl).width(dialogW).padBottom(4f).row();
         dialog.cont.add(listPane).width(dialogW).height(dialogH).row();
 
         float btnW = Vars.mobile ? 112f : 185f;
-        dialog.buttons.button("@back", Icon.left, dialog::hide).size(btnW, 64f)
-            .self(c -> { c.get().getLabel().setWrap(false); c.get().getLabel().setEllipsis(true); });
-        dialog.buttons.button(L10n.text("logicsugar.palette.customize.resetCat", "Reset Category"), Icon.refresh, () -> {
-            PaletteCustomization.resetCategory(selectedCat[0].name);
-            if(onChanged != null) onChanged.run();
-            rebuildAll[0].run();
-        }).size(btnW, 64f)
-            .self(c -> { c.get().getLabel().setWrap(false); c.get().getLabel().setEllipsis(true); });
-        dialog.buttons.button(L10n.text("logicsugar.palette.customize.resetAll", "Reset All"), Icon.trash, () -> {
-            PaletteCustomization.resetAll();
-            if(onChanged != null) onChanged.run();
-            rebuildAll[0].run();
-        }).size(btnW, 64f)
-            .self(c -> { c.get().getLabel().setWrap(false); c.get().getLabel().setEllipsis(true); });
+        float fontScale = Vars.mobile ? 0.82f : 1f;
+        addBottomButton(dialog.buttons, "@back", Icon.leftSmall, btnW, fontScale, () -> {
+            drag.cleanup();
+            dialog.hide();
+        });
+        addBottomButton(dialog.buttons,
+            L10n.text("logicsugar.palette.customize.resetCat", "Reset Category"),
+            Icon.refreshSmall, btnW, fontScale, () -> {
+                PaletteCustomization.resetCategory(selectedCat[0].name);
+                if(onChanged != null) onChanged.run();
+                rebuildAll[0].run();
+            });
+        addBottomButton(dialog.buttons,
+            L10n.text("logicsugar.palette.customize.resetAll", "Reset All"),
+            Icon.trashSmall, btnW, fontScale, () -> {
+                PaletteCustomization.resetAll();
+                if(onChanged != null) onChanged.run();
+                rebuildAll[0].run();
+            });
 
         rebuildAll[0].run();
         dialog.show();
+    }
+
+    private static void addBottomButton(Table buttons, String text, arc.scene.style.Drawable icon,
+                                        float width, float fontScale, Runnable action){
+        TextButton btn = buttons.button(text, icon, action).size(width, 58f).get();
+        btn.getLabel().setFontScale(fontScale);
+        btn.getLabel().setWrap(false);
+        btn.getLabel().setEllipsis(true);
+        if(!btn.getCells().isEmpty()){
+            btn.getCells().first().size(Vars.mobile ? 20f : 26f).padRight(Vars.mobile ? 4f : 8f);
+        }
     }
 
     private static void showAddPicker(LCategory targetCat, List<String> defaultKeys,
@@ -275,10 +558,10 @@ public final class PaletteCustomizationDialog{
         };
 
         float w = Core.graphics != null
-            ? Math.min(480f, Math.max(300f, Core.graphics.getWidth() / arc.scene.ui.layout.Scl.scl(1f) - 60f))
+            ? Math.min(480f, Math.max(300f, Core.graphics.getWidth() / Scl.scl(1f) - 60f))
             : 440f;
         float h = Core.graphics != null
-            ? Math.min(440f, Math.max(240f, Core.graphics.getHeight() / arc.scene.ui.layout.Scl.scl(1f) * 0.6f))
+            ? Math.min(440f, Math.max(240f, Core.graphics.getHeight() / Scl.scl(1f) * 0.6f))
             : 380f;
 
         picker.cont.table(s -> {
