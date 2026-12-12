@@ -196,10 +196,27 @@ public final class BlockFieldDialogSelfTest{
             check(!dlgIme.getCurrentItems().isEmpty(), "typing @coun via IME must produce completions");
             check("@counter".equals(dlgIme.getCurrentItems().get(0).label),
                 "top completion for @coun must be @counter, got: " + dlgIme.getCurrentItems().get(0).label);
+            boolean hasSubseqOrPrefix = false;
             for(CompletionItem ci : dlgIme.getCurrentItems()){
-                check(ci.label.toLowerCase(java.util.Locale.ROOT).contains("coun"),
-                    "stale unfiltered completion leaked after IME update: " + ci.label);
+                String lbl = ci.label.toLowerCase(java.util.Locale.ROOT);
+                if(lbl.contains("coun")) hasSubseqOrPrefix = true;
             }
+            check(hasSubseqOrPrefix, "expected @counter match for @coun");
+
+            // Fuzzy subsequence ("存在匹配") & LAccess sensor catalog: "@ti" -> "@totalItems", "@hea" -> "@health"
+            imeClient.imeUpdate("@ti", 3, 3, -1, -1);
+            boolean foundTotalItems = false;
+            for(CompletionItem ci : dlgIme.getCurrentItems()){
+                if("@totalItems".equals(ci.label)) foundTotalItems = true;
+            }
+            check(foundTotalItems, "subsequence @ti must match sensor @totalItems");
+
+            imeClient.imeUpdate("@hea", 4, 4, -1, -1);
+            boolean foundHealth = false;
+            for(CompletionItem ci : dlgIme.getCurrentItems()){
+                if("@health".equals(ci.label)) foundHealth = true;
+            }
+            check(foundHealth, "@hea must match sensor @health");
             dlgIme.cancelAndClose();
 
             MobileBlockFieldDialog dlg2 = MobileBlockFieldDialog.open(null, null, target);

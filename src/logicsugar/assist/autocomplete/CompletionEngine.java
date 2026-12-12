@@ -5,6 +5,7 @@ import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.SugarConstants;
 import logicsugar.assist.expr.UnitIntrinsics;
+import logicsugar.assist.ts.TsCatalog;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -235,6 +236,37 @@ public final class CompletionEngine{
             }
         }
 
+        // 5b. Full @ catalog (built-ins, LAccess sensors, and live game content + localized names)
+        if(ctx.explicitAt || !lowerPrefix.isEmpty()){
+            String bareQuery = lowerPrefix.startsWith("@") ? lowerPrefix.substring(1) : lowerPrefix;
+            for(String v : TsCatalog.BUILTIN_AT_VARS){
+                if(seen.add(v)){
+                    addMatch(out, v, v, "mlog builtin", Kind.BUILTIN,
+                        ctx.replaceStart, 0, lowerPrefix, 615);
+                }
+            }
+            for(String prop : TsCatalog.sensorProperties()){
+                String at = "@" + prop;
+                if(seen.add(at)){
+                    addMatch(out, at, at, "sensor", Kind.SENSOR,
+                        ctx.replaceStart, 0, lowerPrefix, 600);
+                }
+            }
+            for(TsCatalog.ContentEntry entry : TsCatalog.allContentEntries()){
+                if(!seen.add(entry.atName)) continue;
+                int score = matchScore(entry.atName, lowerPrefix);
+                if(score < 0 && !bareQuery.isEmpty() && !entry.localizedName.isEmpty()){
+                    score = matchScore(entry.localizedName, bareQuery);
+                }
+                if(score < 0) continue;
+                if(!lowerPrefix.isEmpty() && entry.atName.equalsIgnoreCase(lowerPrefix)) continue;
+                int base = ("item".equals(entry.typeTag) || "liquid".equals(entry.typeTag) || "unit".equals(entry.typeTag)) ? 610 : 580;
+                String detail = entry.localizedName.isEmpty() ? entry.typeTag : entry.localizedName;
+                out.add(new CompletionItem(entry.atName, entry.atName, detail, Kind.CONSTANT,
+                    ctx.replaceStart, 0, base + score));
+            }
+        }
+
         // 6. Expr-only symbols: user/library functions, math ops, intrinsics, @__ constants
         if(exprMode){
             if(index != null){
@@ -299,19 +331,30 @@ public final class CompletionEngine{
     }
 
     /**
-     * Scores {@code candidate} against {@code lowerPrefix}. Returns -1 when it does not match.
-     * Exact prefix > word/underscore boundary match > substring match.
+     * 5-tier fuzzy match score (matching Code View's TsCompletionEngine):
+     * exact prefix > camelCase/word-boundary > substring > ordered subsequence ("存在匹配").
+     * Returns -1 when it does not match.
      */
     static int matchScore(String candidate, String lowerPrefix){
+        if(candidate == null || candidate.isEmpty()) return -1;
         if(lowerPrefix == null || lowerPrefix.isEmpty()) return 100;
         String lower = candidate.toLowerCase(Locale.ROOT);
         if(lower.startsWith(lowerPrefix)){
-            return 400 - Math.min(200, lower.length() - lowerPrefix.length());
+            return 450 - Math.min(200, lower.length() - lowerPrefix.length());
         }
         int idx = lower.indexOf(lowerPrefix);
         if(idx >= 0){
-            boolean boundary = idx > 0 && (lower.charAt(idx - 1) == '_' || lower.charAt(idx - 1) == '@');
-            return (boundary ? 250 : 120) - Math.min(100, idx * 4);
+            boolean boundary = idx > 0 && (candidate.charAt(idx - 1) == '_' || candidate.charAt(idx - 1) == '@'
+                || candidate.charAt(idx - 1) == '-' || Character.isUpperCase(candidate.charAt(idx)));
+            return (boundary ? 300 : 180) - Math.min(100, idx * 4);
+        }
+        // Ordered subsequence match ("存在匹配"), e.g. "@ti" -> "@totalItems", "hr" -> "healthRatio"
+        int qi = 0;
+        for(int ci = 0; ci < lower.length() && qi < lowerPrefix.length(); ci++){
+            if(lower.charAt(ci) == lowerPrefix.charAt(qi)) qi++;
+        }
+        if(qi == lowerPrefix.length()){
+            return 100 - Math.min(80, lower.length() - lowerPrefix.length());
         }
         return -1;
     }

@@ -475,6 +475,7 @@ public final class MobileBlockFieldDialog extends Dialog{
         if(item == null) return;
         CompletionItem.ApplyResult res = item.apply(inputField.getText(), inputField.getCursorPosition());
         inputField.setText(res.text);
+        inputField.clearSelection();
         inputField.setCursorPosition(res.caret);
         refreshState();
         if(Core.scene != null){

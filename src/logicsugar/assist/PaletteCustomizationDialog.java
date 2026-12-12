@@ -74,11 +74,20 @@ public final class PaletteCustomizationDialog{
         float rowStageX;
         float rowWidth;
         float rowHeight;
+        float rowStep;
+        float[] baseY;
         Table sourceRow;
         Table ghost;
-        Image dropIndicator;
+        Image slotHighlight;
 
-        void cleanup(){
+        void cleanup(List<Table> rows){
+            if(baseY != null && rows != null){
+                for(int i = 0; i < Math.min(baseY.length, rows.size()); i++){
+                    Table r = rows.get(i);
+                    r.y = baseY[i];
+                    r.color.a = 1f;
+                }
+            }
             if(sourceRow != null){
                 sourceRow.color.a = 1f;
                 sourceRow = null;
@@ -87,10 +96,11 @@ public final class PaletteCustomizationDialog{
                 ghost.remove();
                 ghost = null;
             }
-            if(dropIndicator != null){
-                dropIndicator.remove();
-                dropIndicator = null;
+            if(slotHighlight != null){
+                slotHighlight.remove();
+                slotHighlight = null;
             }
+            baseY = null;
             active = false;
             fromIndex = -1;
             targetIndex = -1;
@@ -155,7 +165,7 @@ public final class PaletteCustomizationDialog{
         final Vec2 tmpVec = new Vec2();
 
         Runnable updateDropPreview = () -> {
-            if(!drag.active || rowActors.isEmpty()) return;
+            if(!drag.active || rowActors.isEmpty() || drag.baseY == null) return;
 
             // Keep ghost centered vertically on finger
             if(drag.ghost != null){
@@ -164,49 +174,39 @@ public final class PaletteCustomizationDialog{
                 drag.ghost.toFront();
             }
 
-            // Compute gap index 0..N (Arc Y increases upward: row 0 is at top with largest Y)
-            int insertPos = rowActors.size();
-            for(int i = 0; i < rowActors.size(); i++){
-                Table r = rowActors.get(i);
-                float centerY = r.localToStageCoordinates(tmpVec.set(0f, r.getHeight() * 0.5f)).y;
-                if(drag.pointerStageY > centerY){
-                    insertPos = i;
-                    break;
+            // Pick target slot from resting baseY centers in listTable coordinates (immune to animation flicker)
+            float pointerLocalY = listTable.stageToLocalCoordinates(tmpVec.set(0f, drag.pointerStageY)).y;
+            int bestSlot = drag.targetIndex >= 0 ? drag.targetIndex : drag.fromIndex;
+            float bestDist = Float.MAX_VALUE;
+            int count = Math.min(drag.baseY.length, rowActors.size());
+            for(int s = 0; s < count; s++){
+                float centerY = drag.baseY[s] + drag.rowHeight * 0.5f;
+                float dist = Math.abs(pointerLocalY - centerY);
+                if(dist < bestDist){
+                    bestDist = dist;
+                    bestSlot = s;
                 }
             }
+            drag.targetIndex = Math.max(0, Math.min(count - 1, bestSlot));
 
-            int toIndex = insertPos > drag.fromIndex ? insertPos - 1 : insertPos;
-            drag.targetIndex = Math.max(0, Math.min(rowActors.size() - 1, toIndex));
-
-            if(drag.dropIndicator != null){
-                float indicatorStageY;
-                if(insertPos == 0){
-                    Table first = rowActors.get(0);
-                    indicatorStageY = first.localToStageCoordinates(tmpVec.set(0f, first.getHeight())).y;
-                }else if(insertPos < rowActors.size()){
-                    Table prev = rowActors.get(insertPos - 1);
-                    Table next = rowActors.get(insertPos);
-                    float prevBottom = prev.localToStageCoordinates(tmpVec.set(0f, 0f)).y;
-                    float nextTop = next.localToStageCoordinates(tmpVec.set(0f, next.getHeight())).y;
-                    indicatorStageY = (prevBottom + nextTop) * 0.5f;
-                }else{
-                    Table last = rowActors.get(rowActors.size() - 1);
-                    indicatorStageY = last.localToStageCoordinates(tmpVec.set(0f, 0f)).y;
-                }
-                Vec2 indLocal = dialog.stageToLocalCoordinates(tmpVec.set(drag.rowStageX, indicatorStageY - Scl.scl(1.5f)));
-                drag.dropIndicator.setBounds(indLocal.x, indLocal.y, drag.rowWidth, Scl.scl(3f));
-                drag.dropIndicator.toFront();
+            // Position faint placeholder highlight in the opened gap slot
+            if(drag.slotHighlight != null && drag.targetIndex < count){
+                float slotStageY = listTable.localToStageCoordinates(tmpVec.set(0f, drag.baseY[drag.targetIndex])).y;
+                Vec2 hlLocal = dialog.stageToLocalCoordinates(tmpVec.set(drag.rowStageX, slotStageY));
+                drag.slotHighlight.setBounds(hlLocal.x, hlLocal.y, drag.rowWidth, drag.rowHeight);
                 if(drag.ghost != null) drag.ghost.toFront();
             }
         };
 
-        // Edge auto-scroll while dragging near top/bottom of listPane
+        // Smooth live displacement ("拖动让位") + edge auto-scroll every frame while dragging
         dialog.update(() -> {
-            if(!drag.active) return;
+            if(!drag.active || drag.baseY == null) return;
+            float dt = Core.graphics != null ? Core.graphics.getDeltaTime() : (1f / 60f);
+
+            // 1. Edge auto-scroll near top/bottom of listPane
             float paneBottom = listPane.localToStageCoordinates(tmpVec.set(0f, 0f)).y;
             float paneTop = paneBottom + listPane.getHeight();
             float zone = Scl.scl(EDGE_SCROLL_DP);
-            float dt = Core.graphics != null ? Core.graphics.getDeltaTime() : (1f / 60f);
             boolean scrolled = false;
             if(drag.pointerStageY > paneTop - zone){
                 float ratio = Math.min(1f, (drag.pointerStageY - (paneTop - zone)) / Math.max(1f, zone));
@@ -220,12 +220,31 @@ public final class PaletteCustomizationDialog{
             if(scrolled){
                 updateDropPreview.run();
             }
+
+            // 2. Smoothly shift non-dragged rows out of the way to open a live gap at drag.targetIndex
+            float alpha = Math.min(1f, dt * 18f);
+            int count = Math.min(drag.baseY.length, rowActors.size());
+            for(int i = 0; i < count; i++){
+                Table r = rowActors.get(i);
+                float desiredY;
+                if(i == drag.fromIndex){
+                    desiredY = drag.baseY[drag.targetIndex];
+                }else if(drag.targetIndex > drag.fromIndex && i > drag.fromIndex && i <= drag.targetIndex){
+                    desiredY = drag.baseY[i] + drag.rowStep;
+                }else if(drag.targetIndex < drag.fromIndex && i >= drag.targetIndex && i < drag.fromIndex){
+                    desiredY = drag.baseY[i] - drag.rowStep;
+                }else{
+                    desiredY = drag.baseY[i];
+                }
+                r.y += (desiredY - r.y) * alpha;
+                if(Math.abs(desiredY - r.y) < 0.25f) r.y = desiredY;
+            }
         });
 
         Runnable[] rebuildAll = {() -> {}};
 
         rebuildAll[0] = () -> {
-            drag.cleanup();
+            drag.cleanup(rowActors);
             rowActors.clear();
             float savedScrollY = listPane.getScrollY();
 
@@ -328,18 +347,25 @@ public final class PaletteCustomizationDialog{
                         drag.rowStageX = rowOrigin.x;
                         drag.rowWidth = row.getWidth();
                         drag.rowHeight = row.getHeight();
-                        row.color.a = 0.32f;
+                        drag.baseY = new float[rowActors.size()];
+                        for(int ri = 0; ri < rowActors.size(); ri++){
+                            drag.baseY[ri] = rowActors.get(ri).y;
+                        }
+                        drag.rowStep = rowActors.size() >= 2
+                            ? Math.abs(drag.baseY[0] - drag.baseY[1])
+                            : (drag.rowHeight + Scl.scl(4f));
+                        row.color.a = 0f;
 
                         listPane.cancel();
                         if(Core.scene != null && listenerRef[0] != null){
                             Core.scene.cancelTouchFocusExcept(listenerRef[0], row);
                         }
 
-                        Image indicator = new Image(Tex.whiteui);
-                        indicator.setColor(Pal.accent);
-                        indicator.touchable = Touchable.disabled;
-                        dialog.addChild(indicator);
-                        drag.dropIndicator = indicator;
+                        Image slotHl = new Image(Tex.whiteui);
+                        slotHl.setColor(Pal.accent.r, Pal.accent.g, Pal.accent.b, 0.16f);
+                        slotHl.touchable = Touchable.disabled;
+                        dialog.addChild(slotHl);
+                        drag.slotHighlight = slotHl;
 
                         Table ghost = new Table(Tex.buttonOver);
                         ghost.margin(4f, 8f, 4f, 8f);
@@ -412,7 +438,7 @@ public final class PaletteCustomizationDialog{
                             if(drag.active && drag.sourceRow == row){
                                 int from = drag.fromIndex;
                                 int to = drag.targetIndex;
-                                drag.cleanup();
+                                drag.cleanup(rowActors);
                                 if(from != to && PaletteCustomization.moveTo(cat.name, defaults, allByKey.keySet(), from, to)){
                                     if(onChanged != null) onChanged.run();
                                     rebuildAll[0].run();
@@ -473,7 +499,7 @@ public final class PaletteCustomizationDialog{
         float btnW = Vars.mobile ? 112f : 185f;
         float fontScale = Vars.mobile ? 0.82f : 1f;
         addBottomButton(dialog.buttons, "@back", Icon.leftSmall, btnW, fontScale, () -> {
-            drag.cleanup();
+            drag.cleanup(rowActors);
             dialog.hide();
         });
         addBottomButton(dialog.buttons,

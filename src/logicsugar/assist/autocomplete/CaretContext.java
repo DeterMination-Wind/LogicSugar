@@ -61,6 +61,14 @@ public final class CaretContext{
         while(tokenStart > 0 && isIdentPart(text.charAt(tokenStart - 1))){
             tokenStart--;
         }
+        // Keep hyphenated @content names (e.g. @copper-wall) intact without breaking a-b in Expr mode
+        int scan = tokenStart;
+        while(scan > 0 && (isIdentPart(text.charAt(scan - 1)) || text.charAt(scan - 1) == '-')){
+            scan--;
+        }
+        if(scan < tokenStart && text.charAt(scan) == '@'){
+            tokenStart = scan;
+        }
         String rawPrefix = text.substring(tokenStart, pos);
 
         // Expr mode: check for `<receiver>.<prefix>` or `<receiver>.@<prefix>`
