@@ -433,8 +433,14 @@ tasks.register("blockFieldDialogTest", JavaExec){
     mainClass = "logicsugar.assist.BlockFieldDialogSelfTest"
 }
 
+tasks.register("paletteCustomizationTest", JavaExec){
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "logicsugar.assist.PaletteCustomizationSelfTest"
+}
+
 test.enabled = false
-check.dependsOn selfTest, ifElseTest, decompileTest, reconstructionTest, reconstructionMatrixTest, recoveryPredicateTest, shortCircuitTest, crossLoaderTest, boxSelectTest, cfgTest, lintTest, varClipboardTest, unitFlagsTest, worldAnnotationTest, debugPassthroughTest, arrayTest, arrayBulkTest, dataFrameworkTest, recordTest, containerTest, bitsetTest, mapTest, setTest, listHeapTest, chainTest, dataSubsystemTest, dataCallTest, editHistoryTest, bottomBarLayoutTest, escapePreviewTest, v160SensorAccessTest, funclibLimitTest, dataRuntimeTest, exprTextImportTest, exprCardTest, conditionLabelTest, editorConflictTest, textWrapTest, paletteHintTest, statementClipboardTest, canvasSourceTest, unitControlTest, spanTest, unitClassTest, postHogTest, mdtRecommendTest, autocompleteTest, exprEnhancementTest, carrierAndDataEnhancementTest, ideAssistTest, multiThreadTest, mobileUiTest, tsEditorTest, propertyRegressionTest, blockFieldDialogTest
+check.dependsOn selfTest, ifElseTest, decompileTest, reconstructionTest, reconstructionMatrixTest, recoveryPredicateTest, shortCircuitTest, crossLoaderTest, boxSelectTest, cfgTest, lintTest, varClipboardTest, unitFlagsTest, worldAnnotationTest, debugPassthroughTest, arrayTest, arrayBulkTest, dataFrameworkTest, recordTest, containerTest, bitsetTest, mapTest, setTest, listHeapTest, chainTest, dataSubsystemTest, dataCallTest, editHistoryTest, bottomBarLayoutTest, escapePreviewTest, v160SensorAccessTest, funclibLimitTest, dataRuntimeTest, exprTextImportTest, exprCardTest, conditionLabelTest, editorConflictTest, textWrapTest, paletteHintTest, statementClipboardTest, canvasSourceTest, unitControlTest, spanTest, unitClassTest, postHogTest, mdtRecommendTest, autocompleteTest, exprEnhancementTest, carrierAndDataEnhancementTest, ideAssistTest, multiThreadTest, mobileUiTest, tsEditorTest, propertyRegressionTest, blockFieldDialogTest, paletteCustomizationTest
 
 // ===== Android packaging (D8) =====
 // The plain `jar` task only works on desktop: it contains .class bytecode, which
