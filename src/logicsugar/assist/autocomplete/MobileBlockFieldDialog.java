@@ -109,7 +109,8 @@ public final class MobileBlockFieldDialog extends Dialog{
         this.badgePane = new ScrollPane(badgeRow, Styles.noBarPane);
         this.badgePane.setScrollingDisabled(false, true);
         this.badgePane.setFadeScrollBars(false);
-        this.badgePane.setCancelTouchFocus(true);
+        this.badgePane.setCancelTouchFocus(false);
+        this.badgePane.setFlickScrollTapSquareSize(Scl.scl(24f));
 
         buildLayout();
         refreshState();
@@ -462,6 +463,15 @@ public final class MobileBlockFieldDialog extends Dialog{
             nameLbl.setColor(RustwrightTheme.TEXT_PRIMARY);
             nameLbl.setWrap(false);
             chip.add(nameLbl);
+
+            if(item.detail != null && !item.detail.isEmpty()
+                && !item.detail.equals(item.kind.badge) && !"mlog builtin".equals(item.detail)){
+                Label glossLbl = new Label(item.detail, Styles.defaultLabel);
+                glossLbl.setFontScale(0.68f);
+                glossLbl.setColor(RustwrightTheme.TEXT_MUTED);
+                glossLbl.setWrap(false);
+                chip.add(glossLbl).padLeft(5f);
+            }
 
             chip.clicked(() -> acceptCompletion(item));
             badgeRow.add(chip).height(30f).padRight(5f);

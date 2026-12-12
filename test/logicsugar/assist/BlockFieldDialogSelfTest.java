@@ -211,6 +211,14 @@ public final class BlockFieldDialogSelfTest{
             }
             check(foundTotalItems, "subsequence @ti must match sensor @totalItems");
 
+            // Exact user repro: "@ir" must match "@air" via TsCompletionEngine subsequence match
+            imeClient.imeUpdate("@ir", 3, 3, -1, -1);
+            boolean foundAir = false;
+            for(CompletionItem ci : dlgIme.getCurrentItems()){
+                if("@air".equals(ci.label)) foundAir = true;
+            }
+            check(foundAir, "subsequence @ir must match @air via Code View engine");
+
             imeClient.imeUpdate("@hea", 4, 4, -1, -1);
             boolean foundHealth = false;
             for(CompletionItem ci : dlgIme.getCurrentItems()){

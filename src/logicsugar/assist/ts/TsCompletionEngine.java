@@ -237,6 +237,28 @@ public final class TsCompletionEngine{
         return type;
     }
 
+    /**
+     * Shared entry point for block-mode and mobile field dialogs so they reuse Code View's
+     * exact {@code @} symbol catalog (live content, localized names, built-ins, constants, sensors)
+     * and 5-tier fuzzy ranking without maintaining a separate table.
+     */
+    public static List<TsCompletionItem> completeAtSymbols(String prefix, int replaceStart, int maxResults){
+        String q = prefix == null ? "" : prefix;
+        TsCaretContext caret = new TsCaretContext(TsCaretContext.Mode.AT_SYMBOL, q, "", replaceStart, false);
+        List<TsCompletionItem> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        collectAtCompletions(caret, out, seen);
+        Collections.sort(out, new Comparator<TsCompletionItem>(){
+            @Override
+            public int compare(TsCompletionItem a, TsCompletionItem b){
+                int c = Integer.compare(b.score, a.score);
+                return c != 0 ? c : a.label.compareTo(b.label);
+            }
+        });
+        int limit = maxResults > 0 ? maxResults : MAX_RESULTS;
+        return out.size() > limit ? new ArrayList<>(out.subList(0, limit)) : out;
+    }
+
     private static void collectAtCompletions(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
         String q = caret.prefix;
         String qBare = q.startsWith("@") ? q.substring(1) : q;
@@ -479,11 +501,22 @@ public final class TsCompletionEngine{
                 || Character.isUpperCase(candidate.charAt(sub)));
             return (boundary ? 450 : 250) - Math.min(100, sub * 5);
         }
-        // Ordered subsequence match
+        // Ordered subsequence match (with bonus for camelCase / word-boundary initials like @ti -> @totalItems)
         int qi = 0;
+        int boundaryHits = 0;
         for(int ci = 0; ci < cl.length() && qi < ql.length(); ci++){
-            if(cl.charAt(ci) == ql.charAt(qi)) qi++;
+            if(cl.charAt(ci) == ql.charAt(qi)){
+                boolean isBoundary = ci == 0
+                    || candidate.charAt(ci - 1) == '@'
+                    || candidate.charAt(ci - 1) == '_'
+                    || candidate.charAt(ci - 1) == '-'
+                    || Character.isUpperCase(candidate.charAt(ci));
+                if(isBoundary) boundaryHits++;
+                qi++;
+            }
         }
-        return qi == ql.length() ? 100 - Math.min(80, candidate.length() - query.length()) : -1;
+        if(qi != ql.length()) return -1;
+        int base = (boundaryHits == ql.length() && ql.length() >= 2) ? 350 : 100;
+        return base - Math.min(80, candidate.length() - query.length());
     }
 }
