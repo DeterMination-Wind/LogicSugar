@@ -383,7 +383,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         clearComposing();
         if(extendSelection){
             int anchor = hasSel() ? selStart() : cur;
-            setSelection(anchor, nextPos);
+            setDirectionalSelection(anchor, nextPos);
         }else{
             clearSelection();
             setCursorPosition(nextPos);
@@ -1872,6 +1872,8 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                     return false;
                 }
                 if(externalKeyHandler != null && externalKeyHandler.handleKeyDown(keycode)){
+                    if(keycode == KeyCode.tab) suppressNextTabTyped = true;
+                    if(keycode == KeyCode.enter) suppressNextNewlineTyped = true;
                     cancelKeyRepeat();
                     if(event != null) event.stop();
                     return true;
@@ -1954,7 +1956,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                     boolean shift = Core.input.shift();
                     if(shift){
                         int anchor = hasSel() ? selStart() : getCursorPosition();
-                        setSelection(anchor, target);
+                        setDirectionalSelection(anchor, target);
                     }else{
                         clearSelection();
                         setCursorPosition(target);

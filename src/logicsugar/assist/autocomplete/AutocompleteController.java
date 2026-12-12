@@ -246,7 +246,7 @@ public final class AutocompleteController{
             title.setFontScale(0.82f);
             title.setColor(i == selectedIndex ? Pal.accent : Color.white);
             title.setEllipsis(true);
-            row.add(title).growX().left();
+            row.add(title).growX().minWidth(0f).left();
 
             if(!item.detail.isEmpty()){
                 Label detail = new Label(item.detail, Styles.outlineLabel);
@@ -278,10 +278,12 @@ public final class AutocompleteController{
 
     private void syncScrollToSelection(){
         if(scrollPane == null || items.isEmpty()) return;
-        float top = selectedIndex * ROW_HEIGHT;
-        float bottom = top + ROW_HEIGHT;
+        float rowH = Scl.scl(ROW_HEIGHT);
+        float maxH = Scl.scl(POPUP_MAX_HEIGHT);
+        float top = selectedIndex * rowH;
+        float bottom = top + rowH;
         float viewTop = scrollPane.getScrollY();
-        float viewHeight = Math.min(POPUP_MAX_HEIGHT, items.size() * ROW_HEIGHT);
+        float viewHeight = Math.min(maxH, items.size() * rowH);
         if(top < viewTop){
             scrollPane.setScrollY(top);
         }else if(bottom > viewTop + viewHeight){
@@ -303,7 +305,9 @@ public final class AutocompleteController{
     private void positionPopup(TextField field, ScrollPane pane){
         if(popup == null || field == null) return;
         popup.pack();
-        float popupW = Math.max(Scl.scl(POPUP_WIDTH), popup.getPrefWidth());
+        float screenW = Core.scene != null ? Core.scene.getWidth() : (Core.graphics == null ? 1920f : Core.graphics.getWidth());
+        float screenH = Core.scene != null ? Core.scene.getHeight() : (Core.graphics == null ? 1080f : Core.graphics.getHeight());
+        float popupW = Math.min(screenW - Scl.scl(8f), Math.max(Scl.scl(POPUP_WIDTH), popup.getPrefWidth()));
         float maxH = Scl.scl(POPUP_MAX_HEIGHT);
         float rowH = Scl.scl(ROW_HEIGHT);
         float padV = popup.getBackground() != null
@@ -322,11 +326,11 @@ public final class AutocompleteController{
             pane.localToStageCoordinates(paneMax.set(pane.getWidth(), pane.getHeight()));
             minY = Math.max(minY, paneMin.y);
         }
-        // Flip above field when space below is insufficient
+        // Flip above field when space below is insufficient, clamped to top edge
         if(y < minY){
-            y = anchor.y + field.getHeight() + Scl.scl(2f);
+            y = Math.min(screenH - popupH - Scl.scl(4f), anchor.y + field.getHeight() + Scl.scl(2f));
         }
-        float screenW = Core.scene != null ? Core.scene.getWidth() : (Core.graphics == null ? 1920f : Core.graphics.getWidth());
+        if(y < Scl.scl(4f)) y = Scl.scl(4f);
         if(x + popupW > screenW - Scl.scl(4f)){
             x = Math.max(Scl.scl(4f), screenW - popupW - Scl.scl(4f));
         }

@@ -63,8 +63,8 @@ public final class TsLexer{
                 continue;
             }
 
-            // Line comment //
-            if(c == '/' && i + 1 < len && src.charAt(i + 1) == '/'){
+            // Line comment // (in Python, // is floor division operator)
+            if(language != CodeLanguage.PYTHON && c == '/' && i + 1 < len && src.charAt(i + 1) == '/'){
                 int start = i;
                 i += 2;
                 while(i < len && src.charAt(i) != '\n'){
@@ -313,7 +313,8 @@ public final class TsLexer{
                     else{ i++; out.addToken(TsTokenBuffer.STAR, start, i); }
                     break;
                 case '/':
-                    if(next == '='){ i += 2; out.addToken(TsTokenBuffer.SLASH_ASSIGN, start, i); }
+                    if(language == CodeLanguage.PYTHON && next == '/'){ i += 2; out.addToken(TsTokenBuffer.SLASH_SLASH, start, i); }
+                    else if(next == '='){ i += 2; out.addToken(TsTokenBuffer.SLASH_ASSIGN, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.SLASH, start, i); }
                     break;
                 case '%':

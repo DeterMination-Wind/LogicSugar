@@ -81,6 +81,42 @@ public final class TsEditorSelfTest{
             TsToSugar.Result back = TsBridge.tsToSugar(em.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
             assertTrue(back.sugarCode != null && back.sugarCode.contains("forbegin i ~ 1 lessThan 10 "),
                 lang + " omitted-init for loop must round-trip as forbegin: " + back.sugarCode);
+            String omitBoth = "forbegin i ~ ~ lessThan 10 2\nprint i\nblockend\n";
+            SugarToTs.EmitResult em2 = TsBridge.sugarToCode(omitBoth, false, lang);
+            TsToSugar.Result back2 = TsBridge.tsToSugar(em2.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(back2.sugarCode != null && back2.sugarCode.contains("forbegin i ~ ~ lessThan 10 "),
+                lang + " omitted-init+step for loop must round-trip as forbegin: " + back2.sugarCode);
+        }
+        // Audit regressions: Python nested switch, inner-loop break inside switch, // floor div, expr range round-trip, offloaddef void, select always
+        String nestedSwitch = "switchbegin x 11\ncase 1\nswitchbegin y 7\ncase 2\nprint 2\nbreak\ndefault\nprint 3\nblockend\nbreak\ndefault\nprint 0\nblockend\n";
+        SugarToTs.EmitResult pySw = TsBridge.sugarToCode(nestedSwitch, false, CodeLanguage.PYTHON);
+        TsToSugar.Result pySwBack = TsBridge.tsToSugar(pySw.tsCode, pyRealCtx);
+        assertTrue(pySwBack.diagnostics.isEmpty() && pySwBack.sugarCode.contains("switchbegin y "),
+            "Python nested switch must round-trip cleanly: " + pySw.tsCode + " -> " + pySwBack.diagnostics);
+
+        String swLoopBreak = "switchbegin x 9\ncase 1\nwhilebegin y lessThan 5 4\nbreak\nblockend\nbreak\ndefault\nprint 0\nblockend\n";
+        SugarToTs.EmitResult pySwBrk = TsBridge.sugarToCode(swLoopBreak, false, CodeLanguage.PYTHON);
+        assertTrue(pySwBrk.tsCode.contains("break"), "Python inner-loop break inside switch must not be stripped: " + pySwBrk.tsCode);
+
+        TsToSugar.Result pyIdiv = TsBridge.tsToSugar("x = a // b\n", pyRealCtx);
+        assertTrue(pyIdiv.diagnostics.isEmpty() && pyIdiv.sugarCode.contains("op idiv x a b"),
+            "Python // must compile to op idiv: " + pyIdiv.sugarCode);
+
+        String exprRange = "for i in range(0, n - 1):\n  print(i)\n";
+        TsToSugar.Result er1 = TsBridge.tsToSugar(exprRange, pyRealCtx);
+        SugarToTs.EmitResult erC1 = TsBridge.sugarToCode(er1.sugarCode, false, CodeLanguage.PYTHON);
+        assertTrue(erC1.tsCode.contains("for i in range("), "Python expr range must not degenerate to while: " + erC1.tsCode);
+
+        for(CodeLanguage lang : CodeLanguage.values()){
+            String ov = "offloaddef job \"a,b\" void processor1 2\nprint a\nblockend\n";
+            SugarToTs.EmitResult ovEm = TsBridge.sugarToCode(ov, false, lang);
+            TsToSugar.Result ovBack = TsBridge.tsToSugar(ovEm.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(ovBack.sugarCode.contains("offloaddef job a,b void processor1 "),
+                lang + " offloaddef void must stay void: " + ovEm.tsCode + " -> " + ovBack.sugarCode);
+
+            String selAlways = "select res always a b 1 0\n";
+            SugarToTs.EmitResult saEm = TsBridge.sugarToCode(selAlways, false, lang);
+            assertTrue(!saEm.tsCode.contains("=="), lang + " select always must not become ==: " + saEm.tsCode);
         }
 
         SugarToTs.EmitResult pyWordBoundary = TsBridge.sugarToCode("ifbegin expr \"is_true && msg == \\\"true\\\"\" 2\nprint 1\nblockend\n", false, CodeLanguage.PYTHON);

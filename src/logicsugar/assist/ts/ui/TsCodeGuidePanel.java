@@ -64,7 +64,7 @@ public class TsCodeGuidePanel extends Table{
 
     private float panelWidth(){
         if(Core.scene != null){
-            float sw = Core.scene.getWidth();
+            float sw = Core.scene.getWidth() / Math.max(0.5f, arc.scene.ui.layout.Scl.scl(1f));
             if(Vars.mobile) return Math.min(320f, sw * 0.44f);
             return Math.min(430f, Math.max(330f, sw * 0.30f));
         }
@@ -169,9 +169,11 @@ public class TsCodeGuidePanel extends Table{
                 if(entry != null){
                     String url = TutorialCatalog.onlineUrl(entry);
                     if(url != null && !url.isEmpty()){
-                        content.button(zh ? "查看在线完整教程" : "Open Full Online Guide", Styles.flatBordert, () -> {
+                        var linkBtn = content.button(zh ? "查看在线完整教程" : "Open Full Online Guide", Styles.flatBordert, () -> {
                             if(Core.app != null) Core.app.openURI(url);
-                        }).growX().height(38f).padTop(4f).row();
+                        }).growX().height(38f).padTop(4f).get();
+                        linkBtn.getLabel().setWrap(false);
+                        content.row();
                     }
                 }
             }

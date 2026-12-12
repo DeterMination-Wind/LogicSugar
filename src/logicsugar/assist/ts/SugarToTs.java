@@ -52,7 +52,7 @@ public final class SugarToTs{
     private int indent = 0;
     private int currentTsLine = 1;
     private final CodeLanguage lang;
-    private boolean inSwitchCase = false;
+    private final Deque<Boolean> switchCaseStack = new ArrayDeque<>();
     private boolean blockHasBody = false;
 
     private SugarToTs(CodeLanguage lang, java.util.Map<Integer, String> customLabelNames){
@@ -272,19 +272,35 @@ public final class SugarToTs{
             String step = get(tok, 3, "~");
             String mode = get(tok, 4, "lessThan");
             declaredVars.add(var);
-            boolean pyPosRange = ("lessThan".equals(mode) || "lessThanEq".equals(mode)) && !step.startsWith("-") && !"~".equals(step);
-            boolean pyNegRange = ("greaterThan".equals(mode) || "greaterThanEq".equals(mode)) && step.startsWith("-");
-            if(lang == CodeLanguage.PYTHON && (pyPosRange || pyNegRange) && !"~".equals(init)){
-                String cmp = get(tok, 5, "0");
-                String bound;
-                if(pyPosRange){
-                    bound = "lessThanEq".equals(mode) ? (cmp + " + 1") : cmp;
-                }else{
-                    bound = "greaterThanEq".equals(mode) ? (cmp + " - 1") : cmp;
+            String pyRangeBound = null;
+            if(lang == CodeLanguage.PYTHON && !"~".equals(init) && !"~".equals(step)){
+                boolean negStep = step.startsWith("-");
+                if(!negStep && ("lessThan".equals(mode) || "lessThanEq".equals(mode))){
+                    String cmp = get(tok, 5, "0");
+                    pyRangeBound = "lessThanEq".equals(mode) ? (cmp + " + 1") : cmp;
+                }else if(negStep && ("greaterThan".equals(mode) || "greaterThanEq".equals(mode))){
+                    String cmp = get(tok, 5, "0");
+                    pyRangeBound = "greaterThanEq".equals(mode) ? (cmp + " - 1") : cmp;
+                }else if("expr".equals(mode) || "exprsc".equals(mode)){
+                    String rawExpr = TsExprBridge.fromSugarExpr(unquote(get(tok, 5, "true"))).trim();
+                    if(rawExpr.startsWith(var + " ")){
+                        String rest = rawExpr.substring(var.length()).trim();
+                        if(!negStep && rest.startsWith("<= ")){
+                            pyRangeBound = rest.substring(3).trim() + " + 1";
+                        }else if(!negStep && rest.startsWith("< ")){
+                            pyRangeBound = rest.substring(2).trim();
+                        }else if(negStep && rest.startsWith(">= ")){
+                            pyRangeBound = rest.substring(3).trim() + " - 1";
+                        }else if(negStep && rest.startsWith("> ")){
+                            pyRangeBound = rest.substring(2).trim();
+                        }
+                    }
                 }
+            }
+            if(pyRangeBound != null){
                 String rangeArgs = "1".equals(step)
-                    ? (init + ", " + bound)
-                    : (init + ", " + bound + ", " + step);
+                    ? (init + ", " + pyRangeBound)
+                    : (init + ", " + pyRangeBound + ", " + step);
                 writeLine("for " + var + " in range(" + rangeArgs + "):", sugarIdx);
             }else if(lang == CodeLanguage.PYTHON){
                 String condPart = ("expr".equals(mode) || "exprsc".equals(mode))
@@ -351,21 +367,21 @@ public final class SugarToTs{
             writeLine(lang == CodeLanguage.PYTHON ? ("match " + val + ":") : ("switch (" + val + ") {"), sugarIdx);
             indent++;
             blockStack.push(BlockKind.SWITCH); pendingBlockTail.push("");
-            inSwitchCase = false;
+            switchCaseStack.push(Boolean.FALSE);
             return;
         }
         if("case".equals(op)){
-            if(inSwitchCase) indent = Math.max(0, indent - 1);
+            if(!switchCaseStack.isEmpty() && Boolean.TRUE.equals(switchCaseStack.peek())) indent = Math.max(0, indent - 1);
             writeLine("case " + get(tok, 1, "0") + ":", sugarIdx);
             indent++;
-            inSwitchCase = true;
+            if(!switchCaseStack.isEmpty()){ switchCaseStack.pop(); switchCaseStack.push(Boolean.TRUE); }
             return;
         }
         if("default".equals(op)){
-            if(inSwitchCase) indent = Math.max(0, indent - 1);
+            if(!switchCaseStack.isEmpty() && Boolean.TRUE.equals(switchCaseStack.peek())) indent = Math.max(0, indent - 1);
             writeLine(lang == CodeLanguage.PYTHON ? "case _:" : "default:", sugarIdx);
             indent++;
-            inSwitchCase = true;
+            if(!switchCaseStack.isEmpty()){ switchCaseStack.pop(); switchCaseStack.push(Boolean.TRUE); }
             return;
         }
         if("funcdef".equals(op) || "funcdefc".equals(op)){
@@ -491,7 +507,8 @@ public final class SugarToTs{
             String params = "~".equals(paramsRaw) ? "" : unquote(paramsRaw).replace(",", ", ");
             if(lang == CodeLanguage.PYTHON){
                 writeLine("@offload(" + worker + ")", sugarIdx);
-                writeLine("def " + name + "(" + params + "):", sugarIdx);
+                String pyRet = "void".equals(ret) ? " -> None" : "";
+                writeLine("def " + name + "(" + params + ")" + pyRet + ":", sugarIdx);
             }else if(lang == CodeLanguage.CPP){
                 String cppParams = formatCppParams(params);
                 String cppRet = "void".equals(ret) ? "void" : "auto";
@@ -541,7 +558,7 @@ public final class SugarToTs{
                 String rhs = get(tok, 4, "b");
                 String tVal = get(tok, 5, "1");
                 String fVal = get(tok, 6, "0");
-                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(lhs) || !isSafeCodeAtom(rhs) || !isSafeCodeAtom(tVal) || !isSafeCodeAtom(fVal)){
+                if("always".equals(cmpOp) || !isSafeDeclTarget(dst) || !isSafeCodeAtom(lhs) || !isSafeCodeAtom(rhs) || !isSafeCodeAtom(tVal) || !isSafeCodeAtom(fVal)){
                     writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
                     return;
                 }
@@ -1168,7 +1185,6 @@ public final class SugarToTs{
             case "not": writeLine(prefix + "~" + a + ";", sugarIdx); return;
             case "max":
             case "min":
-            case "atan2":
             case "len":
             case "angle":
             case "angleDiff":
@@ -1292,9 +1308,9 @@ public final class SugarToTs{
             writeLine("__raw(\"blockend\");", sugarIdx);
             return;
         }
-        if(kind == BlockKind.SWITCH && inSwitchCase){
-            indent = Math.max(0, indent - 1);
-            inSwitchCase = false;
+        if(kind == BlockKind.SWITCH){
+            boolean wasInCase = !switchCaseStack.isEmpty() && Boolean.TRUE.equals(switchCaseStack.pop());
+            if(wasInCase) indent = Math.max(0, indent - 1);
         }
         if(lang == CodeLanguage.PYTHON){
             if(!blockHasBody){
@@ -1396,7 +1412,7 @@ public final class SugarToTs{
         String lineText = text;
         if(lang == CodeLanguage.PYTHON && lineText != null){
             if(lineText.endsWith(";")) lineText = lineText.substring(0, lineText.length() - 1);
-            if("break".equals(lineText) && inSwitchCase) return; // Python match does not need break
+            if("break".equals(lineText) && !blockStack.isEmpty() && blockStack.peek() == BlockKind.SWITCH && !switchCaseStack.isEmpty() && Boolean.TRUE.equals(switchCaseStack.peek())) return; // Python match does not need break
         }
         blockHasBody = !lineText.endsWith(":");
         for(int i = 0; i < indent; i++){

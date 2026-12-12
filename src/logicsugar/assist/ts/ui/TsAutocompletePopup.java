@@ -50,7 +50,7 @@ public class TsAutocompletePopup extends Table{
 
     public TsAutocompletePopup(Cons<TsCompletionItem> onSelect){
         this.onSelect = onSelect;
-        setBackground(Styles.black8);
+        setBackground(((arc.scene.style.TextureRegionDrawable)Tex.whiteui).tint(Color.valueOf("12161eff")));
         this.touchable = Touchable.enabled;
         this.listTable.touchable = Touchable.enabled;
         visible = false;

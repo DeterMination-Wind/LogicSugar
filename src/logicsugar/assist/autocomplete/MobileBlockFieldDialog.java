@@ -321,7 +321,7 @@ public final class MobileBlockFieldDialog extends Dialog{
         // Anchor sheet above the soft keyboard with flexible top spacer
         cont.top();
         cont.add().growY().row();
-        float maxW = Core.scene != null ? Math.min(540f, Math.max(300f, Core.scene.getWidth() - 16f)) : 400f;
+        float maxW = Core.scene != null ? Math.min(540f, Math.max(300f, Core.scene.getWidth() / Math.max(0.5f, Scl.scl(1f)) - 16f)) : 400f;
         cont.add(sheet).width(maxW).growX().maxWidth(540f).pad(8f).row();
         cont.add(imeSpacer).growX().minWidth(0f);
     }

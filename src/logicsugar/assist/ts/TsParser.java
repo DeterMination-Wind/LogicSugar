@@ -745,6 +745,7 @@ public final class TsParser{
             case TsTokenBuffer.MINUS: return 9;
             case TsTokenBuffer.STAR:
             case TsTokenBuffer.SLASH:
+            case TsTokenBuffer.SLASH_SLASH:
             case TsTokenBuffer.PERCENT: return 10;
             case TsTokenBuffer.POW: return 11;
             default: return 0;
@@ -1603,12 +1604,14 @@ public final class TsParser{
             String condSym = negStep ? ">" : "<";
             TsAst.Expr condBound = stopExpr;
             if(!negStep && stopExpr instanceof TsAst.BinaryExpr sb && sb.opKind == TsTokenBuffer.PLUS
-                && sb.right instanceof TsAst.NumberLit nl && "1".equals(nl.raw)){
+                && sb.right instanceof TsAst.NumberLit nl && "1".equals(nl.raw)
+                && !(sb.left instanceof TsAst.NumberLit lnl && lnl.raw.indexOf('.') >= 0)){
                 condOp = TsTokenBuffer.LTE;
                 condSym = "<=";
                 condBound = sb.left;
             }else if(negStep && stopExpr instanceof TsAst.BinaryExpr sb && sb.opKind == TsTokenBuffer.MINUS
-                && sb.right instanceof TsAst.NumberLit nl && "1".equals(nl.raw)){
+                && sb.right instanceof TsAst.NumberLit nl && "1".equals(nl.raw)
+                && !(sb.left instanceof TsAst.NumberLit lnl && lnl.raw.indexOf('.') >= 0)){
                 condOp = TsTokenBuffer.GTE;
                 condSym = ">=";
                 condBound = sb.left;

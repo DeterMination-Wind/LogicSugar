@@ -36,6 +36,9 @@ public final class TsExprBridge{
             if(b.opKind == TsTokenBuffer.STRICT_NEQ){
                 return "!(" + l + " === " + r + ")";
             }
+            if(b.opKind == TsTokenBuffer.SLASH_SLASH){
+                return "floor(" + l + " / " + r + ")";
+            }
             String op = mapBinaryOpToSugar(b.opKind, b.opText);
             return l + " " + op + " " + r;
         }

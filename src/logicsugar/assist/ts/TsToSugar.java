@@ -233,7 +233,7 @@ public final class TsToSugar{
         if(st instanceof TsAst.OffloadFuncStmt of){
             TsAst.FuncDeclStmt fn = of.func;
             String params = fn.params.isEmpty() ? "~" : joinParams(fn.params);
-            String ret = "void".equals(fn.returnType) ? "void" : "value";
+            String ret = (fn.returnType != null && ("void".equals(fn.returnType.name) || "None".equals(fn.returnType.name))) ? "void" : "value";
             int headerIdx = emitLine(of.line, "offloaddef " + fn.name + " " + params + " " + ret + " " + of.worker + " __DEST__");
             emitStmt(fn.body);
             int endIdx = emitLine(of.line, "blockend");
@@ -484,6 +484,10 @@ public final class TsToSugar{
             }else if(fs.update instanceof TsAst.AssignExpr ae && ae.target instanceof TsAst.IdentExpr id){
                 varName = id.name;
             }
+        }
+        if(varName == null && fs.init == null && fs.update == null
+            && fs.condition instanceof TsAst.BinaryExpr cb && cb.left instanceof TsAst.IdentExpr id){
+            varName = id.name;
         }
         if(varName != null){
             if(fs.update == null){
@@ -1448,6 +1452,7 @@ public final class TsToSugar{
             case TsTokenBuffer.MINUS: return "sub";
             case TsTokenBuffer.STAR: return "mul";
             case TsTokenBuffer.SLASH: return "div";
+            case TsTokenBuffer.SLASH_SLASH: return "idiv";
             case TsTokenBuffer.PERCENT: return "mod";
             case TsTokenBuffer.POW: return "pow";
             case TsTokenBuffer.EQ: return "equal";

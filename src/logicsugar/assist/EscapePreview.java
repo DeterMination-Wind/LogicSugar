@@ -157,14 +157,14 @@ public final class EscapePreview{
 
         // Prefer the right side, then the left side.  If neither side fits in the scroll pane,
         // suppress the preview instead of placing it over another card or outside the viewport.
-        field.localToStageCoordinates(position.set(field.getWidth() + 6f,
+        field.localToStageCoordinates(position.set(field.getWidth() + arc.scene.ui.layout.Scl.scl(6f),
             (field.getHeight() - height) / 2f));
         if(fits(position.x, position.y, width, height)){
             labelPosition(position.x, position.y);
             return true;
         }
 
-        field.localToStageCoordinates(position.set(-width - 6f,
+        field.localToStageCoordinates(position.set(-width - arc.scene.ui.layout.Scl.scl(6f),
             (field.getHeight() - height) / 2f));
         if(fits(position.x, position.y, width, height)){
             labelPosition(position.x, position.y);

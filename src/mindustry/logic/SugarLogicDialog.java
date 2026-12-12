@@ -1448,7 +1448,7 @@ public class SugarLogicDialog extends LogicDialog{
                 sideSlotRef[0].visible = false;
                 sideCellRef[0] = root.add(sideSlotRef[0]).width(0f).growY().top();
             }
-        }).fill().maxHeight(Core.graphics.getHeight() * 0.8f);
+        }).fill().maxHeight(Core.graphics.getHeight() / Math.max(0.5f, Scl.scl(1f)) * 0.8f);
         dialog.addCloseButton();
         float customBtnW = Vars.mobile ? 160f : 210f;
         dialog.buttons.button(logicsugar.assist.L10n.text("logicsugar.palette.customize", "Customize"), Icon.edit, () -> {

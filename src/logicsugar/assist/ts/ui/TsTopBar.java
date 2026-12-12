@@ -126,15 +126,18 @@ public class TsTopBar extends Table{
         menu.cont.button(L10n.text("logicsugar.ts.guide.btn", "Guide"), Icon.bookSmall, Styles.flatBordert, () -> {
             menu.hide();
             cb.onToggleGuide();
-        }).row();
+        }).get().getLabel().setWrap(false);
+        menu.cont.row();
         menu.cont.button(L10n.text("logicsugar.ts.action.format", "Format"), Icon.editSmall, Styles.flatBordert, () -> {
             menu.hide();
             cb.onFormatCode();
-        }).row();
+        }).get().getLabel().setWrap(false);
+        menu.cont.row();
         menu.cont.button(L10n.text("logicsugar.ts.action.mlog", "mlog"), Icon.eyeSmall, Styles.flatBordert, () -> {
             menu.hide();
             cb.onPreviewMlog();
-        }).row();
+        }).get().getLabel().setWrap(false);
+        menu.cont.row();
         menu.cont.table(Styles.black6, sp -> {
             sp.left().margin(4f, 8f, 4f, 8f);
             Label title = new Label(L10n.text("logicsugar.ts.lineSpacing", "Line Spacing"), Styles.defaultLabel);

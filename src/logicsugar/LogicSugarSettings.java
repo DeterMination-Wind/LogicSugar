@@ -362,12 +362,16 @@ public final class LogicSugarSettings{
         public void add(SettingsMenuDialog.SettingsTable table){
             table.table(box -> {
                 box.left();
-                box.button("@logicsugar.tutorial.openIndex", Icon.book,
-                    logicsugar.assist.tutorial.QuickRefDrawer::showIndexDialog).minWidth(180f).height(46f).padRight(8f);
-                box.button("@logicsugar.tutorial.resetHints", Icon.refresh, () -> {
+                var openBtn = box.button("@logicsugar.tutorial.openIndex", Icon.book,
+                    logicsugar.assist.tutorial.QuickRefDrawer::showIndexDialog).minWidth(190f).height(46f).padRight(8f).get();
+                openBtn.getLabel().setWrap(false);
+                openBtn.getLabelCell().padLeft(6f).padRight(6f);
+                var resetBtn = box.button("@logicsugar.tutorial.resetHints", Icon.refresh, () -> {
                     logicsugar.assist.tutorial.TutorialHints.resetAll();
                     if(Vars.ui != null) Vars.ui.showInfoFade("@logicsugar.tutorial.resetHints");
-                }).minWidth(160f).height(46f);
+                }).minWidth(190f).height(46f).get();
+                resetBtn.getLabel().setWrap(false);
+                resetBtn.getLabelCell().padLeft(6f).padRight(6f);
             }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f);
             table.row();
         }
