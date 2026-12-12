@@ -203,21 +203,31 @@ public final class BlockFieldDialogSelfTest{
             }
             check(hasSubseqOrPrefix, "expected @counter match for @coun");
 
-            // Fuzzy subsequence ("存在匹配") & LAccess sensor catalog: "@ti" -> "@totalItems", "@hea" -> "@health"
-            imeClient.imeUpdate("@ti", 3, 3, -1, -1);
+            // Contiguous whole-text substring match ("存在匹配" must be contiguous, not scattered single chars):
+            // "@items" -> "@totalItems", "@ir" -> "@air", "@oct" -> "@spiroct" (and NOT "@blockCount")
+            imeClient.imeUpdate("@items", 6, 6, -1, -1);
             boolean foundTotalItems = false;
             for(CompletionItem ci : dlgIme.getCurrentItems()){
                 if("@totalItems".equals(ci.label)) foundTotalItems = true;
             }
-            check(foundTotalItems, "subsequence @ti must match sensor @totalItems");
+            check(foundTotalItems, "contiguous @items must match sensor @totalItems");
 
-            // Exact user repro: "@ir" must match "@air" via TsCompletionEngine subsequence match
             imeClient.imeUpdate("@ir", 3, 3, -1, -1);
             boolean foundAir = false;
             for(CompletionItem ci : dlgIme.getCurrentItems()){
                 if("@air".equals(ci.label)) foundAir = true;
             }
-            check(foundAir, "subsequence @ir must match @air via Code View engine");
+            check(foundAir, "contiguous @ir must match @air via Code View engine");
+
+            imeClient.imeUpdate("@oct", 4, 4, -1, -1);
+            boolean foundSpiroct = false;
+            boolean foundBlockCount = false;
+            for(CompletionItem ci : dlgIme.getCurrentItems()){
+                if("@spiroct".equals(ci.label)) foundSpiroct = true;
+                if("@blockCount".equals(ci.label)) foundBlockCount = true;
+            }
+            check(foundSpiroct, "contiguous @oct must match @spiroct");
+            check(!foundBlockCount, "contiguous @oct must NOT match scattered @blockCount");
 
             imeClient.imeUpdate("@hea", 4, 4, -1, -1);
             boolean foundHealth = false;

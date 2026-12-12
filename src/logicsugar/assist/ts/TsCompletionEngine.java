@@ -482,41 +482,35 @@ public final class TsCompletionEngine{
     }
 
     /**
-     * 5-tier fuzzy match score:
-     * exact (1000) > case-insensitive exact (900) > prefix (700) > camelCase/word-boundary (450) > substring (250) > subsequence (100).
+     * Contiguous whole-text match score:
+     * exact (1000) > case-insensitive exact (900) > prefix (750/700) > word-boundary substring (450) > contiguous substring (250).
+     * Strips a shared leading '@' so "@oct" matches "@spiroct" and "@ir" matches "@air" as contiguous substrings,
+     * while rejecting non-contiguous scattered character matches (e.g. "@oct" will NOT match "@blockCount").
      * Returns -1 if not matched.
      */
     public static int fuzzyScore(String query, String candidate){
         if(candidate == null || candidate.isEmpty()) return -1;
         if(query == null || query.isEmpty()) return 10;
-        if(candidate.equals(query)) return 1000;
-        String ql = query.toLowerCase(Locale.ROOT);
-        String cl = candidate.toLowerCase(Locale.ROOT);
+        String q = query;
+        String c = candidate;
+        if(q.startsWith("@") && c.startsWith("@")){
+            q = q.substring(1);
+            c = c.substring(1);
+            if(q.isEmpty()) return 10;
+            if(c.isEmpty()) return -1;
+        }
+        if(c.equals(q)) return 1000;
+        String ql = q.toLowerCase(Locale.ROOT);
+        String cl = c.toLowerCase(Locale.ROOT);
         if(cl.equals(ql)) return 900;
-        if(candidate.startsWith(query)) return 750 - Math.min(200, candidate.length() - query.length());
-        if(cl.startsWith(ql)) return 700 - Math.min(200, candidate.length() - query.length());
+        if(c.startsWith(q)) return 750 - Math.min(200, c.length() - q.length());
+        if(cl.startsWith(ql)) return 700 - Math.min(200, c.length() - q.length());
         int sub = cl.indexOf(ql);
         if(sub >= 0){
-            boolean boundary = sub > 0 && (candidate.charAt(sub - 1) == '_' || candidate.charAt(sub - 1) == '-'
-                || Character.isUpperCase(candidate.charAt(sub)));
+            boolean boundary = sub > 0 && (c.charAt(sub - 1) == '_' || c.charAt(sub - 1) == '-'
+                || Character.isUpperCase(c.charAt(sub)));
             return (boundary ? 450 : 250) - Math.min(100, sub * 5);
         }
-        // Ordered subsequence match (with bonus for camelCase / word-boundary initials like @ti -> @totalItems)
-        int qi = 0;
-        int boundaryHits = 0;
-        for(int ci = 0; ci < cl.length() && qi < ql.length(); ci++){
-            if(cl.charAt(ci) == ql.charAt(qi)){
-                boolean isBoundary = ci == 0
-                    || candidate.charAt(ci - 1) == '@'
-                    || candidate.charAt(ci - 1) == '_'
-                    || candidate.charAt(ci - 1) == '-'
-                    || Character.isUpperCase(candidate.charAt(ci));
-                if(isBoundary) boundaryHits++;
-                qi++;
-            }
-        }
-        if(qi != ql.length()) return -1;
-        int base = (boundaryHits == ql.length() && ql.length() >= 2) ? 350 : 100;
-        return base - Math.min(80, candidate.length() - query.length());
+        return -1;
     }
 }
