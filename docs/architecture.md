@@ -392,7 +392,7 @@ src/logicsugar/assist/expr/  表达式子系统：ExprCompiler、ExprStatement�
                           ArrayRegistry、SpanAccess、SugarConstants、UnitIntrinsics、ShortCircuitCompiler、ExprIntrinsics 与各 *Intrinsics
 src/logicsugar/assist/data/  数据子系统：DataModule/DataModules/DataDeclaration/DataCallStatement 框架（含 paletteColumn 栏位查询）+
                           ArrayBulkModule、RecordModule、ContainerModule、BitsetModule、MapModule、SetModule、ListHeapModule、ChainModule
-src/logicsugar/assist/autocomplete/ 编辑器自动补全：CompletionItem、CaretContext、ProgramSymbolIndex、CompletionEngine、AutocompleteController
+src/logicsugar/assist/autocomplete/ 编辑器自动补全与移动端字段输入：CompletionItem、CaretContext、ProgramSymbolIndex、CompletionEngine、AutocompleteController、BlockFieldValidator、MobileBlockFieldDialog
 src/mindustry/logic/      与游戏同包名的扩展层：SugarCompiler、SugarDecompiler、SugarStatements、SugarDebugLines、
                           SugarCanvas、SugarLogicDialog、SugarCoexist、SugarFunctions、
                           RecoveryPredicate、MlogCFG

@@ -91,6 +91,12 @@ public class ExpressionEditor extends Stack{
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(Core.app.isMobile() && !Core.input.useKeyboard()){
+                    if(logicsugar.assist.autocomplete.MobileBlockFieldDialog.isEnabled()){
+                        exprField.setText(value == null ? "" : value);
+                        logicsugar.assist.autocomplete.MobileBlockFieldDialog.openForField(exprField);
+                        event.stop();
+                        return true;
+                    }
                     Input.TextInput input = new Input.TextInput();
                     input.text = value;
                     input.accepted = text -> {

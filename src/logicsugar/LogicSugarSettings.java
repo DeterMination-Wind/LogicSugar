@@ -131,9 +131,10 @@ public final class LogicSugarSettings{
         });
     }
 
-    /** Checkbox for VSCode-style Expr member & variable autocomplete popup. */
+    /** Checkboxes for editor autocomplete popup and custom mobile block-field input dialog. */
     static void addAutocompletePref(SettingsMenuDialog.SettingsTable table){
         table.checkPref(logicsugar.assist.autocomplete.AutocompleteController.settingEnabled, true);
+        table.checkPref(logicsugar.assist.autocomplete.MobileBlockFieldDialog.settingEnabled, true);
     }
 
     /** Tutorial hints toggle, quick-reference manual entry, and reset-seen-hints button. */

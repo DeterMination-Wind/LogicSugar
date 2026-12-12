@@ -95,3 +95,5 @@ LogicSugar 的自动化测试是 `main()` 断言式的 JavaExec 回归任务（�
 18. **非法字段不得锁死编辑器**（2026-10 报告）：在 `FuncDef` 卡的「返回」框里填 `c`——卡片立即标红；关闭编辑器弹出「编译失败，请修复标红的语句」（含 `funcdef at statement N invalid return declaration 'c'`）并保留草稿；**再次打开必须正常打开**（草稿载入、卡片仍红），改回 `~`/`value`/留空即可保存。同样验证：清空 `array`/`span`/`matrix` 的名字或内存名后重开，编辑器都要能打开、卡片标红、保存被拦截。若手工把一份读不出来的 sugar 文本塞进草稿（或载体损坏到解析不了），编辑器应改为打开存储的编译产物并弹提示（草稿被丢弃），而不是每次重开都弹错关掉。
 
 19. **使用统计与反馈**：独立安装与 Neon 聚合两种形态下，设置页最底部都有反馈按钮；输入中文/换行/引号后发送，应提示成功，PostHog 的 `logicsugar_feedback` 事件里 `message` 与原文一致（换行不丢、转义正确）；断网时提示发送失败且对话框内容仍在，恢复网络后可重试。用开发者工具或 PostHog Live Events 确认 `logicsugar_session_end` 在累计约 2 分钟后出现、`usage_minutes` 是真实分钟数（不是小时）、`mod_version` 独立形态是 LogicSugar 版本、Neon 聚合形态是宿主发布号（如 `180003`）；`$geoip_country_name` 由 PostHog 填写。日志前缀 `[LogicSugar/PostHog]` 只记录事件准备/HTTP 结果，不记录反馈正文。
+
+20. **移动端自定义输入弹窗（Issue #41）**：在安卓设备上点击积木模式中的任意变量/数值/`Expr` 输入框，应弹出 Rustwright 风格的自定义输入弹窗（而非系统默认 AlertDialog），键盘上方显示实时语法校验条、一键去空格按钮与可点击的自动补全标签；带首尾多余空格的变量名点击确认后自动去空格并写回积木，`print`/`printfmt`/`comment` 自由文本字段保留空格；在设置中关闭「移动端自定义输入弹窗」后可即时退回系统弹窗。

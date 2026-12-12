@@ -637,6 +637,7 @@ public class SugarCanvas extends LCanvas{
             }
             installQuickRefButton(statement);
             fixActionIconHitBounds();
+            logicsugar.assist.autocomplete.MobileBlockFieldDialog.installOnStatement(SugarCanvas.this, this);
         }
 
         /** Adds a small '?' button on LogicSugar card headers (placed before action buttons, away from X delete). */

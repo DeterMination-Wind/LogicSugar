@@ -413,7 +413,7 @@ public final class AutocompleteController{
         return false;
     }
 
-    private static Color colorFor(CompletionItem.Kind kind){
+    static Color colorFor(CompletionItem.Kind kind){
         switch(kind){
             case PARAM: return Color.valueOf("ffb45c");
             case VAR: return Color.valueOf("66c2ff");

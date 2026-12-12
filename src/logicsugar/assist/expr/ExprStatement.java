@@ -242,6 +242,12 @@ public class ExprStatement extends LStatement{
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(Core.app.isMobile() && !Core.input.useKeyboard()){
+                    if(logicsugar.assist.autocomplete.MobileBlockFieldDialog.isEnabled()){
+                        exprField.setText(expr == null ? "" : expr);
+                        logicsugar.assist.autocomplete.MobileBlockFieldDialog.openForField(exprField);
+                        event.stop();
+                        return true;
+                    }
                     Input.TextInput input = new Input.TextInput();
                     input.text = expr;
                     input.accepted = text -> {
