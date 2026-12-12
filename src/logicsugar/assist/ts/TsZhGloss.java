@@ -1,5 +1,7 @@
 package logicsugar.assist.ts;
 
+import arc.Core;
+
 import java.util.HashMap;
 import java.util.Map;
 
@@ -203,7 +205,7 @@ public final class TsZhGloss{
         put("@poly", "幻型");
         put("@mega", "巨像");
         put("@flare", "星辉");
-        put("@mono", "矿机");
+        put("@mono", "独影");
         put("@waveNumber", "当前波次");
         put("@waveTime", "下波倒计时");
         put("@wait", "等待状态");
@@ -348,8 +350,8 @@ public final class TsZhGloss{
         put("@zenith", "苍穹");
         put("@antumbra", "昏星");
         put("@eclipse", "日蚀");
-        put("@quad", "要塞");
-        put("@oct", "卫护");
+        put("@quad", "雷霆");
+        put("@oct", "要塞");
         put("@risso", "梭鱼");
         put("@minke", "戟鲸");
         put("@bryde", "鲸鲨");
@@ -389,12 +391,38 @@ public final class TsZhGloss{
         BY_NAME.put(key, zh);
     }
 
+    /** Resolves an @-symbol's display name directly from Mindustry's live Vars.content / Core.bundle. */
+    private static String lookupBundleAtName(String atLabel){
+        if(atLabel == null || !atLabel.startsWith("@")) return null;
+        TsCatalog.ContentEntry ce = TsCatalog.lookupContent(atLabel);
+        if(ce != null && ce.localizedName != null && !ce.localizedName.isEmpty()){
+            return ce.localizedName;
+        }
+        try{
+            if(Core.bundle != null && atLabel.length() > 1){
+                String bare = atLabel.substring(1);
+                String[] prefixes = {"unit.", "item.", "liquid.", "block.", "team."};
+                for(String p : prefixes){
+                    String v = Core.bundle.getOrNull(p + bare + ".name");
+                    if(v != null && !v.isEmpty()) return v;
+                }
+            }
+        }catch(Throwable ignored){
+        }
+        return null;
+    }
+
     /** Returns a concise Chinese gloss for the completion item, or empty string if none. */
     public static String lookup(TsCompletionItem item){
         if(item == null) return "";
         String key = item.label == null ? "" : item.label.trim();
         int paren = key.indexOf('(');
         if(paren > 0) key = key.substring(0, paren);
+        // Always prefer Mindustry's active bundle / Vars.content localizedName for @ content & team symbols
+        if(key.startsWith("@")){
+            String bundleName = lookupBundleAtName(key);
+            if(bundleName != null) return bundleName;
+        }
         String exact = BY_NAME.get(key);
         if(exact != null) return exact;
         if(!key.startsWith("@")){
@@ -408,10 +436,6 @@ public final class TsZhGloss{
             }
         }
         if(item.label != null && item.label.startsWith("@")){
-            TsCatalog.ContentEntry ce = TsCatalog.lookupContent(item.label);
-            if(ce != null && !ce.localizedName.isEmpty()){
-                return ce.localizedName;
-            }
             String bare = item.label.substring(1);
             String bareGloss = BY_NAME.get(bare);
             if(bareGloss != null) return bareGloss;

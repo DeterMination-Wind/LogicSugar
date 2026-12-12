@@ -1,6 +1,7 @@
 package logicsugar.assist.ts;
 
 import logicsugar.assist.expr.SugarConstants;
+import arc.Core;
 import mindustry.Vars;
 import mindustry.ctype.ContentType;
 import mindustry.logic.ConditionOp;
@@ -507,8 +508,27 @@ public final class TsCatalog{
         return cachedContentByName.get(key);
     }
 
+    private static java.util.Locale cachedContentLocale;
+
+    private static String bundleContentName(String bundlePrefix, String name, String fallback){
+        try{
+            if(Core.bundle != null && name != null && !name.isEmpty()){
+                String v = Core.bundle.getOrNull(bundlePrefix + "." + name + ".name");
+                if(v != null && !v.isEmpty()) return v;
+            }
+        }catch(Throwable ignored){
+        }
+        return fallback == null ? "" : fallback;
+    }
+
     private static void ensureContentCache(){
-        if(cachedContentEntries != null && !cachedContentEntries.isEmpty()) return;
+        java.util.Locale curLocale = null;
+        try{
+            if(Core.bundle != null) curLocale = Core.bundle.getLocale();
+        }catch(Throwable ignored){
+        }
+        boolean localeChanged = curLocale != null && !curLocale.equals(cachedContentLocale);
+        if(cachedContentEntries != null && !cachedContentEntries.isEmpty() && !localeChanged) return;
         try{
             if(Vars.content == null) return;
             List<ContentEntry> list = new ArrayList<>();
@@ -517,7 +537,8 @@ public final class TsCatalog{
             if(Vars.content.items() != null){
                 for(mindustry.type.Item item : Vars.content.items()){
                     if(item == null || item.name == null || item.name.isEmpty()) continue;
-                    ContentEntry e = new ContentEntry("@" + item.name, "item", item.localizedName, "物品");
+                    String loc = bundleContentName("item", item.name, item.localizedName);
+                    ContentEntry e = new ContentEntry("@" + item.name, "item", loc, "物品");
                     list.add(e);
                     byName.put(item.name, e);
                 }
@@ -525,7 +546,8 @@ public final class TsCatalog{
             if(Vars.content.liquids() != null){
                 for(mindustry.type.Liquid liq : Vars.content.liquids()){
                     if(liq == null || liq.name == null || liq.name.isEmpty()) continue;
-                    ContentEntry e = new ContentEntry("@" + liq.name, "liquid", liq.localizedName, "液体");
+                    String loc = bundleContentName("liquid", liq.name, liq.localizedName);
+                    ContentEntry e = new ContentEntry("@" + liq.name, "liquid", loc, "液体");
                     list.add(e);
                     byName.put(liq.name, e);
                 }
@@ -533,7 +555,8 @@ public final class TsCatalog{
             if(Vars.content.units() != null){
                 for(mindustry.type.UnitType ut : Vars.content.units()){
                     if(ut == null || ut.name == null || ut.name.isEmpty()) continue;
-                    ContentEntry e = new ContentEntry("@" + ut.name, "unit", ut.localizedName, "单位");
+                    String loc = bundleContentName("unit", ut.name, ut.localizedName);
+                    ContentEntry e = new ContentEntry("@" + ut.name, "unit", loc, "单位");
                     list.add(e);
                     byName.put(ut.name, e);
                 }
@@ -557,7 +580,8 @@ public final class TsCatalog{
                         tag = "block";
                         catZh = "方块";
                     }
-                    ContentEntry e = new ContentEntry("@" + blk.name, tag, blk.localizedName, catZh);
+                    String loc = bundleContentName("block", blk.name, blk.localizedName);
+                    ContentEntry e = new ContentEntry("@" + blk.name, tag, loc, catZh);
                     list.add(e);
                     byName.put(blk.name, e);
                 }
@@ -565,6 +589,7 @@ public final class TsCatalog{
             if(!list.isEmpty()){
                 cachedContentEntries = Collections.unmodifiableList(list);
                 cachedContentByName = Collections.unmodifiableMap(byName);
+                cachedContentLocale = curLocale;
             }
         }catch(Throwable ignored){
         }
