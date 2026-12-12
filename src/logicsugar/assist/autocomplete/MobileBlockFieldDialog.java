@@ -344,6 +344,7 @@ public final class MobileBlockFieldDialog extends Dialog{
 
     private void focusInput(){
         inputField.setCursorPosition(inputField.getText().length());
+        refreshState();
         if(Core.scene != null){
             Core.scene.setKeyboardFocus(inputField);
         }
@@ -466,6 +467,7 @@ public final class MobileBlockFieldDialog extends Dialog{
             badgeRow.add(chip).height(30f).padRight(5f);
         }
         badgeRow.pack();
+        badgePane.setScrollXForce(0f);
     }
 
     /** Inserts a tapped completion badge at the current caret and keeps IME alive. */
@@ -566,15 +568,19 @@ public final class MobileBlockFieldDialog extends Dialog{
         @Override
         public void imeUpdate(String text, int selStart, int selEnd, int compStart, int compEnd){
             String safe = text == null ? "" : text.replace("\r", "").replace("\n", "");
-            if(!safe.equals(getText())){
+            boolean textChanged = !safe.equals(getText());
+            int prevCaret = getCursorPosition();
+            if(textChanged){
                 setText(safe);
-                refreshState();
             }
             int len = safe.length();
             int s0 = Math.max(0, Math.min(selStart, len));
             int s1 = Math.max(0, Math.min(selEnd, len));
             if(s0 != s1) setSelection(s0, s1);
             else{ clearSelection(); setCursorPosition(s1); }
+            if(textChanged || getCursorPosition() != prevCaret){
+                refreshState();
+            }
         }
 
         @Override

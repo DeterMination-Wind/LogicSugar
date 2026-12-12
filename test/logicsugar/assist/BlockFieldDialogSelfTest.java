@@ -189,6 +189,19 @@ public final class BlockFieldDialogSelfTest{
             check(changedCount.get() == 1, "Apply must fire targetField.changed()");
             check(backend.endCount >= 1, "Apply must end mobile IME");
 
+            // Live Android IME updates must move caret BEFORE refreshState() so completions filter live
+            MobileBlockFieldDialog dlgIme = MobileBlockFieldDialog.open(null, null, target);
+            MobileImeBridge.Client imeClient = (MobileImeBridge.Client)dlgIme.getInputField();
+            imeClient.imeUpdate("@coun", 5, 5, -1, -1);
+            check(!dlgIme.getCurrentItems().isEmpty(), "typing @coun via IME must produce completions");
+            check("@counter".equals(dlgIme.getCurrentItems().get(0).label),
+                "top completion for @coun must be @counter, got: " + dlgIme.getCurrentItems().get(0).label);
+            for(CompletionItem ci : dlgIme.getCurrentItems()){
+                check(ci.label.toLowerCase(java.util.Locale.ROOT).contains("coun"),
+                    "stale unfiltered completion leaked after IME update: " + ci.label);
+            }
+            dlgIme.cancelAndClose();
+
             MobileBlockFieldDialog dlg2 = MobileBlockFieldDialog.open(null, null, target);
             dlg2.getInputField().setText("abandonedValue");
             dlg2.refreshState();
