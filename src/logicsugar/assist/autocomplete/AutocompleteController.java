@@ -10,6 +10,7 @@ import arc.scene.event.InputListener;
 import arc.scene.ui.Label;
 import arc.scene.ui.ScrollPane;
 import arc.scene.ui.TextField;
+import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
 import arc.util.Align;
@@ -42,6 +43,15 @@ import java.util.List;
  */
 public final class AutocompleteController{
     public static final String settingEnabled = "logicsugar.autocomplete";
+    public static final String settingAcceptEnter = "logicsugar.autocompleteAcceptEnter";
+
+    public static boolean isAcceptEnterEnabled(){
+        try{
+            return Core.settings == null || Core.settings.getBool(settingAcceptEnter, true);
+        }catch(Throwable ignored){
+            return true;
+        }
+    }
     /** Assigned to {@code TextField.userObject} on ExprStatement / ExpressionEditor inputs. */
     public static final Object EXPR_FIELD_MARKER = new Object();
     /** Optional marker for pure numeric fields that should suppress symbol autocomplete. */
@@ -292,15 +302,21 @@ public final class AutocompleteController{
 
     private void positionPopup(TextField field, ScrollPane pane){
         if(popup == null || field == null) return;
-        float popupW = POPUP_WIDTH;
-        float popupH = Math.min(POPUP_MAX_HEIGHT, Math.max(ROW_HEIGHT, items.size() * ROW_HEIGHT)) + 4f;
+        popup.pack();
+        float popupW = Math.max(Scl.scl(POPUP_WIDTH), popup.getPrefWidth());
+        float maxH = Scl.scl(POPUP_MAX_HEIGHT);
+        float rowH = Scl.scl(ROW_HEIGHT);
+        float padV = popup.getBackground() != null
+            ? (popup.getBackground().getTopHeight() + popup.getBackground().getBottomHeight()) : Scl.scl(8f);
+        float popupH = Math.min(maxH, Math.max(rowH, items.size() * rowH)) + padV + Scl.scl(4f);
         popup.setSize(popupW, popupH);
+        popup.validate();
 
         field.localToStageCoordinates(anchor.set(0f, 0f));
         float x = anchor.x;
-        float y = anchor.y - popupH - 2f;
+        float y = anchor.y - popupH - Scl.scl(2f);
 
-        float minY = 4f;
+        float minY = Scl.scl(4f);
         if(pane != null){
             pane.localToStageCoordinates(paneMin.set(0f, 0f));
             pane.localToStageCoordinates(paneMax.set(pane.getWidth(), pane.getHeight()));
@@ -308,11 +324,11 @@ public final class AutocompleteController{
         }
         // Flip above field when space below is insufficient
         if(y < minY){
-            y = anchor.y + field.getHeight() + 2f;
+            y = anchor.y + field.getHeight() + Scl.scl(2f);
         }
-        float screenW = Core.graphics == null ? 1920f : Core.graphics.getWidth();
-        if(x + popupW > screenW - 4f){
-            x = Math.max(4f, screenW - popupW - 4f);
+        float screenW = Core.scene != null ? Core.scene.getWidth() : (Core.graphics == null ? 1920f : Core.graphics.getWidth());
+        if(x + popupW > screenW - Scl.scl(4f)){
+            x = Math.max(Scl.scl(4f), screenW - popupW - Scl.scl(4f));
         }
         popup.setPosition(x, y);
     }
@@ -365,10 +381,20 @@ public final class AutocompleteController{
                     event.stop();
                     return true;
                 }
-                if(keycode == KeyCode.enter || keycode == KeyCode.tab){
+                if(keycode == KeyCode.tab){
                     acceptSelected();
                     event.stop();
                     return true;
+                }
+                if(keycode == KeyCode.enter){
+                    if(isAcceptEnterEnabled()){
+                        acceptSelected();
+                        event.stop();
+                        return true;
+                    }
+                    dismissedForSnapshot = true;
+                    hide(false);
+                    return false;
                 }
                 if(keycode == KeyCode.escape){
                     dismissedForSnapshot = true;

@@ -478,8 +478,18 @@ public final class TsToSugar{
             if(op != null) initVal = op;
         }
 
-        if(varName != null && fs.update != null){
-            if(fs.update instanceof TsAst.UnaryExpr ue && ue.operand instanceof TsAst.IdentExpr id && varName.equals(id.name)){
+        if(varName == null && fs.init == null && fs.update != null){
+            if(fs.update instanceof TsAst.UnaryExpr ue && ue.operand instanceof TsAst.IdentExpr id){
+                varName = id.name;
+            }else if(fs.update instanceof TsAst.AssignExpr ae && ae.target instanceof TsAst.IdentExpr id){
+                varName = id.name;
+            }
+        }
+        if(varName != null){
+            if(fs.update == null){
+                stepVal = "~";
+                matchedCanonical = true;
+            }else if(fs.update instanceof TsAst.UnaryExpr ue && ue.operand instanceof TsAst.IdentExpr id && varName.equals(id.name)){
                 if(ue.opKind == TsTokenBuffer.PLUS_PLUS){ stepVal = "1"; matchedCanonical = true; }
                 else if(ue.opKind == TsTokenBuffer.MINUS_MINUS){ stepVal = "-1"; matchedCanonical = true; }
             }else if(fs.update instanceof TsAst.AssignExpr ae && ae.target instanceof TsAst.IdentExpr id && varName.equals(id.name)){

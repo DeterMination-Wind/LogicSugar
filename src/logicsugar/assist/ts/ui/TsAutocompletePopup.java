@@ -202,9 +202,17 @@ public class TsAutocompletePopup extends Table{
             listPane.setScrollY(Math.max(0f, selectedIndex * rowH - rowH * 2f));
             return true;
         }
-        if(key == KeyCode.enter || key == KeyCode.tab){
+        if(key == KeyCode.tab){
             commitSelected();
             return true;
+        }
+        if(key == KeyCode.enter){
+            if(logicsugar.assist.autocomplete.AutocompleteController.isAcceptEnterEnabled()){
+                commitSelected();
+                return true;
+            }
+            hidePopup();
+            return false;
         }
         if(key == KeyCode.escape){
             hidePopup();

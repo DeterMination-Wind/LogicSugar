@@ -139,13 +139,17 @@ public class TsCodeGuidePanel extends Table{
                 content.table(acts -> {
                     acts.left();
                     if(onInsertExample != null){
-                        acts.button(zh ? "+ 插入示例" : "+ Insert", Styles.flatBordert, () -> onInsertExample.get(doc.example))
-                            .height(36f).padLeft(4f).padRight(8f);
+                        arc.scene.ui.TextButton insBtn = acts.button(zh ? "+ 插入示例" : "+ Insert", Styles.flatBordert, () -> onInsertExample.get(doc.example))
+                            .minWidth(118f).height(36f).padLeft(4f).padRight(8f).get();
+                        insBtn.getLabel().setWrap(false);
+                        insBtn.getLabelCell().padLeft(8f).padRight(8f);
                     }
-                    acts.button(zh ? "复制" : "Copy", Styles.flatBordert, () -> {
+                    arc.scene.ui.TextButton copyBtn = acts.button(zh ? "复制" : "Copy", Styles.flatBordert, () -> {
                         if(Core.app != null) Core.app.setClipboardText(doc.example);
                         if(Vars.ui != null) Vars.ui.showInfoFade(zh ? "已复制示例代码" : "Example copied");
-                    }).height(36f).padLeft(4f).padRight(8f);
+                    }).minWidth(76f).height(36f).padLeft(4f).padRight(8f).get();
+                    copyBtn.getLabel().setWrap(false);
+                    copyBtn.getLabelCell().padLeft(8f).padRight(8f);
                 }).left().padTop(4f).padBottom(10f).row();
             }
 

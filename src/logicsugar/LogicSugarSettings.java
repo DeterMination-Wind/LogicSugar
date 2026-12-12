@@ -134,6 +134,7 @@ public final class LogicSugarSettings{
     /** Checkboxes for editor autocomplete popup and custom mobile block-field input dialog. */
     static void addAutocompletePref(SettingsMenuDialog.SettingsTable table){
         table.checkPref(logicsugar.assist.autocomplete.AutocompleteController.settingEnabled, true);
+        table.checkPref(logicsugar.assist.autocomplete.AutocompleteController.settingAcceptEnter, true);
         table.checkPref(logicsugar.assist.autocomplete.MobileBlockFieldDialog.settingEnabled, true);
     }
 
@@ -520,19 +521,25 @@ public final class LogicSugarSettings{
                     Styles.logict,
                     () -> openCaptureDialog(keyBtn[0])
                 ).minWidth(120f).height(44f).padRight(6f).get();
+                keyBtn[0].getLabel().setWrap(false);
+                keyBtn[0].getLabelCell().padLeft(8f).padRight(8f);
                 keyBtn[0].update(() -> keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName()));
 
-                box.button(Core.bundle.get("logicsugar.regionMark.clearKey", "Clear"), Styles.logict, () -> {
+                arc.scene.ui.TextButton clearBtn = box.button(Core.bundle.get("logicsugar.regionMark.clearKey", "Clear"), Styles.logict, () -> {
                     logicsugar.assist.annotation.WorldAnnotationOverlay.clearHotkey();
                     if(keyBtn[0] != null){
                         keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName());
                     }
-                }).minWidth(72f).height(44f).padRight(6f);
+                }).minWidth(92f).height(44f).padRight(6f).get();
+                clearBtn.getLabel().setWrap(false);
+                clearBtn.getLabelCell().padLeft(8f).padRight(8f);
 
                 arc.scene.ui.TextButton[] pinBtn = {null};
                 pinBtn[0] = box.button("", Styles.logict, () -> {
                     logicsugar.assist.annotation.WorldAnnotationOverlay.togglePinned();
                 }).minWidth(96f).height(44f).get();
+                pinBtn[0].getLabel().setWrap(false);
+                pinBtn[0].getLabelCell().padLeft(8f).padRight(8f);
                 pinBtn[0].update(() -> pinBtn[0].setText(
                     logicsugar.assist.annotation.WorldAnnotationOverlay.isPinned()
                         ? Core.bundle.get("logicsugar.regionMark.unpin", "Unpin")

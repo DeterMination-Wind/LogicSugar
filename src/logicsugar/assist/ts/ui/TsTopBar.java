@@ -252,15 +252,21 @@ public class TsTopBar extends Table{
                 codeTools.button(Icon.zoomSmall, Styles.flati, () -> {
                     if(cb != null) cb.onToggleFind();
                 }).size(34f, 32f).padRight(4f);
-                codeTools.button(L10n.text("logicsugar.ts.guide.btn", "Guide"), Icon.bookSmall, Styles.flatBordert, () -> {
+                arc.scene.ui.TextButton guideBtn = codeTools.button(L10n.text("logicsugar.ts.guide.btn", "Guide"), Icon.bookSmall, Styles.flatBordert, () -> {
                     if(cb != null) cb.onToggleGuide();
-                }).height(32f).minWidth(82f).padRight(4f);
-                codeTools.button(L10n.text("logicsugar.ts.action.format", "Format"), Icon.editSmall, Styles.flatBordert, () -> {
+                }).height(32f).minWidth(96f).padRight(4f).get();
+                guideBtn.getLabel().setWrap(false);
+                guideBtn.getLabelCell().padLeft(4f).padRight(6f);
+                arc.scene.ui.TextButton formatBtn = codeTools.button(L10n.text("logicsugar.ts.action.format", "Format"), Icon.editSmall, Styles.flatBordert, () -> {
                     if(cb != null) cb.onFormatCode();
-                }).height(32f).minWidth(92f).padRight(4f);
-                codeTools.button(L10n.text("logicsugar.ts.action.mlog", "mlog"), Icon.eyeSmall, Styles.flatBordert, () -> {
+                }).height(32f).minWidth(108f).padRight(4f).get();
+                formatBtn.getLabel().setWrap(false);
+                formatBtn.getLabelCell().padLeft(4f).padRight(6f);
+                arc.scene.ui.TextButton mlogBtn = codeTools.button(L10n.text("logicsugar.ts.action.mlog", "mlog"), Icon.eyeSmall, Styles.flatBordert, () -> {
                     if(cb != null) cb.onPreviewMlog();
-                }).height(32f).minWidth(84f).padRight(4f);
+                }).height(32f).minWidth(104f).padRight(4f).get();
+                mlogBtn.getLabel().setWrap(false);
+                mlogBtn.getLabelCell().padLeft(4f).padRight(6f);
                 codeTools.button(Icon.list, Styles.flati, this::openMobileMoreMenu).size(34f, 32f);
             }
 

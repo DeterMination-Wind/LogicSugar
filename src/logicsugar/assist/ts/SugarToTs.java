@@ -272,12 +272,19 @@ public final class SugarToTs{
             String step = get(tok, 3, "~");
             String mode = get(tok, 4, "lessThan");
             declaredVars.add(var);
-            if(lang == CodeLanguage.PYTHON && ("lessThan".equals(mode) || "lessThanEq".equals(mode)) && !"~".equals(init)){
+            boolean pyPosRange = ("lessThan".equals(mode) || "lessThanEq".equals(mode)) && !step.startsWith("-") && !"~".equals(step);
+            boolean pyNegRange = ("greaterThan".equals(mode) || "greaterThanEq".equals(mode)) && step.startsWith("-");
+            if(lang == CodeLanguage.PYTHON && (pyPosRange || pyNegRange) && !"~".equals(init)){
                 String cmp = get(tok, 5, "0");
-                String upper = "lessThanEq".equals(mode) ? (cmp + " + 1") : cmp;
-                String rangeArgs = "1".equals(step) || "~".equals(step)
-                    ? (init + ", " + upper)
-                    : (init + ", " + upper + ", " + step);
+                String bound;
+                if(pyPosRange){
+                    bound = "lessThanEq".equals(mode) ? (cmp + " + 1") : cmp;
+                }else{
+                    bound = "greaterThanEq".equals(mode) ? (cmp + " - 1") : cmp;
+                }
+                String rangeArgs = "1".equals(step)
+                    ? (init + ", " + bound)
+                    : (init + ", " + bound + ", " + step);
                 writeLine("for " + var + " in range(" + rangeArgs + "):", sugarIdx);
             }else if(lang == CodeLanguage.PYTHON){
                 String condPart = ("expr".equals(mode) || "exprsc".equals(mode))

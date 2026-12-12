@@ -1599,8 +1599,22 @@ public final class TsParser{
             TsAst.Stmt init = new TsAst.VarDeclStmt(headerLine, headerIndent, endColOf(varTok), false, varName, null, startExpr);
             TsAst.IdentExpr varRef = new TsAst.IdentExpr(headerLine, headerIndent, endColOf(varTok), varName);
             boolean negStep = stepExpr instanceof TsAst.UnaryExpr u && u.opKind == TsTokenBuffer.MINUS;
+            int condOp = negStep ? TsTokenBuffer.GT : TsTokenBuffer.LT;
+            String condSym = negStep ? ">" : "<";
+            TsAst.Expr condBound = stopExpr;
+            if(!negStep && stopExpr instanceof TsAst.BinaryExpr sb && sb.opKind == TsTokenBuffer.PLUS
+                && sb.right instanceof TsAst.NumberLit nl && "1".equals(nl.raw)){
+                condOp = TsTokenBuffer.LTE;
+                condSym = "<=";
+                condBound = sb.left;
+            }else if(negStep && stopExpr instanceof TsAst.BinaryExpr sb && sb.opKind == TsTokenBuffer.MINUS
+                && sb.right instanceof TsAst.NumberLit nl && "1".equals(nl.raw)){
+                condOp = TsTokenBuffer.GTE;
+                condSym = ">=";
+                condBound = sb.left;
+            }
             TsAst.Expr cond = new TsAst.BinaryExpr(headerLine, headerIndent, endColOf(kw),
-                negStep ? TsTokenBuffer.GT : TsTokenBuffer.LT, negStep ? ">" : "<", varRef, stopExpr);
+                condOp, condSym, varRef, condBound);
             TsAst.Expr upd = new TsAst.AssignExpr(headerLine, headerIndent, endColOf(kw),
                 TsTokenBuffer.PLUS_ASSIGN, "+=", varRef, stepExpr);
             return new TsAst.ForStmt(headerLine, headerIndent, endColOf(kw), init, cond, upd, body);

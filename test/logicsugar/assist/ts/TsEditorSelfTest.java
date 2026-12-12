@@ -54,8 +54,34 @@ public final class TsEditorSelfTest{
         assertTrue(pyForLe.tsCode.contains("for i in range(0, 10 + 1, 2):"),
             "Python lessThanEq for should emit range(0, 10 + 1, 2): " + pyForLe.tsCode);
         SugarToTs.EmitResult pyForGt = TsBridge.sugarToCode("forbegin i 10 -2 greaterThan 0 2\nprint i\nblockend\n", false, CodeLanguage.PYTHON);
-        assertTrue(pyForGt.tsCode.contains("while i > 0:") && pyForGt.tsCode.contains("i -= 2"),
-            "Python fallback while loop must preserve step update: " + pyForGt.tsCode);
+        assertTrue(pyForGt.tsCode.contains("for i in range(10, 0, -2):"),
+            "Python greaterThan negative-step for should emit range(10, 0, -2): " + pyForGt.tsCode);
+
+        // Multi-round-trip stability: Sugar ForStatement <-> Python/TS/C++ must NOT degenerate to set+while+op
+        String[] forCases = {
+            "forbegin i 0 1 lessThanEq 10 2\nprint i\nblockend\n",
+            "forbegin i 10 -2 greaterThan 0 2\nprint i\nblockend\n",
+            "forbegin i 10 -1 greaterThanEq 0 2\nprint i\nblockend\n"
+        };
+        for(String fc : forCases){
+            String curSugar = fc;
+            for(int pass = 0; pass < 3; pass++){
+                SugarToTs.EmitResult em = TsBridge.sugarToCode(curSugar, false, CodeLanguage.PYTHON);
+                assertTrue(em.tsCode.contains("for i in range("), "Pass " + pass + " should stay Python for-range: " + em.tsCode);
+                TsToSugar.Result back = TsBridge.tsToSugar(em.tsCode, pyRealCtx);
+                assertTrue(back.sugarCode != null && back.sugarCode.contains("forbegin i ") && !back.sugarCode.contains("whilebegin "),
+                    "Pass " + pass + " must not degenerate ForStatement to whilebegin: " + back.sugarCode);
+                curSugar = back.sugarCode;
+            }
+        }
+        // TS/C++ for loop with omitted init or step must preserve forbegin
+        for(CodeLanguage lang : new CodeLanguage[]{CodeLanguage.TS, CodeLanguage.CPP}){
+            String omitSugar = "forbegin i ~ 1 lessThan 10 2\nprint i\nblockend\n";
+            SugarToTs.EmitResult em = TsBridge.sugarToCode(omitSugar, false, lang);
+            TsToSugar.Result back = TsBridge.tsToSugar(em.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(back.sugarCode != null && back.sugarCode.contains("forbegin i ~ 1 lessThan 10 "),
+                lang + " omitted-init for loop must round-trip as forbegin: " + back.sugarCode);
+        }
 
         SugarToTs.EmitResult pyWordBoundary = TsBridge.sugarToCode("ifbegin expr \"is_true && msg == \\\"true\\\"\" 2\nprint 1\nblockend\n", false, CodeLanguage.PYTHON);
         assertTrue(pyWordBoundary.tsCode.contains("is_true") && pyWordBoundary.tsCode.contains("\"true\""),

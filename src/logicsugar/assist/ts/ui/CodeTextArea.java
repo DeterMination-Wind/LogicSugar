@@ -693,6 +693,21 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     }
     public int selStart(){ return selectionStart; }
 
+    /** Sets a directional selection keeping {@code cursor} at {@code activeCursor} (even when selecting upward). */
+    public void setDirectionalSelection(int anchor, int activeCursor){
+        int len = text == null ? 0 : text.length();
+        int a = Mathf.clamp(anchor, 0, len);
+        int c = Mathf.clamp(activeCursor, 0, len);
+        if(a == c){
+            clearSelection();
+            setCursorPosition(c);
+            return;
+        }
+        hasSelection = true;
+        selectionStart = a;
+        cursor = c;
+    }
+
     @Override
     public void draw(){
         boolean scaled = beginScaledFont();
@@ -1435,7 +1450,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     /** Builds a reusable block-guide color preset + custom hex picker row for desktop & mobile More menus. */
     public static void buildBlockGuideColorRow(arc.scene.ui.layout.Table parent, boolean mobileStyle){
-        float rowW = mobileStyle ? 260f : 240f;
+        float rowW = mobileStyle ? 276f : 264f;
         arc.scene.style.Drawable bg = mobileStyle
             ? RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 8, 1f)
             : mindustry.ui.Styles.black6;
@@ -1488,20 +1503,24 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                     btn.clearChildren();
                     btn.image(Tex.whiteui).color(pc).size(18f, 18f);
                 }
-                swatches.button(logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.off", "Off"), mindustry.ui.Styles.flatBordert, () -> {
+                arc.scene.ui.TextButton offBtn = swatches.button(logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.off", "Off"), mindustry.ui.Styles.flatBordert, () -> {
                     setBlockGuideColorHex("none");
                     refreshLabel.run();
-                }).height(26f).minWidth(38f);
-            }).left().growX().padBottom(4f).row();
+                }).height(28f).minWidth(54f).get();
+                offBtn.getLabel().setWrap(false);
+                offBtn.getLabelCell().padLeft(6f).padRight(6f);
+            }).left().growX().padTop(2f).padBottom(6f).row();
 
             box.table(custom -> {
                 custom.left();
                 custom.add(hexField).growX().height(30f).padRight(4f);
-                custom.button(logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.apply", "Apply"), mindustry.ui.Styles.flatBordert, () -> {
+                arc.scene.ui.TextButton applyBtn = custom.button(logicsugar.assist.L10n.text("logicsugar.ts.blockGuide.apply", "Apply"), mindustry.ui.Styles.flatBordert, () -> {
                     if(setBlockGuideColorHex(hexField.getText())){
                         refreshLabel.run();
                     }
-                }).height(30f).minWidth(56f);
+                }).height(30f).minWidth(64f).get();
+                applyBtn.getLabel().setWrap(false);
+                applyBtn.getLabelCell().padLeft(6f).padRight(6f);
             }).growX();
         }).width(rowW).pad(4f).row();
     }
@@ -2115,7 +2134,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                     }
                     if(Core.input.shift()){
                         int anchor = prevHasSel ? prevSelStart : prevCursor;
-                        setSelection(anchor, idx);
+                        setDirectionalSelection(anchor, idx);
                         dragAnchor = anchor;
                         draggingSelection = true;
                         if(onCaretMoved != null) onCaretMoved.run();
@@ -2147,12 +2166,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                         int curIdx = charIndexAt(x, targetY);
                         if(dragAnchor >= 0){
                             if(curIdx != dragAnchor){
-                                setSelection(dragAnchor, curIdx);
+                                setDirectionalSelection(dragAnchor, curIdx);
                             }else{
                                 int alt = mobileDraggingHandle == 1
                                     ? Math.max(0, dragAnchor - 1)
                                     : Math.min(getText().length(), dragAnchor + 1);
-                                if(alt != dragAnchor) setSelection(dragAnchor, alt);
+                                if(alt != dragAnchor) setDirectionalSelection(dragAnchor, alt);
                             }
                             ensureCursorVisible();
                             if(onCaretMoved != null) onCaretMoved.run();
@@ -2164,7 +2183,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                         int curIdx = charIndexAt(x, y);
                         if(dragAnchor >= 0){
                             if(curIdx != dragAnchor){
-                                setSelection(dragAnchor, curIdx);
+                                setDirectionalSelection(dragAnchor, curIdx);
                             }else{
                                 clearSelection();
                                 setCursorPosition(curIdx);
@@ -2200,7 +2219,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                 if(draggingSelection && dragAnchor >= 0){
                     int curIdx = charIndexAt(x, y);
                     if(curIdx != dragAnchor){
-                        setSelection(dragAnchor, curIdx);
+                        setDirectionalSelection(dragAnchor, curIdx);
                     }else{
                         clearSelection();
                         setCursorPosition(curIdx);
