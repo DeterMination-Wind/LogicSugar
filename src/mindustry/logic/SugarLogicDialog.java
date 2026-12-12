@@ -1354,7 +1354,7 @@ public class SugarLogicDialog extends LogicDialog{
                             }
 
                             TextButtonStyle style = new TextButtonStyle(Styles.flatt);
-                            style.fontColor = paletteButtonColor(example, category);
+                            style.fontColor = category.color;
                             style.font = Fonts.outline;
 
                             TutorialCatalog.GuideEntry guide = TutorialCatalog.resolve(example);
@@ -1433,15 +1433,6 @@ public class SugarLogicDialog extends LogicDialog{
      * character Chinese title for {@code blockend} reproduced {@code 6 >= 6}.  Palette entries
      * are single-line names, so truncate unusually long translations instead of wrapping them.
      */
-    private static final Color ADV_BRANCH_COLOR = Color.valueOf("64d2ff");
-    private static final Color ADV_FUNC_COLOR = Color.valueOf("ce93d8");
-    private static final Color ADV_UNIT_COLOR = Color.valueOf("81c784");
-
-    /**
-     * Sub-group tinting inside the single "Advanced Flow Control" category so conditionals,
-     * loops/flow, functions, and unit-claim statements are visually distinct without splitting
-     * the palette into extra categories.
-     */
     /**
      * Only warn about external modification when the stored program actually carries a Logic Sugar
      * persistence carrier whose source no longer matches the stored compiled code. Pure vanilla
@@ -1452,31 +1443,6 @@ public class SugarLogicDialog extends LogicDialog{
         return mode == SugarDecompiler.OpeningMode.raw
             && !SugarDecompiler.isBlankCode(code)
             && SugarCompiler.isSugarProgram(code);
-    }
-
-    static Color paletteButtonColor(LStatement example, LCategory category){
-        if(category == SugarStatements.advancedControl && example != null){
-            if(example instanceof SugarStatements.IfBeginStatement
-                || example instanceof SugarStatements.ElseIfStatement
-                || example instanceof SugarStatements.ElseStatement
-                || example instanceof SugarStatements.SwitchBeginStatement
-                || example instanceof SugarStatements.CaseStatement
-                || example instanceof SugarStatements.DefaultStatement){
-                return ADV_BRANCH_COLOR;
-            }
-            if(example instanceof SugarStatements.FuncDefStatement
-                || example instanceof SugarStatements.FuncCallStatement
-                || example instanceof SugarStatements.ReturnStatement){
-                return ADV_FUNC_COLOR;
-            }
-            if(example instanceof SugarStatements.UnitBindStatement
-                || example instanceof SugarStatements.UnitNextStatement
-                || example instanceof SugarStatements.UnitForBeginStatement
-                || example instanceof SugarStatements.UnitFreeStatement){
-                return ADV_UNIT_COLOR;
-            }
-        }
-        return category != null ? category.color : Color.white;
     }
 
     static void configurePaletteButton(TextButton button){

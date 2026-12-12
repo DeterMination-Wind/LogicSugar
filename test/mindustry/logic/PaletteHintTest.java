@@ -177,14 +177,10 @@ public final class PaletteHintTest{
     private static void advancedControlOrderAndColors(){
         LogicSugarMod.registerStatements();
         java.util.List<Class<?>> actualOrder = new java.util.ArrayList<>();
-        java.util.Set<Integer> distinctColors = new java.util.LinkedHashSet<>();
         for(Prov<LStatement> prov : LogicIO.allStatements){
             LStatement st = prov.get();
             if(st.category() == SugarStatements.advancedControl && !st.hidden()){
                 actualOrder.add(st.getClass());
-                arc.graphics.Color c = SugarLogicDialog.paletteButtonColor(st, st.category());
-                check(c != null, "advancedControl paletteButtonColor must not be null");
-                distinctColors.add(c.rgba());
             }
         }
         java.util.List<Class<?>> expectedOrder = java.util.Arrays.asList(
@@ -209,8 +205,7 @@ public final class PaletteHintTest{
         );
         check(expectedOrder.equals(actualOrder),
             "高级流程控制面板顺序不符: expected=" + expectedOrder + " actual=" + actualOrder);
-        check(distinctColors.size() == 4,
-            "高级流程控制面板应区分 4 组颜色（循环/条件/函数/单位），实际颜色数: " + distinctColors.size());
+
     }
 
     // ===== 工具 =====
