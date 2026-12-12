@@ -238,7 +238,6 @@ public final class CompletionEngine{
             List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
             for(TsCompletionItem ti : tsItems){
                 if(!seen.add(ti.label)) continue;
-                if(!lowerPrefix.isEmpty() && ti.insertText.equalsIgnoreCase(lowerPrefix)) continue;
                 Kind mappedKind = ti.kind == TsCompletionItem.Kind.SENSOR ? Kind.SENSOR
                     : (ti.kind == TsCompletionItem.Kind.AT_VAR ? Kind.BUILTIN : Kind.CONSTANT);
                 String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
@@ -258,7 +257,6 @@ public final class CompletionEngine{
                 List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
                 for(TsCompletionItem ti : tsItems){
                     if(!seen.add(ti.label)) continue;
-                    if(ti.insertText.equalsIgnoreCase(lowerPrefix)) continue;
                     Kind mappedKind = ti.kind == TsCompletionItem.Kind.SENSOR ? Kind.SENSOR
                         : (ti.kind == TsCompletionItem.Kind.AT_VAR ? Kind.BUILTIN : Kind.CONSTANT);
                     String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
@@ -327,8 +325,6 @@ public final class CompletionEngine{
                                  String lowerPrefix, int baseScore){
         int match = matchScore(label, lowerPrefix);
         if(match < 0) return;
-        // Do not suggest an exact single-symbol match that changes nothing
-        if(!lowerPrefix.isEmpty() && insertText.equals(lowerPrefix)) return;
         out.add(new CompletionItem(label, insertText, detail, kind, replaceStart, cursorOffset, baseScore + match));
     }
 

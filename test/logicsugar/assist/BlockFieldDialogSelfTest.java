@@ -226,6 +226,8 @@ public final class BlockFieldDialogSelfTest{
                 if("@spiroct".equals(ci.label)) foundSpiroct = true;
                 if("@blockCount".equals(ci.label)) foundBlockCount = true;
             }
+            check(!dlgIme.getCurrentItems().isEmpty() && "@oct".equals(dlgIme.getCurrentItems().get(0).label),
+                "exact @oct must remain first candidate");
             check(foundSpiroct, "contiguous @oct must match @spiroct");
             check(!foundBlockCount, "contiguous @oct must NOT match scattered @blockCount");
 
