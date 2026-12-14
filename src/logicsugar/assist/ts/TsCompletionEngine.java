@@ -33,7 +33,7 @@ public final class TsCompletionEngine{
         }
         if(typedChar == '-'){
             TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
-            return ctx.mode == TsCaretContext.Mode.AT_SYMBOL;
+            return ctx.mode == TsCaretContext.Mode.AT_SYMBOL || ctx.hasHyphenPrefix();
         }
         if(Character.isLetter(typedChar) || typedChar == '_'){
             TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
@@ -53,7 +53,7 @@ public final class TsCompletionEngine{
         if(caret.mode == TsCaretContext.Mode.STRING_OR_COMMENT || caret.mode == TsCaretContext.Mode.NONE){
             return Collections.emptyList();
         }
-        if(!forced && caret.prefix.isEmpty()
+        if(!forced && caret.prefix.isEmpty() && !caret.hasHyphenPrefix()
             && caret.mode != TsCaretContext.Mode.MEMBER
             && caret.mode != TsCaretContext.Mode.AT_SYMBOL
             && caret.mode != TsCaretContext.Mode.TYPE_ANNOTATION){
@@ -74,16 +74,24 @@ public final class TsCompletionEngine{
             case TYPE_ANNOTATION:
                 collectTypeCompletions(caret, out, seen);
                 break;
-            case STMT_START:
-                collectScopeCompletions(caret, fast, ctx, out, seen);
-                collectKeywordAndSnippetCompletions(caret, ctx != null ? ctx.language : CodeLanguage.TS, out, seen);
-                collectNamespaceAndCommandCompletions(caret, privileged, out, seen);
+            case STMT_START: {
+                boolean hyphenOnly = !forced && caret.prefix.isEmpty() && caret.hasHyphenPrefix();
+                collectScopeCompletions(caret, fast, ctx, forced, out, seen);
+                if(!hyphenOnly){
+                    collectKeywordAndSnippetCompletions(caret, ctx != null ? ctx.language : CodeLanguage.TS, out, seen);
+                    collectNamespaceAndCommandCompletions(caret, privileged, out, seen);
+                }
                 break;
-            case EXPR:
-                collectScopeCompletions(caret, fast, ctx, out, seen);
-                collectNamespaceAndCommandCompletions(caret, privileged, out, seen);
-                collectExprKeywords(caret, out, seen);
+            }
+            case EXPR: {
+                boolean hyphenOnly = !forced && caret.prefix.isEmpty() && caret.hasHyphenPrefix();
+                collectScopeCompletions(caret, fast, ctx, forced, out, seen);
+                if(!hyphenOnly){
+                    collectNamespaceAndCommandCompletions(caret, privileged, out, seen);
+                    collectExprKeywords(caret, out, seen);
+                }
                 break;
+            }
             default:
                 break;
         }
@@ -319,57 +327,71 @@ public final class TsCompletionEngine{
         }
     }
 
+    private static int scoreScopeCandidate(TsCaretContext caret, String name, boolean forced, int[] replaceStartOut){
+        boolean useHyphen = caret.hasHyphenPrefix() && name.indexOf('-') >= 0;
+        if(useHyphen){
+            replaceStartOut[0] = caret.hyphenReplaceStart;
+            return fuzzyScore(caret.hyphenPrefix, name);
+        }
+        if(!forced && caret.prefix.isEmpty() && caret.hasHyphenPrefix()){
+            return -1;
+        }
+        replaceStartOut[0] = caret.replaceStart;
+        return fuzzyScore(caret.prefix, name);
+    }
+
     private static void collectScopeCompletions(TsCaretContext caret, TsDiagnosticsEngine.FastResult fast,
-                                                TsDiagnosticsEngine.AnalysisContext ctx,
+                                                TsDiagnosticsEngine.AnalysisContext ctx, boolean forced,
                                                 List<TsCompletionItem> out, Set<String> seen){
+        int[] repStart = new int[1];
         if(fast != null && fast.scopeIndex != null){
             for(TsScopeIndex.Symbol sym : fast.scopeIndex.allVariables()){
-                int s = fuzzyScore(caret.prefix, sym.name);
+                int s = scoreScopeCandidate(caret, sym.name, forced, repStart);
                 if(s < 0) continue;
                 if(!seen.add(sym.name)) continue;
                 TsCompletionItem.Kind kind = sym.kind == TsScopeIndex.SymbolKind.PARAM
                     ? TsCompletionItem.Kind.PARAM
                     : (sym.kind == TsScopeIndex.SymbolKind.CONST ? TsCompletionItem.Kind.CONST_VAR : TsCompletionItem.Kind.VAR);
                 out.add(new TsCompletionItem(sym.name, sym.name, sym.typeName, sym.name + ": " + sym.typeName,
-                    "Line " + sym.line, kind, caret.replaceStart, 0, s + 120));
+                    "Line " + sym.line, kind, repStart[0], 0, s + 120));
             }
             for(Map.Entry<String, Integer> lbl : fast.scopeIndex.allLabels().entrySet()){
                 String lname = lbl.getKey();
-                int s = fuzzyScore(caret.prefix, lname);
+                int s = scoreScopeCandidate(caret, lname, forced, repStart);
                 if(s < 0) continue;
                 if(!seen.add(lname)) continue;
                 out.add(new TsCompletionItem(lname, lname, "label", lname + ":",
-                    "Jump label (line " + lbl.getValue() + ")", TsCompletionItem.Kind.CONSTANT, caret.replaceStart, 0, s + 112));
+                    "Jump label (line " + lbl.getValue() + ")", TsCompletionItem.Kind.CONSTANT, repStart[0], 0, s + 112));
             }
             for(TsScopeIndex.Symbol fn : fast.scopeIndex.allFunctions()){
-                int s = fuzzyScore(caret.prefix, fn.name);
+                int s = scoreScopeCandidate(caret, fn.name, forced, repStart);
                 if(s < 0) continue;
                 if(!seen.add(fn.name)) continue;
                 String insert = fn.name + "()";
                 int cursorOff = fn.arity > 0 ? -1 : 0;
                 out.add(new TsCompletionItem(fn.name, insert, fn.typeName, fn.name + fn.signature,
-                    "User function (line " + fn.line + ")", TsCompletionItem.Kind.FUNC, caret.replaceStart, cursorOff, s + 115));
+                    "User function (line " + fn.line + ")", TsCompletionItem.Kind.FUNC, repStart[0], cursorOff, s + 115));
             }
         }
 
         if(ctx != null && ctx.linkedBuildings != null){
             for(String link : ctx.linkedBuildings){
-                int s = fuzzyScore(caret.prefix, link);
+                int s = scoreScopeCandidate(caret, link, forced, repStart);
                 if(s < 0) continue;
                 if(!seen.add(link)) continue;
                 out.add(new TsCompletionItem(link, link, "building", link, "Linked processor building",
-                    TsCompletionItem.Kind.VAR, caret.replaceStart, 0, s + 110));
+                    TsCompletionItem.Kind.VAR, repStart[0], 0, s + 110));
             }
         }
         if(ctx != null && ctx.libraryFunctions != null){
             for(String libFn : ctx.libraryFunctions){
-                int s = fuzzyScore(caret.prefix, libFn);
+                int s = scoreScopeCandidate(caret, libFn, forced, repStart);
                 if(s < 0) continue;
                 if(!seen.add(libFn)) continue;
                 Integer arityObj = ctx.libraryArity != null ? ctx.libraryArity.get(libFn) : null;
                 int arity = arityObj != null ? arityObj : 0;
                 out.add(new TsCompletionItem(libFn, libFn + "()", "lib", libFn + "(...)",
-                    "Function Library", TsCompletionItem.Kind.FUNC, caret.replaceStart, arity > 0 ? -1 : 0, s + 95));
+                    "Function Library", TsCompletionItem.Kind.FUNC, repStart[0], arity > 0 ? -1 : 0, s + 95));
             }
         }
     }

@@ -857,6 +857,9 @@ public final class TsToSugar{
             if(call.callee instanceof TsAst.IdentExpr cid && emitSpecialAssignCall(targetVar, cid.name, call.args, tsLine)){
                 return;
             }
+            if(emitDirectMathAssign(targetVar, call, tsLine)){
+                return;
+            }
             if(emitCall(targetVar, call, tsLine)){
                 return;
             }
@@ -879,7 +882,9 @@ public final class TsToSugar{
             for(ExprCompiler.Line line : compiled){
                 emitLine(tsLine, line.toText());
             }
-            if(ExprTextImport.canWriteInline(targetVar, exprText)){
+            // Only single-line compiled expressions take a self-describing card marker;
+            // multi-line expressions are folded back by ExprHook.foldAll (>= 2 lines).
+            if(compiled.size() == 1 && ExprTextImport.canWriteInline(targetVar, exprText)){
                 emitLine(tsLine, ExprTextImport.cardMarker(targetVar, exprText));
             }
         }catch(RuntimeException ex){
@@ -887,6 +892,66 @@ public final class TsToSugar{
                 "ts.expr.compile-error", "logicsugar.ts.diag.compile_error",
                 "{0}", ex.getMessage() == null ? "Invalid expression" : ex.getMessage()));
         }
+    }
+
+    private boolean emitDirectMathAssign(String targetVar, TsAst.CallExpr call, int tsLine){
+        if(!(call.callee instanceof TsAst.MemberExpr mem)
+            || !(mem.object instanceof TsAst.IdentExpr ns)
+            || !("Math".equals(ns.name) || "std".equals(ns.name))){
+            return false;
+        }
+        String fn = "random".equals(mem.member) ? "rand" : mem.member;
+        if(fn == null) return false;
+        if(call.args.size() == 1){
+            switch(fn){
+                case "abs":
+                case "floor":
+                case "ceil":
+                case "round":
+                case "sqrt":
+                case "sin":
+                case "cos":
+                case "tan":
+                case "asin":
+                case "acos":
+                case "atan":
+                case "log":
+                case "log10":
+                case "rand":
+                case "sign": {
+                    String a0 = TsExprBridge.toMlogOperand(call.args.get(0));
+                    if(a0 == null) return false;
+                    emitLine(tsLine, "op " + fn + " " + targetVar + " " + a0 + " 0");
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+        if(call.args.size() == 2){
+            switch(fn){
+                case "max":
+                case "min":
+                case "pow":
+                case "len":
+                case "angle":
+                case "angleDiff":
+                case "noise":
+                case "logn":
+                case "idiv":
+                case "mod":
+                case "emod": {
+                    String a0 = TsExprBridge.toMlogOperand(call.args.get(0));
+                    String a1 = TsExprBridge.toMlogOperand(call.args.get(1));
+                    if(a0 == null || a1 == null) return false;
+                    emitLine(tsLine, "op " + fn + " " + targetVar + " " + a0 + " " + a1);
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+        return false;
     }
 
     private void emitDestructure(TsAst.DestructureDeclStmt dest){

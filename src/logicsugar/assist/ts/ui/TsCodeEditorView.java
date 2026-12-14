@@ -556,6 +556,7 @@ public class TsCodeEditorView extends Table{
         String safe = tsCode == null ? "" : tsCode;
         popup.hidePopup();
         codeArea.setCodeText(safe);
+        if(gutter != null) gutter.invalidateHierarchy();
         history.reset(safe);
         setDirty(markDirty);
         TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);

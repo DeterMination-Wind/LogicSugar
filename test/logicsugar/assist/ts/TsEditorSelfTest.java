@@ -1362,6 +1362,68 @@ public final class TsEditorSelfTest{
             "@displayWidth must resolve to '显示屏宽度'");
         assertTrue("铍".equals(TsZhGloss.lookup(new TsCompletionItem("@beryllium", "@beryllium", "", "", "", TsCompletionItem.Kind.CONSTANT, 0, 0, 0))),
             "@beryllium must resolve to '铍'");
+
+        // 5. Math.abs(a-b) must not emit cardMarker on multi-line ExprCompiler output (no duplicate _tmp0 = a - b)
+        {
+            TsToSugar.Result mathSubRes = TsBridge.tsToSugar("a = Math.abs(a-b)\n", aCtx);
+            assertTrue(mathSubRes.sugarCode.contains("op sub _0 a b"), "Expected op sub _0 a b, got:\n" + mathSubRes.sugarCode);
+            assertTrue(mathSubRes.sugarCode.contains("op abs a _0 0"), "Expected op abs a _0 0, got:\n" + mathSubRes.sugarCode);
+            assertTrue(!mathSubRes.sugarCode.contains("# @ls-expr-card"),
+                "Multi-line Math.abs(a-b) must not emit # @ls-expr-card marker, got:\n" + mathSubRes.sugarCode);
+            int subCount = 0;
+            for(String ln : mathSubRes.sugarCode.split("\n")){
+                if(ln.trim().equals("op sub _0 a b")) subCount++;
+            }
+            assertTrue(subCount == 1, "op sub _0 a b must appear exactly once, got " + subCount);
+        }
+
+        // 6. Declared hyphenated variable in Math.* emits direct mlog op without temp variable
+        {
+            TsToSugar.Result hypRes = TsBridge.tsToSugar("let a-b = -5;\na = Math.abs(a-b);\n", aCtx);
+            assertTrue(hypRes.sugarCode.contains("op abs a a-b 0"),
+                "Expected direct 'op abs a a-b 0' for declared hyphenated variable, got:\n" + hypRes.sugarCode);
+            assertTrue(!hypRes.sugarCode.contains("_t0"),
+                "Direct Math.abs(a-b) should not allocate temp var, got:\n" + hypRes.sugarCode);
+        }
+
+        // 7. Code view autocomplete recognizes hyphenated variable names
+        {
+            String src1 = "let my-var = 1;\nmy-";
+            TsDiagnosticsEngine.FastResult fast1 = TsDiagnosticsEngine.analyzeFast(src1, 1L, aCtx, null);
+            assertTrue(TsCompletionEngine.shouldAutoTrigger(src1, src1.length(), '-', fast1.tokens),
+                "Typing '-' after ident must auto-trigger completion for hyphenated variables");
+            List<TsCompletionItem> items1 = TsCompletionEngine.complete(src1, src1.length(), fast1, aCtx, false);
+            TsCompletionItem found1 = null;
+            for(TsCompletionItem it : items1){
+                if("my-var".equals(it.label)){ found1 = it; break; }
+            }
+            assertTrue(found1 != null, "Expected 'my-var' completion after 'my-'");
+            assertTrue(found1.replaceStart == src1.lastIndexOf("my-"),
+                "Expected replaceStart at 'my-', got " + found1.replaceStart);
+
+            String src2 = "let my-var = 1;\nmy-v";
+            TsDiagnosticsEngine.FastResult fast2 = TsDiagnosticsEngine.analyzeFast(src2, 2L, aCtx, null);
+            List<TsCompletionItem> items2 = TsCompletionEngine.complete(src2, src2.length(), fast2, aCtx, false);
+            TsCompletionItem found2 = null;
+            for(TsCompletionItem it : items2){
+                if("my-var".equals(it.label)){ found2 = it; break; }
+            }
+            assertTrue(found2 != null, "Expected 'my-var' completion for 'my-v'");
+            assertTrue(found2.replaceStart == src2.lastIndexOf("my-v"),
+                "Expected replaceStart at 'my-v', got " + found2.replaceStart);
+
+            // Subtraction with non-hyphenated vars still completes RHS variable cleanly
+            String src3 = "let x = 1; let val = 2;\nx-v";
+            TsDiagnosticsEngine.FastResult fast3 = TsDiagnosticsEngine.analyzeFast(src3, 3L, aCtx, null);
+            List<TsCompletionItem> items3 = TsCompletionEngine.complete(src3, src3.length(), fast3, aCtx, false);
+            TsCompletionItem found3 = null;
+            for(TsCompletionItem it : items3){
+                if("val".equals(it.label)){ found3 = it; break; }
+            }
+            assertTrue(found3 != null, "Expected 'val' completion for 'x-v'");
+            assertTrue(found3.replaceStart == src3.length() - 1,
+                "Expected replaceStart at 'v' for 'x-v', got " + found3.replaceStart);
+        }
     }
 
 }

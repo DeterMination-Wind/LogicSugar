@@ -24,19 +24,74 @@ public class CodeGutter extends Element{
     private static final Color LINE_NUM_COLOR = RustwrightTheme.TEXT_SUBTLE;
     private static final Color ACTIVE_LINE_NUM_COLOR = RustwrightTheme.TEXT_PRIMARY;
 
+    /** Render line numbers slightly more compact than body code so wide glyphs like '0' stay crisp. */
+    private static final float GUTTER_FONT_RATIO = 0.85f;
+
     private final CodeTextArea codeArea;
     private final ScrollPane scrollPane;
+    private int lastLayoutDigits = 2;
 
     public CodeGutter(CodeTextArea codeArea, ScrollPane scrollPane){
         this.codeArea = codeArea;
         this.scrollPane = scrollPane;
     }
 
+    private static int digitCount(int lines){
+        int n = Math.max(1, lines);
+        int d = 1;
+        while(n >= 10){
+            n /= 10;
+            d++;
+        }
+        return Math.max(2, d);
+    }
+
+    private float maxDigitAdvance(Font font){
+        float maxW = 0f;
+        if(font != null && font.getData() != null){
+            float sx = font.getData().scaleX;
+            for(char c = '0'; c <= '9'; c++){
+                Font.Glyph g = font.getData().getGlyph(c);
+                if(g != null){
+                    float gw = Math.max(g.xadvance, g.width) * sx;
+                    if(gw > maxW) maxW = gw;
+                }
+            }
+        }
+        return maxW > 0f ? maxW : Scl.scl(10f);
+    }
+
+    private void syncLayoutDigits(){
+        if(codeArea == null) return;
+        int digits = digitCount(codeArea.getLineCount());
+        if(digits != lastLayoutDigits){
+            lastLayoutDigits = digits;
+            invalidateHierarchy();
+        }
+    }
+
+    @Override
+    public void act(float delta){
+        super.act(delta);
+        syncLayoutDigits();
+    }
+
     @Override
     public float getPrefWidth(){
-        int lines = codeArea.getLineCount();
-        int digits = lines >= 1000 ? 4 : (lines >= 100 ? 3 : 2);
-        return Scl.scl(Math.max(34f, (16f + digits * 9f) * codeArea.getCodeFontScale()));
+        int lines = codeArea != null ? codeArea.getLineCount() : 1;
+        int digits = digitCount(lines);
+        lastLayoutDigits = digits;
+        Font font = (codeArea != null ? codeArea.getEditorFont() : Fonts.def);
+        boolean scaled = codeArea != null && codeArea.beginScaledFont();
+        float digitW;
+        try{
+            digitW = maxDigitAdvance(font) * GUTTER_FONT_RATIO;
+        }finally{
+            if(scaled) codeArea.endScaledFont();
+        }
+        float leftExtras = Scl.scl(3f) + Scl.scl(5f) + Scl.scl(4f);
+        float rightExtras = Scl.scl(6f) + Math.max(1f, Scl.scl(1f));
+        return Math.max(Scl.scl(34f), (float)Math.ceil(leftExtras + digits * digitW + rightExtras));
     }
 
     @Override
@@ -58,7 +113,11 @@ public class CodeGutter extends Element{
             int lastVis = Math.min(totalLines - 1, (int)((scrollY + height) / lh) + 2);
             int activeLine = codeArea.getCurrentLineOneBased();
 
+            syncLayoutDigits();
             boolean scaled = codeArea.beginScaledFont();
+            float prevScaleX = font.getData().scaleX;
+            float prevScaleY = font.getData().scaleY;
+            font.getData().setScale(prevScaleX * GUTTER_FONT_RATIO, prevScaleY * GUTTER_FONT_RATIO);
             boolean prevMarkup = font.getData().markupEnabled;
             font.getData().markupEnabled = false;
             Color saved = Tmp.c1.set(font.getColor());
@@ -95,6 +154,7 @@ public class CodeGutter extends Element{
             }finally{
                 font.setColor(saved);
                 font.getData().markupEnabled = prevMarkup;
+                font.getData().setScale(prevScaleX, prevScaleY);
                 if(scaled) codeArea.endScaledFont();
             }
             Draw.color();

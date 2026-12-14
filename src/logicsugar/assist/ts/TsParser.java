@@ -333,12 +333,14 @@ public final class TsParser{
         while(!isAtEnd() && peekKind() != TsTokenBuffer.RPAREN && peekKind() != TsTokenBuffer.LBRACE){
             if(isIdentLike(peekKind(), pos)){
                 int pTok = advance();
+                String pName = consumeHyphenIdent(pTok, true);
+                int pEndTok = Math.max(pTok, pos - 1);
                 TsAst.TypeRef pType = null;
                 if(peekKind() == TsTokenBuffer.QUESTION) advance(); // optional param marker ?
                 if(peekKind() == TsTokenBuffer.COLON){
                     pType = parseTypeAnnotation();
                 }
-                params.add(new TsAst.Param(lineOf(pTok), colOf(pTok), endColOf(pTok), text(pTok), pType));
+                params.add(new TsAst.Param(lineOf(pTok), colOf(pTok), endColOf(pEndTok), pName, pType));
             }else{
                 errorAtCurrent("ts.parse.expected-param", "logicsugar.ts.diag.expected_param",
                     "Expected parameter name");
@@ -1337,7 +1339,9 @@ public final class TsParser{
                 }
                 if(isIdentLike(peekKind(), pos)){
                     int pn = advance();
-                    params.add(new TsAst.Param(lineOf(pn), colOf(pn), endColOf(pn), text(pn), pType));
+                    String pName = consumeHyphenIdent(pn, true);
+                    int pEnd = Math.max(pn, pos - 1);
+                    params.add(new TsAst.Param(lineOf(pn), colOf(pn), endColOf(pEnd), pName, pType));
                 }else{
                     advance();
                 }
@@ -1497,12 +1501,14 @@ public final class TsParser{
         while(!isAtEnd() && peekKind() != TsTokenBuffer.RPAREN && peekKind() != TsTokenBuffer.COLON){
             if(isIdentLike(peekKind(), pos)){
                 int pt = advance();
+                String pName = consumeHyphenIdent(pt, true);
+                int pEnd = Math.max(pt, pos - 1);
                 TsAst.TypeRef pType = null;
                 if(peekKind() == TsTokenBuffer.COLON){
                     TsAst.TypeRef raw = parseTypeAnnotation();
                     pType = raw.missing ? raw : new TsAst.TypeRef(raw.line, raw.column, raw.endColumn, normalizeCppType(raw.name), false);
                 }
-                params.add(new TsAst.Param(lineOf(pt), colOf(pt), endColOf(pt), text(pt), pType));
+                params.add(new TsAst.Param(lineOf(pt), colOf(pt), endColOf(pEnd), pName, pType));
             }else{
                 advance();
             }

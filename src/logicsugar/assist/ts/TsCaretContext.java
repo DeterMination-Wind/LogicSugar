@@ -24,13 +24,28 @@ public final class TsCaretContext{
     public final int replaceStart;
     /** True if member access had '.@' syntax. */
     public final boolean memberHasAt;
+    /** Extended prefix spanning directly-adjacent '-' segments (e.g. "my-v" or "my-"), or equal to {@link #prefix}. */
+    public final String hyphenPrefix;
+    /** Replacement start offset for {@link #hyphenPrefix}. */
+    public final int hyphenReplaceStart;
 
     public TsCaretContext(Mode mode, String prefix, String receiver, int replaceStart, boolean memberHasAt){
+        this(mode, prefix, receiver, replaceStart, memberHasAt, prefix, replaceStart);
+    }
+
+    public TsCaretContext(Mode mode, String prefix, String receiver, int replaceStart, boolean memberHasAt,
+                          String hyphenPrefix, int hyphenReplaceStart){
         this.mode = mode;
         this.prefix = prefix == null ? "" : prefix;
         this.receiver = receiver == null ? "" : receiver;
         this.replaceStart = Math.max(0, replaceStart);
         this.memberHasAt = memberHasAt;
+        this.hyphenPrefix = hyphenPrefix == null ? this.prefix : hyphenPrefix;
+        this.hyphenReplaceStart = Math.max(0, hyphenReplaceStart);
+    }
+
+    public boolean hasHyphenPrefix(){
+        return hyphenReplaceStart < replaceStart && hyphenPrefix.indexOf('-') >= 0;
     }
 
     public static TsCaretContext analyze(String source, int caretOffset, TsTokenBuffer tokens){
@@ -79,6 +94,22 @@ public final class TsCaretContext{
 
         String prefix = source.substring(wordStart, caret);
 
+        // Also scan backward across directly-adjacent '-' segments for hyphenated variable/building names
+        int hyphenStart = wordStart;
+        while(hyphenStart > 0 && source.charAt(hyphenStart - 1) == '-'){
+            int segEnd = hyphenStart - 1;
+            int segStart = segEnd;
+            while(segStart > 0 && isIdentChar(source.charAt(segStart - 1))){
+                segStart--;
+            }
+            if(segStart < segEnd && !isAllDigits(source, segStart, segEnd)){
+                hyphenStart = segStart;
+            }else{
+                break;
+            }
+        }
+        String hyphenPrefix = hyphenStart < wordStart ? source.substring(hyphenStart, caret) : prefix;
+
         // Find previous non-whitespace char before wordStart
         int prev = wordStart - 1;
         while(prev >= 0 && (source.charAt(prev) == ' ' || source.charAt(prev) == '\t')){
@@ -98,12 +129,16 @@ public final class TsCaretContext{
             }
         }
 
-        // Statement start vs expression
-        if(prev < 0 || source.charAt(prev) == '\n' || source.charAt(prev) == ';' || source.charAt(prev) == '{' || source.charAt(prev) == '}'){
-            return new TsCaretContext(Mode.STMT_START, prefix, "", wordStart, false);
+        // Statement start vs expression (check before hyphenStart when inside a hyphenated identifier)
+        int stmtPrev = hyphenStart - 1;
+        while(stmtPrev >= 0 && (source.charAt(stmtPrev) == ' ' || source.charAt(stmtPrev) == '\t')){
+            stmtPrev--;
+        }
+        if(stmtPrev < 0 || source.charAt(stmtPrev) == '\n' || source.charAt(stmtPrev) == ';' || source.charAt(stmtPrev) == '{' || source.charAt(stmtPrev) == '}'){
+            return new TsCaretContext(Mode.STMT_START, prefix, "", wordStart, false, hyphenPrefix, hyphenStart);
         }
 
-        return new TsCaretContext(Mode.EXPR, prefix, "", wordStart, false);
+        return new TsCaretContext(Mode.EXPR, prefix, "", wordStart, false, hyphenPrefix, hyphenStart);
     }
 
     private static String scanReceiverBeforeDot(String source, int dotPos){
@@ -133,6 +168,14 @@ public final class TsCaretContext{
         // Typical TS type positions: `let x:`, `const x:`, `function f(a:`, `function f():`
         return before.startsWith("let ") || before.startsWith("const ") || before.startsWith("var ")
             || before.startsWith("function ") || before.endsWith(")") || before.contains("(");
+    }
+
+    private static boolean isAllDigits(String s, int start, int end){
+        for(int i = start; i < end; i++){
+            char c = s.charAt(i);
+            if(c < '0' || c > '9') return false;
+        }
+        return start < end;
     }
 
     private static boolean isIdentChar(char c){

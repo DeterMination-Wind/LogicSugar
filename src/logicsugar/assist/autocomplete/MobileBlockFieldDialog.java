@@ -68,6 +68,8 @@ public final class MobileBlockFieldDialog extends Dialog{
     private final Table badgeRow;
     private final ScrollPane badgePane;
     private final Element imeSpacer;
+    private Table sheet;
+    private boolean closing;
     private float lastImeBottomPad;
     private BlockFieldValidator.ValidationResult lastValidation;
     private List<CompletionItem> currentItems = Collections.emptyList();
@@ -242,7 +244,7 @@ public final class MobileBlockFieldDialog extends Dialog{
     }
 
     private void buildLayout(){
-        Table sheet = new Table();
+        sheet = new Table();
         sheet.setBackground(RustwrightTheme.roundRect(RustwrightTheme.BG_CARD, RustwrightTheme.BORDER_CARD, 8, 1.5f));
         sheet.margin(10f, 12f, 10f, 12f);
         sheet.top().left();
@@ -284,7 +286,7 @@ public final class MobileBlockFieldDialog extends Dialog{
             inputField.setText("");
             inputField.setCursorPosition(0);
             refreshState();
-            syncIme();
+            keepImeAlive();
         }).size(28f).padLeft(4f);
         sheet.add(inputRow).growX().minWidth(0f).padBottom(6f).row();
 
@@ -377,6 +379,22 @@ public final class MobileBlockFieldDialog extends Dialog{
         }
     }
 
+    private void keepImeAlive(){
+        if(closing) return;
+        if(Core.scene != null && Core.scene.getKeyboardFocus() != inputField){
+            Core.scene.setKeyboardFocus(inputField);
+        }
+        if(MobileImeBridge.get().isAvailable()){
+            if(MobileImeBridge.get().isActiveClient(inputField)){
+                MobileImeBridge.get().sync(inputField);
+            }else{
+                MobileImeBridge.get().begin(inputField);
+            }
+        }else if(Vars.mobile && Core.input != null){
+            Core.input.setOnscreenKeyboardVisible(true);
+        }
+    }
+
     private void endIme(){
         if(MobileImeBridge.get().isAvailable()){
             MobileImeBridge.get().end(inputField);
@@ -389,6 +407,7 @@ public final class MobileBlockFieldDialog extends Dialog{
     }
 
     public void applyAndClose(){
+        closing = true;
         String value = lastValidation != null ? lastValidation.applyValue : inputField.getText();
         endIme();
         if(targetField != null){
@@ -400,6 +419,7 @@ public final class MobileBlockFieldDialog extends Dialog{
     }
 
     public void cancelAndClose(){
+        closing = true;
         endIme();
         hide();
     }
@@ -429,7 +449,7 @@ public final class MobileBlockFieldDialog extends Dialog{
                     inputField.setText(trimmed);
                     inputField.setCursorPosition(trimmed.length());
                     refreshState();
-                    syncIme();
+                    keepImeAlive();
                 }
             );
             trimBtnSlot.add(trimBtn).height(22f);
@@ -503,10 +523,7 @@ public final class MobileBlockFieldDialog extends Dialog{
         inputField.clearSelection();
         inputField.setCursorPosition(res.caret);
         refreshState();
-        if(Core.scene != null){
-            Core.scene.setKeyboardFocus(inputField);
-        }
-        syncIme();
+        keepImeAlive();
     }
 
     @Override
@@ -530,6 +547,19 @@ public final class MobileBlockFieldDialog extends Dialog{
         }
     }
 
+    private boolean isTouchInsideSheet(Element related){
+        if(sheet == null) return false;
+        Element target = related;
+        if(target == null && Core.scene != null && Core.input != null && Core.input.isTouched()){
+            Vec2 stagePos = Core.scene.screenToStageCoordinates(new Vec2(Core.input.mouseX(), Core.input.mouseY()));
+            target = Core.scene.hit(stagePos.x, stagePos.y, true);
+        }
+        if(target == null && Core.scene != null){
+            target = Core.scene.getHoverElement();
+        }
+        return target != null && target.isDescendantOf(sheet);
+    }
+
     // Accessors for headless regression tests
     public TextField getInputField(){ return inputField; }
     public BlockFieldValidator.ValidationResult getLastValidation(){ return lastValidation; }
@@ -542,8 +572,17 @@ public final class MobileBlockFieldDialog extends Dialog{
             addListener(new FocusListener(){
                 @Override
                 public void keyboardFocusChanged(FocusEvent event, Element actor, boolean focused){
-                    if(!focused && MobileImeBridge.get().isAvailable()){
-                        MobileImeBridge.get().end(MobileFieldInput.this);
+                    if(!focused){
+                        if(!closing && isTouchInsideSheet(event != null ? event.relatedActor : null)){
+                            // Mindustry's UI.update() calls setKeyboardFocus(null) on touchDown over any
+                            // non-TextField element (including completion chips and controls inside the sheet).
+                            // Cancelling the focus event keeps keyboardFocus on inputField and keeps IME open.
+                            if(event != null) event.cancel();
+                            return;
+                        }
+                        if(MobileImeBridge.get().isAvailable()){
+                            MobileImeBridge.get().end(MobileFieldInput.this);
+                        }
                     }
                 }
             });
@@ -551,9 +590,8 @@ public final class MobileBlockFieldDialog extends Dialog{
                 @Override
                 public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                     hasInputDialog = MobileImeBridge.get().isAvailable();
-                    if(pointer == 0 && MobileImeBridge.get().isAvailable()){
-                        if(Core.scene != null) Core.scene.setKeyboardFocus(MobileFieldInput.this);
-                        MobileImeBridge.get().begin(MobileFieldInput.this);
+                    if(pointer == 0){
+                        keepImeAlive();
                     }
                     return false;
                 }
@@ -577,7 +615,12 @@ public final class MobileBlockFieldDialog extends Dialog{
 
         @Override
         public void addInputDialog(){
-            // Never spawn Arc's generic system AlertDialog inside our custom input dialog.
+            // Never spawn Arc's generic system AlertDialog inside our custom input dialog;
+            // keep hasInputDialog=true when MobileImeBridge owns the soft keyboard so Arc's
+            // TextFieldClickListener never calls setOnscreenKeyboardVisible on GLSurfaceView.
+            if(MobileImeBridge.get().isAvailable()){
+                this.hasInputDialog = true;
+            }
         }
 
         @Override public String imeText(){ return getText(); }
