@@ -411,7 +411,6 @@ public final class TsCatalog{
         sub(MATH_FUNCTIONS, "asin", new String[]{"x"}, new String[]{"number"}, "Arcsine (degrees)", false);
         sub(MATH_FUNCTIONS, "acos", new String[]{"x"}, new String[]{"number"}, "Arccosine (degrees)", false);
         sub(MATH_FUNCTIONS, "atan", new String[]{"x"}, new String[]{"number"}, "Arctangent (degrees)", false);
-        sub(MATH_FUNCTIONS, "atan2", new String[]{"y", "x"}, new String[]{"number"}, "Angle in degrees (atan2)", false);
         sub(MATH_FUNCTIONS, "log", new String[]{"x"}, new String[]{"number"}, "Natural logarithm", false);
         sub(MATH_FUNCTIONS, "log10", new String[]{"x"}, new String[]{"number"}, "Base-10 logarithm", false);
         sub(MATH_FUNCTIONS, "random", new String[]{"max"}, new String[]{"number"}, "Random number in [0, max)", false);

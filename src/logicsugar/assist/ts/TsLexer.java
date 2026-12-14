@@ -63,8 +63,9 @@ public final class TsLexer{
                 continue;
             }
 
-            // Line comment // (in Python, // is floor division operator)
-            if(language != CodeLanguage.PYTHON && c == '/' && i + 1 < len && src.charAt(i + 1) == '/'){
+            // Line comment // (in Python, // at line start is treated as a comment; inline // is floor division)
+            if(c == '/' && i + 1 < len && src.charAt(i + 1) == '/'
+                && (language != CodeLanguage.PYTHON || isAtLineStart(src, out.lineStarts[out.lineCount - 1], i))){
                 int start = i;
                 i += 2;
                 while(i < len && src.charAt(i) != '\n'){
@@ -414,6 +415,14 @@ public final class TsLexer{
 
     private static boolean isIdentPart(char c){
         return isIdentStart(c) || isDigit(c) || (c > 127 && Character.isUnicodeIdentifierPart(c));
+    }
+
+    private static boolean isAtLineStart(String src, int lineStart, int pos){
+        for(int k = lineStart; k < pos; k++){
+            char ch = src.charAt(k);
+            if(ch != ' ' && ch != '\t') return false;
+        }
+        return true;
     }
 
     private static boolean isTriggerStop(char c){

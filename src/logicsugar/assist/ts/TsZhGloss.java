@@ -81,7 +81,6 @@ public final class TsZhGloss{
         put("asin", "反正弦");
         put("acos", "反余弦");
         put("atan", "反正切");
-        put("atan2", "方位角");
         put("abs", "绝对值");
         put("floor", "向下取整");
         put("ceil", "向上取整");

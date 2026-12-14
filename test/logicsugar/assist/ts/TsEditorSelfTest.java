@@ -101,6 +101,21 @@ public final class TsEditorSelfTest{
         TsToSugar.Result pyIdiv = TsBridge.tsToSugar("x = a // b\n", pyRealCtx);
         assertTrue(pyIdiv.diagnostics.isEmpty() && pyIdiv.sugarCode.contains("op idiv x a b"),
             "Python // must compile to op idiv: " + pyIdiv.sugarCode);
+        TsToSugar.Result pyLineComment = TsBridge.tsToSugar("  // leading comment\nx = 1\n", pyRealCtx);
+        assertTrue(pyLineComment.diagnostics.isEmpty() && pyLineComment.sugarCode.contains("set x 1"),
+            "Python leading // must be treated as comment: " + pyLineComment.diagnostics);
+        TsDiagnosticsEngine.FastResult pyDanglingIdiv = TsDiagnosticsEngine.analyzeFast("result = a + b //\n", 0L, pyRealCtx, null);
+        assertTrue(pyDanglingIdiv.errorCount > 0,
+            "Python dangling // without RHS must report a syntax error");
+        assertTrue(!TsCatalog.MATH_FUNCTIONS.containsKey("atan2"),
+            "Non-existent Math.atan2 must not be in TsCatalog.MATH_FUNCTIONS");
+        // Chinese variable name autocomplete across Python and TS
+        String zhPyCode = "生命值 = 100\n生";
+        TsDiagnosticsEngine.FastResult zhFast = TsDiagnosticsEngine.analyzeFast(zhPyCode, 0L, pyRealCtx, null);
+        List<TsCompletionItem> zhItems = TsCompletionEngine.complete(zhPyCode, zhPyCode.length(), zhFast, pyRealCtx, false);
+        boolean foundZhVar = false;
+        for(TsCompletionItem it : zhItems){ if("生命值".equals(it.label)){ foundZhVar = true; break; } }
+        assertTrue(foundZhVar, "Chinese variable name must appear in Code View autocomplete");
 
         String exprRange = "for i in range(0, n - 1):\n  print(i)\n";
         TsToSugar.Result er1 = TsBridge.tsToSugar(exprRange, pyRealCtx);

@@ -324,6 +324,21 @@ public final class MobileBlockFieldDialog extends Dialog{
         float maxW = Core.scene != null ? Math.min(540f, Math.max(300f, Core.scene.getWidth() / Math.max(0.5f, Scl.scl(1f)) - 16f)) : 400f;
         cont.add(sheet).width(maxW).growX().maxWidth(540f).pad(8f).row();
         cont.add(imeSpacer).growX().minWidth(0f);
+
+        // Clicking blank backdrop outside the sheet cancels and closes the dialog instead of only hiding IME
+        addCaptureListener(new InputListener(){
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                if(pointer != 0) return false;
+                Element target = event != null ? event.targetActor : null;
+                if(target == null || !target.isDescendantOf(sheet)){
+                    cancelAndClose();
+                    if(event != null) event.stop();
+                    return true;
+                }
+                return false;
+            }
+        });
     }
 
     private static Button makeActionButton(String text, Color bg, Color border, Color fg, Runnable action){

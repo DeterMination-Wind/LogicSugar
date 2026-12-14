@@ -705,6 +705,13 @@ public final class TsParser{
                 }
             }
             int nextMin = (opKind == TsTokenBuffer.POW) ? prec : prec + 1;
+            if(isAtEnd() || (lang == CodeLanguage.PYTHON && isNewLineBefore(pos))){
+                errorAt(opTok, "ts.parse.expected-expr", "logicsugar.ts.diag.expected_expr",
+                    "Expected expression after ''{0}''", opText);
+                TsAst.Expr missing = new TsAst.MissingExpr(lineOf(opTok), endColOf(opTok), endColOf(opTok) + 1);
+                left = new TsAst.BinaryExpr(left.line, left.column, missing.endColumn, opKind, opText, left, missing);
+                break;
+            }
             TsAst.Expr right = parseBinary(nextMin);
             left = new TsAst.BinaryExpr(left.line, left.column, right.endColumn, opKind, opText, left, right);
         }
@@ -853,6 +860,11 @@ public final class TsParser{
     private TsAst.Expr parsePrimary(){
         skipComments();
         if(isAtEnd()){
+            int errTok = Math.max(0, buf.count - 1);
+            if(buf.count > 0){
+                errorAt(errTok, "ts.parse.expected-expr", "logicsugar.ts.diag.expected_expr",
+                    "Expected expression, got end of file");
+            }
             int line = Math.max(1, buf.lineCount);
             return new TsAst.MissingExpr(line, 1, 2);
         }

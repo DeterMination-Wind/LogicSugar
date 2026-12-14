@@ -96,6 +96,7 @@ public class TsCodeEditorView extends Table{
         codeArea = new CodeTextArea("");
         scrollPane = new ScrollPane(codeArea, Styles.smallPane);
         scrollPane.setFadeScrollBars(false);
+        scrollPane.setScrollbarsOnTop(false);
         scrollPane.setScrollingDisabled(false, false);
         // CodeTextArea handles direct 1:1 touch scroll + inertial fling + long-press selection on mobile
         scrollPane.setFlickScroll(false);
@@ -309,7 +310,10 @@ public class TsCodeEditorView extends Table{
         };
 
         codeArea.onImeTextChanged = () -> {
-            if(isPopupShowing()){
+            String t = codeArea.getText();
+            int pos = codeArea.getCursorPosition();
+            char ch = (t != null && pos > 0 && pos <= t.length()) ? t.charAt(pos - 1) : 0;
+            if(isPopupShowing() || (ch != 0 && TsCompletionEngine.shouldAutoTrigger(t, pos, ch, codeArea.getHighlightTokens()))){
                 refreshAutocomplete(false);
             }
         };
@@ -819,8 +823,13 @@ public class TsCodeEditorView extends Table{
 
     private void refreshAutocomplete(boolean forced){
         TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);
+        String src = codeArea.getText();
+        TsDiagnosticsEngine.FastResult fast = scheduler.latestFast();
+        if(fast == null || fast.tokens == null || !src.equals(fast.tokens.source)){
+            fast = TsDiagnosticsEngine.analyzeFast(src, 0L, aCtx, null);
+        }
         List<TsCompletionItem> items = TsCompletionEngine.complete(
-            codeArea.getText(), codeArea.getCursorPosition(), scheduler.latestFast(), aCtx, forced);
+            src, codeArea.getCursorPosition(), fast, aCtx, forced);
         if(mindustry.Vars.mobile){
             popup.hidePopup();
             String query = "";

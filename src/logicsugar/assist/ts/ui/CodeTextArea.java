@@ -940,19 +940,28 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         documentVersion++;
         String safe = src == null ? "" : src;
         TsLexer.lexInto(safe, tok, null, getLanguage());
-        // Estimate widest physical line for horizontal scrolling (disables soft-wrap drift)
-        int maxChars = 40;
-        for(int l = 0; l < tok.lineCount; l++){
-            int ls = tok.lineStarts[l];
-            int le = (l + 1 < tok.lineCount) ? Math.max(ls, tok.lineStarts[l + 1] - 1) : safe.length();
-            int w = 0;
-            for(int ci = ls; ci < le; ci++){
-                w += safe.charAt(ci) > 127 ? 2 : 1;
+        // Use measured glyph widths when available; otherwise fall back to conservative char estimate
+        if(glyphPositions != null && glyphPositions.size > safe.length()){
+            updateMeasuredMaxLineWidth();
+        }else{
+            int maxChars = 0;
+            for(int l = 0; l < tok.lineCount; l++){
+                int ls = tok.lineStarts[l];
+                int le = (l + 1 < tok.lineCount) ? Math.max(ls, tok.lineStarts[l + 1] - 1) : safe.length();
+                int w = 0;
+                for(int ci = ls; ci < le; ci++){
+                    w += safe.charAt(ci) > 127 ? 2 : 1;
+                }
+                if(w > maxChars) maxChars = w;
             }
-            if(w > maxChars) maxChars = w;
+            float avgCharW = Math.max(10f, style != null && style.font != null ? style.font.getSpaceXadvance() * 1.8f * (fontScaleDepth > 0 ? 1f : codeFontScale) : 12f * codeFontScale);
+            float estW = maxChars * avgCharW + arc.scene.ui.layout.Scl.scl(56f);
+            if(Math.abs(estW - this.maxLineWidth) > 1f){
+                this.maxLineWidth = estW;
+                invalidateHierarchy();
+                if(hostScrollPane != null) hostScrollPane.invalidate();
+            }
         }
-        float avgCharW = Math.max(8f, style != null && style.font != null ? style.font.getSpaceXadvance() * 1.45f * (fontScaleDepth > 0 ? 1f : codeFontScale) : 11f * codeFontScale);
-        this.maxLineWidth = maxChars * avgCharW + 64f;
     }
 
     @Override
@@ -966,6 +975,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private void updateMeasuredMaxLineWidth(){
         if(glyphPositions == null || glyphPositions.size == 0 || highlightTokens == null) return;
         int len = text == null ? 0 : text.length();
+        if(highlightTokens.source == null || highlightTokens.source.length() != len) return;
         float measuredMax = 0f;
         for(int l = 0; l < highlightTokens.lineCount; l++){
             int ls = highlightTokens.lineStarts[l];
@@ -975,11 +985,14 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             float w = glyphX(ls, le);
             if(w > measuredMax) measuredMax = w;
         }
-        float pad = arc.scene.ui.layout.Scl.scl(56f);
-        float nextW = Math.max(360f, measuredMax + pad);
-        if(Math.abs(nextW - this.maxLineWidth) > 2f){
+        Drawable bg = style != null ? style.background : null;
+        float bgPad = bg != null ? (bg.getLeftWidth() + bg.getRightWidth()) : 0f;
+        float pad = bgPad + arc.scene.ui.layout.Scl.scl(48f);
+        float nextW = measuredMax + pad;
+        if(Math.abs(nextW - this.maxLineWidth) > 1f){
             this.maxLineWidth = nextW;
             invalidateHierarchy();
+            if(hostScrollPane != null) hostScrollPane.invalidate();
         }
     }
 
@@ -1014,8 +1027,12 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     @Override
     public float getPrefWidth(){
-        float viewW = hostScrollPane != null ? hostScrollPane.getWidth() : 400f;
-        return Math.max(360f, Math.max(viewW, maxLineWidth));
+        float viewW = 360f;
+        if(hostScrollPane != null){
+            float sw = hostScrollPane.getScrollWidth();
+            viewW = sw > 0f ? sw : Math.max(0f, hostScrollPane.getWidth() - hostScrollPane.getScrollBarWidth());
+        }
+        return Math.max(viewW, maxLineWidth);
     }
 
     public void ensureCursorVisible(){
@@ -1037,11 +1054,13 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         if(glyphPositions != null && cur < glyphPositions.size && ls < glyphPositions.size){
             float cx = Math.max(0f, glyphPositions.get(cur) - glyphPositions.get(ls));
             float sx = hostScrollPane.getScrollX();
-            float vw = hostScrollPane.getWidth();
-            if(cx < sx + 24f){
-                hostScrollPane.setScrollX(Math.max(0f, cx - 40f));
-            }else if(cx > sx + vw - 48f){
-                hostScrollPane.setScrollX(Math.max(0f, cx - vw + 80f));
+            float vw = hostScrollPane.getScrollWidth() > 0f ? hostScrollPane.getScrollWidth() : hostScrollPane.getWidth();
+            float marginL = arc.scene.ui.layout.Scl.scl(24f);
+            float marginR = arc.scene.ui.layout.Scl.scl(48f);
+            if(cx < sx + marginL){
+                hostScrollPane.setScrollX(Math.max(0f, cx - arc.scene.ui.layout.Scl.scl(40f)));
+            }else if(cx > sx + vw - marginR){
+                hostScrollPane.setScrollX(Math.max(0f, cx - vw + arc.scene.ui.layout.Scl.scl(80f)));
             }
         }
     }
