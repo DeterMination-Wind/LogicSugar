@@ -90,4 +90,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ steps.tag.outputs.name }}" "${{ env.jar_path }}" -R "${{ github.repository }}" --clobber
+          TAG="${{ steps.tag.outputs.name }}"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ env.jar_path }}" -R "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" "${{ env.jar_path }}" -R "${{ github.repository }}" \
+              --title "LogicSugar $TAG" --generate-notes
+          fi
