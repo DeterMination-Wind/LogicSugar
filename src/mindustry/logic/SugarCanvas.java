@@ -80,6 +80,7 @@ public class SugarCanvas extends LCanvas{
     public LExecutor activeExecutor;
 
     public Runnable afterMutate;
+    public arc.func.Cons<String> afterLoad;
     /** 为 true 时 {@link #add}/{@link #addAt} 不通知历史（{@link #load} 期间）。 */
     public boolean suppressHistory;
     /** True while this canvas shows the global function library (executor == null session):
@@ -132,6 +133,7 @@ public class SugarCanvas extends LCanvas{
         }finally{
             suppressHistory = previous;
         }
+        if(afterLoad != null) afterLoad.get(asm);
     }
 
     /** {@code super.load} behind a method reference so the library-limit wrapper can call it. */

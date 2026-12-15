@@ -940,6 +940,20 @@ public final class SugarDecompilerTest{
         String library = "funcdef f a value 2\nreturn \"a + 1\"\nblockend\n";
         SugarDecompiler.OpenDecision libraryKept = SugarDecompiler.openableSource(library, library, true, true);
         check(libraryKept.source == library && !libraryKept.fallback, "valid library text fell back");
+
+        // Untouched open-and-close must not re-submit/restart the processor.
+        check(SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, "print 1\n", "print 1\n", "print 1"),
+            "untouched close matching editable must skip submit");
+        check(SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, "print 1", "print 1\n", "print 1"),
+            "untouched close matching openedCanvasSnap must skip submit");
+        check(!SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, "print 2", "print 1\n", "print 1"),
+            "edited program must still submit");
+        check(!SugarLogicDialog.shouldSkipUntouchedSubmit(true, true, false, "print 1", "print 1", "print 1"),
+            "session opened from draft must still submit");
+        check(!SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, true, "print 1", "print 1", "print 1"),
+            "session with changed library must still submit");
+        check(!SugarLogicDialog.shouldSkipUntouchedSubmit(false, false, false, "print 1", "print 1", "print 1"),
+            "library session (no executor) must not be skipped");
     }
 
     private static void check(boolean condition, String message){

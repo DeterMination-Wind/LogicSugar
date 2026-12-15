@@ -126,6 +126,41 @@ public final class SugarToTs{
         return out;
     }
 
+    /**
+     * Extracts jump label names from imported text: prefers persisted {@code # @ls-label <idx> <name>}
+     * metadata lines, and falls back to vanilla mlog standalone {@code label:} definitions.
+     */
+    public static java.util.Map<Integer, String> extractLabelNamesFromImport(String text){
+        java.util.Map<Integer, String> out = extractLabelNames(text);
+        if(!out.isEmpty() || text == null || text.isEmpty()) return out;
+        String[] lines = text.split("\r?\n", -1);
+        int stmtIdx = 0;
+        for(String raw : lines){
+            String t = raw.trim();
+            if(t.isEmpty() || t.startsWith("#")) continue;
+            if(t.endsWith(":") && t.length() > 1){
+                String candidate = t.substring(0, t.length() - 1);
+                if(isVanillaLabelName(candidate)){
+                    out.putIfAbsent(stmtIdx, candidate);
+                    continue;
+                }
+            }
+            stmtIdx++;
+        }
+        return out;
+    }
+
+    private static boolean isVanillaLabelName(String name){
+        if(name == null || name.isEmpty()) return false;
+        char c0 = name.charAt(0);
+        if(!(Character.isLetter(c0) || c0 == '_')) return false;
+        for(int i = 1; i < name.length(); i++){
+            char c = name.charAt(i);
+            if(!(Character.isLetterOrDigit(c) || c == '_' || c == '-')) return false;
+        }
+        return true;
+    }
+
     public static EmitResult emit(String sugarCode, boolean privileged, CodeLanguage lang,
                                   java.util.Map<Integer, String> customLabelNames){
         java.util.Map<Integer, String> mergedLabels = new java.util.LinkedHashMap<>(extractLabelNames(sugarCode));

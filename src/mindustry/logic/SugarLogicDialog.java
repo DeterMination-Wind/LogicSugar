@@ -133,6 +133,14 @@ public class SugarLogicDialog extends LogicDialog{
     private String openedCode = "";
     /** The sugar (or compiled fallback) the canvas was loaded with. */
     private String editable = "";
+    /** Canvas snapshot (with persisted labels) captured immediately after super.show(...) so an
+     *  untouched open-and-close does not recompile or re-configure (restart) the processor. */
+    private String openedCanvasSnap = "";
+    private boolean openedFromDraft;
+    /** Set around internal canvas.load() reloads (undo/redo, rename, original view toggle) so
+     *  restoreLabelsFromLoadedText does not wipe tsLabelNames when the reloaded text lacks
+     *  # @ls-label lines. */
+    private boolean preserveLabelsOnNextLoad;
     /** True when the processor held unparseable code and the editor fell back to an empty canvas. */
     private boolean openedUnreadable;
     /** Embedded plus local library snapshot for this editing session. */
@@ -206,6 +214,7 @@ public class SugarLogicDialog extends LogicDialog{
         canvas = new SugarCanvas();
         if(canvas instanceof SugarCanvas sugarCanvas){
             sugarCanvas.afterMutate = this::recordCanvasHistory;
+            sugarCanvas.afterLoad = this::restoreLabelsFromLoadedText;
         }
         tsCodeView = new TsCodeEditorView();
         tsCodeView.visible = false;
@@ -773,7 +782,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     private void applyHistory(String sugar){
         if(sugar == null) return;
-        canvas.load(sugar);
+        loadCanvasPreservingLabels(sugar);
         try{
             String actual = readonlyCanvasText();
             history.applied(actual);
@@ -885,11 +894,15 @@ public class SugarLogicDialog extends LogicDialog{
         if(cachedCopyButton == null || cachedCopyMenu == null || cachedCopyDialog == null) return;
         if(cachedCopyMenu.find(compiledCopyName) != null) return;
 
+        // Vanilla's "Copy to Clipboard" copies raw canvas.save(), which strips # @ls-label
+        // metadata lines. Run right after vanilla's listener to write label-preserving Sugar.
+        cachedCopyButton.clicked(() -> Core.app.setClipboardText(currentSugarForExport()));
+
         Dialog dialog = cachedCopyDialog;
         installMenuButton(cachedCopyMenu, compiledCopyName, "@logicsugar.copy.compiled", Icon.copy, () -> {
             try{
                 // copy with the session's effective library, so the embedded functions survive
-                Core.app.setClipboardText(SugarCompiler.compile(canvas.save(), SugarCompiler.currentMode(),
+                Core.app.setClipboardText(SugarCompiler.compile(currentSugarForExport(), SugarCompiler.currentMode(),
                     effectiveLibrary.index, effectiveLibrary.text, SugarCompiler.currentStrategy(),
                     SugarCompiler.currentAssertEmit(), editingPrivileged));
                 dialog.hide();
@@ -1033,7 +1046,7 @@ public class SugarLogicDialog extends LogicDialog{
                 return;
             }
             history.record(current);
-            canvas.load(res.updatedSource());
+            loadCanvasPreservingLabels(res.updatedSource());
             recordCanvasHistory();
             dialog.hide();
             String msg = Core.bundle.has("logicsugar.rename.done")
@@ -1214,7 +1227,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     private void applyViewSwitch(String target){
         try{
-            canvas.load(target);
+            loadCanvasPreservingLabels(target);
             editable = target;
             showingOriginal = !showingOriginal;
             updateOriginalViewButton();
@@ -1655,6 +1668,8 @@ public class SugarLogicDialog extends LogicDialog{
 
         Cons<String> submit = sugar -> submit(sugar, executor, modified, key, false);
         super.show(editable, executor, privileged, submit);
+        this.openedFromDraft = fromDraft;
+        this.openedCanvasSnap = withPersistedLabels(canvas.save());
 
         // LogicDialog normally suppresses equal results. Sugar must always win the
         // close race against remote processor edits, so replace that consumer.
@@ -1683,14 +1698,20 @@ public class SugarLogicDialog extends LogicDialog{
         if(executor != null && !SugarCompiler.shouldSubmit(effectiveSugar, editable, openedCode, currentCode(executor), openedUnreadable)){
             return;
         }
+        boolean libraryChanged = false;
         if(executor != null){
             // the library file may have been edited while the processor editor stayed open;
             // refresh the session snapshot so calls resolve against the current library
             int hash = FunctionLibrary.hash();
             if(hash != libraryHashAtOpen){
+                libraryChanged = true;
                 libraryHashAtOpen = hash;
                 effectiveLibrary = SugarCompiler.effectiveLibrary(openedCode, SugarFunctions.library(), FunctionLibrary.loadText());
             }
+        }
+        if(shouldSkipUntouchedSubmit(executor != null, openedFromDraft, libraryChanged,
+            effectiveSugar, editable, openedCanvasSnap)){
+            return;
         }
         try{
             SugarMultiThread.CompileBundle bundle = SugarCompiler.compileBundle(effectiveSugar, SugarCompiler.currentMode(), effectiveLibrary.index,
@@ -1707,6 +1728,9 @@ public class SugarLogicDialog extends LogicDialog{
             drafts.remove(key);
             clearTsDraft();
             final String finalCompiled = compiled;
+            if(executor != null && !bundle.hasWorkers() && finalCompiled.equals(currentCode(executor))){
+                return;
+            }
             if(executor != null && executor.build != null && bundle.hasWorkers()){
                 java.util.List<String> deployWarnings = SugarMultiThread.deployWorkers(executor.build, bundle, () -> modified.get(finalCompiled));
                 if(!deployWarnings.isEmpty()){
@@ -2165,6 +2189,41 @@ public class SugarLogicDialog extends LogicDialog{
         if(pKey != null){
             logicsugar.assist.ts.TsDraftStore.remove(pKey);
         }
+    }
+
+    static boolean shouldSkipUntouchedSubmit(boolean hasExecutor, boolean openedFromDraft, boolean libraryChanged,
+                                             String effectiveSugar, String editable, String openedCanvasSnap){
+        if(!hasExecutor || openedFromDraft || libraryChanged) return false;
+        if(effectiveSugar == null) return false;
+        return effectiveSugar.equals(editable) || effectiveSugar.equals(openedCanvasSnap);
+    }
+
+    private void loadCanvasPreservingLabels(String sugar){
+        preserveLabelsOnNextLoad = true;
+        try{
+            canvas.load(sugar);
+        }finally{
+            preserveLabelsOnNextLoad = false;
+        }
+    }
+
+    private void restoreLabelsFromLoadedText(String asm){
+        Map<Integer, String> restored = logicsugar.assist.ts.SugarToTs.extractLabelNamesFromImport(asm);
+        if(!restored.isEmpty()){
+            tsLabelNames.put(tsDraftKey(), restored);
+        }else if(!preserveLabelsOnNextLoad && !history.isRestoring()){
+            tsLabelNames.remove(tsDraftKey());
+        }
+    }
+
+    private String currentSugarForExport(){
+        if(editorMode == EditorMode.CODE && tsCodeView != null && tsCodeView.isDirty()){
+            TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
+            if(res != null && res.sugarCode != null && !res.sugarCode.isEmpty()){
+                return res.sugarCode;
+            }
+        }
+        return withPersistedLabels(canvas.save());
     }
 
     /** Re-attaches {@code # @ls-label <idx> <name>} metadata lines when saving from Block mode,

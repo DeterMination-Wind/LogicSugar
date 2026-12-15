@@ -1424,6 +1424,22 @@ public final class TsEditorSelfTest{
             assertTrue(found3.replaceStart == src3.length() - 1,
                 "Expected replaceStart at 'v' for 'x-v', got " + found3.replaceStart);
         }
+
+        // 8. Clipboard export/import preserves jump label names (# @ls-label and vanilla label:)
+        {
+            String exportedWithLabels = "jump 2 equal a 0\nprint \"hi\"\nend\n# @ls-label 2 done_lbl";
+            java.util.Map<Integer, String> imported1 = SugarToTs.extractLabelNamesFromImport(exportedWithLabels);
+            assertTrue("done_lbl".equals(imported1.get(2)),
+                "Expected # @ls-label to restore 'done_lbl' at index 2, got: " + imported1);
+            SugarToTs.EmitResult emitted1 = SugarToTs.emit("jump 2 equal a 0\nprint \"hi\"\nend", false, CodeLanguage.TS, imported1);
+            assertTrue(emitted1.tsCode.contains("done_lbl"),
+                "Expected emitted TS code to preserve 'done_lbl', got:\n" + emitted1.tsCode);
+
+            String vanillaWithLabel = "start_loop:\nprint \"tick\"\njump start_loop always";
+            java.util.Map<Integer, String> imported2 = SugarToTs.extractLabelNamesFromImport(vanillaWithLabel);
+            assertTrue("start_loop".equals(imported2.get(0)),
+                "Expected vanilla label: to restore 'start_loop' at index 0, got: " + imported2);
+        }
     }
 
 }
