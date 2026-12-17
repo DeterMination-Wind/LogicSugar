@@ -1,6 +1,6 @@
 apply plugin: "java"
 
-version = "6.4.5"
+version = "6.4.6"
 sourceSets{
     main.java.srcDirs = ["src"]
     test.java.srcDirs = ["test"]
