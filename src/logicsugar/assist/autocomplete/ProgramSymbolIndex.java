@@ -322,7 +322,7 @@ public final class ProgramSymbolIndex{
     }
 
     private void addVar(String raw){
-        if(!isValidSymbol(raw)) return;
+        if(!isValidMlogVarName(raw)) return;
         String name = raw.trim();
         if(name.startsWith("@") || "~".equals(name)) return;
         if(VarDisplayFilter.isSugarInternal(name)) return;
@@ -352,6 +352,20 @@ public final class ProgramSymbolIndex{
         for(int i = 1; i < t.length(); i++){
             char c = t.charAt(i);
             if(!(Character.isLetterOrDigit(c) || c == '_')) return false;
+        }
+        return true;
+    }
+
+    /** Ordinary mlog variable names may contain '-' after the leading letter or '_' (e.g. my-var, unit-hp-1). */
+    private static boolean isValidMlogVarName(String raw){
+        if(raw == null) return false;
+        String t = raw.trim();
+        if(t.isEmpty() || t.equals("~")) return false;
+        char first = t.charAt(0);
+        if(!(Character.isLetter(first) || first == '_')) return false;
+        for(int i = 1; i < t.length(); i++){
+            char c = t.charAt(i);
+            if(!(Character.isLetterOrDigit(c) || c == '_' || c == '-')) return false;
         }
         return true;
     }

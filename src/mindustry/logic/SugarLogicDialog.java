@@ -2191,7 +2191,7 @@ public class SugarLogicDialog extends LogicDialog{
         }
     }
 
-    static boolean shouldSkipUntouchedSubmit(boolean hasExecutor, boolean openedFromDraft, boolean libraryChanged,
+    public static boolean shouldSkipUntouchedSubmit(boolean hasExecutor, boolean openedFromDraft, boolean libraryChanged,
                                              String effectiveSugar, String editable, String openedCanvasSnap){
         if(!hasExecutor || openedFromDraft || libraryChanged) return false;
         if(effectiveSugar == null) return false;
@@ -2229,8 +2229,12 @@ public class SugarLogicDialog extends LogicDialog{
     /** Re-attaches {@code # @ls-label <idx> <name>} metadata lines when saving from Block mode,
      *  since {@code LCanvas.save()} strips comment lines. */
     private String withPersistedLabels(String sugar){
+        return attachPersistedLabels(sugar, tsLabelNames.get(tsDraftKey()));
+    }
+
+    /** Pure helper shared with tests: appends {@code # @ls-label <idx> <name>} lines for valid indices {@code 0..stmtCount}. */
+    public static String attachPersistedLabels(String sugar, Map<Integer, String> labels){
         if(sugar == null || sugar.contains("# @ls-label ")) return sugar;
-        Map<Integer, String> labels = tsLabelNames.get(tsDraftKey());
         if(labels == null || labels.isEmpty()) return sugar;
         int stmtCount = countSugarStatements(sugar);
         if(stmtCount <= 0) return sugar;

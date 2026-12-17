@@ -31,6 +31,7 @@ public final class AutocompleteSelfTest{
         testUnitMemberAndPostfix();
         testRecordAndScopedVars();
         testNonExprFieldVars();
+        testHyphenatedBlockFieldVars();
         System.out.println("AutocompleteSelfTest passed.");
     }
 
@@ -118,6 +119,44 @@ public final class AutocompleteSelfTest{
         check(hasLabel(items, "counterVar") && hasLabel(items, "counterMax"),
             "ordinary TextField should suggest registered variables");
         check(!hasLabel(items, "sqrt()"), "ordinary TextField should not suggest Expr math funcs");
+    }
+
+    private static void testHyphenatedBlockFieldVars(){
+        SetStatement s1 = new SetStatement();
+        s1.to = "my-var";
+        OperationStatement op = new OperationStatement();
+        op.dest = "unit-hp-max";
+        SetStatement bad = new SetStatement();
+        bad.to = "-123";
+
+        ProgramSymbolIndex idx = new ProgramSymbolIndex();
+        idx.rebuild(Arrays.asList(s1, op, bad), null);
+        check(idx.variables.contains("my-var"), "ProgramSymbolIndex should index hyphenated var my-var");
+        check(idx.variables.contains("unit-hp-max"), "ProgramSymbolIndex should index multi-hyphen var unit-hp-max");
+        check(!idx.variables.contains("-123"), "ProgramSymbolIndex must reject negative number -123");
+
+        CaretContext afterHyphen = CaretContext.analyze("my-", 3, false);
+        check(afterHyphen.mode == CaretContext.Mode.SYMBOL && "my-".equals(afterHyphen.prefix) && afterHyphen.replaceStart == 0,
+            "non-Expr CaretContext should keep trailing hyphen: " + afterHyphen.prefix);
+        List<CompletionItem> items1 = CompletionEngine.complete(afterHyphen, idx, 1, false, false);
+        CompletionItem mv1 = findLabel(items1, "my-var");
+        check(mv1 != null && "my-var".equals(mv1.apply("my-", 3).text),
+            "accepting my-var after 'my-' should not duplicate prefix");
+
+        CaretContext mid = CaretContext.analyze("unit-hp-m", 9, false);
+        check(mid.mode == CaretContext.Mode.SYMBOL && "unit-hp-m".equals(mid.prefix) && mid.replaceStart == 0,
+            "non-Expr CaretContext should keep multi-hyphen prefix");
+        List<CompletionItem> items2 = CompletionEngine.complete(mid, idx, 1, false, false);
+        CompletionItem uhm = findLabel(items2, "unit-hp-max");
+        check(uhm != null && "unit-hp-max".equals(uhm.apply("unit-hp-m", 9).text),
+            "accepting unit-hp-max should produce exact name");
+
+        CaretContext neg = CaretContext.analyze("-123", 4, false);
+        check(neg.mode == CaretContext.Mode.NONE, "negative number should not trigger autocomplete");
+
+        CaretContext exprSub = CaretContext.analyze("a-b", 3, true);
+        check(exprSub.mode == CaretContext.Mode.SYMBOL && "b".equals(exprSub.prefix) && exprSub.replaceStart == 2,
+            "Expr mode must keep a-b as subtraction");
     }
 
     private static boolean hasLabel(List<CompletionItem> items, String label){

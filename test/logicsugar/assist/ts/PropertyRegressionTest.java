@@ -1,14 +1,31 @@
 package logicsugar.assist.ts;
 
+import logicsugar.assist.autocomplete.BlockFieldValidator;
+import logicsugar.assist.autocomplete.CaretContext;
+import logicsugar.assist.autocomplete.CompletionEngine;
+import logicsugar.assist.autocomplete.CompletionItem;
+import logicsugar.assist.autocomplete.ProgramSymbolIndex;
 import logicsugar.assist.data.DataModules;
 import logicsugar.assist.expr.UnitPoolRegistry;
 import logicsugar.assist.ts.ui.CodeTextArea;
+import mindustry.logic.LStatement;
+import mindustry.logic.LStatements.OperationStatement;
+import mindustry.logic.LStatements.ReadStatement;
+import mindustry.logic.LStatements.SensorStatement;
+import mindustry.logic.LStatements.SetStatement;
 import mindustry.logic.SugarCompiler;
+import mindustry.logic.SugarDecompiler;
 import mindustry.logic.SugarFunctions;
+import mindustry.logic.SugarLogicDialog;
 import mindustry.logic.SugarStatements;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 /**
@@ -42,6 +59,10 @@ public final class PropertyRegressionTest{
         prop7BlockGuidesNestingAndActiveUniqueness(rng);
         prop8UnitPoolFlagLayoutAndSpanInvariants(rng);
         prop9CodeToBlockScrollMapping(rng);
+        prop10BlockFieldHyphenatedVarAutocomplete(rng);
+        prop11JumpLabelPersistenceAndEofBoundary(rng);
+        prop12UntouchedExitNoRerun(rng);
+        prop13CodeViewHyphenatedCompletionAndMathTempDedup(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -457,6 +478,274 @@ public final class PropertyRegressionTest{
             }
             totalChecks++;
         }
+    }
+
+    /** Property 10: Block-field autocomplete recognizes hyphenated variable names without breaking Expr subtraction. */
+    private static void prop10BlockFieldHyphenatedVarAutocomplete(Random rng){
+        String[] heads = {"var", "unit", "pos", "target", "速度", "核心", "my"};
+        String[] mids = {"hp", "x", "max", "idx", "状态", "1", "a"};
+        String[] tails = {"val", "out", "cur", "2", "上限", "flag"};
+
+        for(int trial = 0; trial < 35; trial++){
+            int segs = 2 + rng.nextInt(3); // 2..4 segments
+            StringBuilder nameBuf = new StringBuilder(heads[rng.nextInt(heads.length)]);
+            for(int s = 1; s < segs; s++){
+                nameBuf.append('-');
+                String[] pool = (s == segs - 1) ? tails : mids;
+                nameBuf.append(pool[rng.nextInt(pool.length)]);
+            }
+            nameBuf.append('-').append(trial);
+            String varName = nameBuf.toString();
+
+            List<LStatement> stmts = new ArrayList<>();
+            int kind = trial % 4;
+            if(kind == 0){
+                SetStatement st = new SetStatement();
+                st.to = varName;
+                stmts.add(st);
+            }else if(kind == 1){
+                OperationStatement op = new OperationStatement();
+                op.dest = varName;
+                stmts.add(op);
+            }else if(kind == 2){
+                SensorStatement sn = new SensorStatement();
+                sn.to = varName;
+                stmts.add(sn);
+            }else{
+                ReadStatement rd = new ReadStatement();
+                rd.output = varName;
+                stmts.add(rd);
+            }
+            // Invalid tokens that must NEVER be indexed
+            SetStatement negNum = new SetStatement();
+            negNum.to = "-" + (10 + rng.nextInt(90));
+            stmts.add(negNum);
+            SetStatement leadHyphen = new SetStatement();
+            leadHyphen.to = "-bad" + trial;
+            stmts.add(leadHyphen);
+
+            ProgramSymbolIndex idx = new ProgramSymbolIndex();
+            idx.rebuild(stmts, null);
+            assertTrue(idx.variables.contains(varName),
+                "Trial " + trial + ": ProgramSymbolIndex missed hyphenated var " + varName);
+            assertTrue(!idx.variables.contains(negNum.to) && !idx.variables.contains(leadHyphen.to),
+                "Trial " + trial + ": ProgramSymbolIndex accepted invalid leading-hyphen token");
+
+            // Test prefixes: right on '-', right after '-', and full name
+            int firstDash = varName.indexOf('-');
+            String[] prefixes = {
+                varName.substring(0, firstDash + 1),
+                varName.substring(0, Math.min(varName.length(), firstDash + 2)),
+                varName
+            };
+            for(String pfx : prefixes){
+                CaretContext ctx = CaretContext.analyze(pfx, pfx.length(), false);
+                assertTrue(ctx.mode == CaretContext.Mode.SYMBOL && ctx.replaceStart == 0 && pfx.equals(ctx.prefix),
+                    "Trial " + trial + ": CaretContext broke hyphenated prefix '" + pfx + "' -> " + ctx.prefix + "@" + ctx.replaceStart);
+                List<CompletionItem> items = CompletionEngine.complete(ctx, idx, 0, false, false);
+                CompletionItem match = null;
+                for(CompletionItem it : items){
+                    if(varName.equals(it.label)){
+                        match = it;
+                        break;
+                    }
+                }
+                assertTrue(match != null,
+                    "Trial " + trial + ": CompletionEngine missed '" + varName + "' for prefix '" + pfx + "'");
+                CompletionItem.ApplyResult applied = match.apply(pfx, pfx.length());
+                assertTrue(varName.equals(applied.text),
+                    "Trial " + trial + ": apply('" + pfx + "') produced '" + applied.text + "' instead of '" + varName + "'");
+            }
+
+            // Negative number in non-Expr field stays NONE
+            CaretContext negCtx = CaretContext.analyze(negNum.to, negNum.to.length(), false);
+            assertTrue(negCtx.mode == CaretContext.Mode.NONE,
+                "Trial " + trial + ": negative number triggered autocomplete: " + negNum.to);
+
+            // Expr mode must still split subtraction a-b while preserving @copper-wall
+            String exprText = "lhs_" + trial + "-rhs";
+            CaretContext exprCtx = CaretContext.analyze(exprText, exprText.length(), true);
+            assertTrue(exprCtx.mode == CaretContext.Mode.SYMBOL && "rhs".equals(exprCtx.prefix)
+                && exprCtx.replaceStart == exprText.indexOf('-') + 1,
+                "Trial " + trial + ": Expr subtraction broken for " + exprText);
+            CaretContext atCtx = CaretContext.analyze("@copper-w", 9, true);
+            assertTrue(atCtx.mode == CaretContext.Mode.SYMBOL && atCtx.explicitAt
+                && "@copper-w".equals(atCtx.prefix) && atCtx.replaceStart == 0,
+                "Trial " + trial + ": Expr @copper-w broken");
+
+            // Validator recognizes hyphenated variable as known symbol
+            BlockFieldValidator.ValidationResult vr = BlockFieldValidator.validate(varName, false, false, idx, 0);
+            assertTrue(vr.severity == BlockFieldValidator.Severity.OK && "logicsugar.field.val.knownSymbol".equals(vr.messageKey),
+                "Trial " + trial + ": BlockFieldValidator failed to recognize " + varName + ": " + vr.messageKey);
+
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 11: Custom jump labels (including EOF label at idx == stmtCount) survive clipboard import,
+     * compile/reopen, repeated code<->block switches across all 3 languages, and canvas rebuild() guard.
+     */
+    private static void prop11JumpLabelPersistenceAndEofBoundary(Random rng){
+        String[] labelBases = {"loop_start", "done_end", "retry_step", "skip_mid", "跳转入口", "结束退出"};
+        for(int trial = 0; trial < 35; trial++){
+            int bodyCount = 2 + rng.nextInt(6); // statements before EOF
+            // Layout: 0: set a 0, 1: jump <eof> equal a 1, 2..bodyCount: set vk k, total stmtCount = bodyCount + 1
+            int stmtCount = bodyCount + 1;
+            int midIdx = 1 + rng.nextInt(stmtCount - 1);
+            String startLbl = labelBases[rng.nextInt(labelBases.length)] + "_s" + trial;
+            String midLbl = labelBases[rng.nextInt(labelBases.length)] + "_m" + trial;
+            String eofLbl = labelBases[rng.nextInt(labelBases.length)] + "_e" + trial;
+
+            // 1. Test attachPersistedLabels boundary: 0, midIdx, EOF (stmtCount) kept; -1 and stmtCount+1 dropped
+            StringBuilder plain = new StringBuilder();
+            plain.append("set a 0\n");
+            plain.append("jump ").append(stmtCount).append(" equal a 1\n");
+            for(int k = 2; k < stmtCount; k++){
+                plain.append("set v").append(k).append(' ').append(k).append('\n');
+            }
+            Map<Integer, String> labels = new LinkedHashMap<>();
+            labels.put(0, startLbl);
+            labels.put(midIdx, midLbl);
+            labels.put(stmtCount, eofLbl);
+            labels.put(-1, "oob_neg");
+            labels.put(stmtCount + 1, "oob_hi");
+
+            String persisted = SugarLogicDialog.attachPersistedLabels(plain.toString().trim(), labels);
+            Map<Integer, String> extracted = SugarToTs.extractLabelNamesFromImport(persisted);
+            assertTrue(startLbl.equals(extracted.get(0)) && midLbl.equals(extracted.get(midIdx))
+                && eofLbl.equals(extracted.get(stmtCount)),
+                "Trial " + trial + ": attachPersistedLabels dropped valid/EOF label: " + extracted);
+            assertTrue(!extracted.containsKey(-1) && !extracted.containsKey(stmtCount + 1),
+                "Trial " + trial + ": attachPersistedLabels kept out-of-bounds label: " + extracted);
+
+            // 2. Test standalone vanilla `label:` import (clipboard paste without # @ls-label)
+            String vanillaImport = startLbl + ":\n"
+                + "set a 0\n"
+                + "jump " + eofLbl + " equal a 1\n"
+                + "print a\n"
+                + eofLbl + ":\n";
+            Map<Integer, String> fromVanilla = SugarToTs.extractLabelNamesFromImport(vanillaImport);
+            assertTrue(startLbl.equals(fromVanilla.get(0)) && eofLbl.equals(fromVanilla.get(3)),
+                "Trial " + trial + ": vanilla label: import failed: " + fromVanilla);
+
+            // 3. Full clipboard -> compile -> reopen -> code-view -> round-trip across TS / C++ / Python
+            String compiled = SugarCompiler.compile(persisted, SugarCompiler.FuncMode.normal);
+            SugarDecompiler.Opening opened = SugarDecompiler.openingSource(compiled, false, false);
+            Map<Integer, String> reopenLabels = SugarToTs.extractLabelNamesFromImport(opened.source);
+            assertTrue(eofLbl.equals(reopenLabels.get(stmtCount)),
+                "Trial " + trial + ": EOF label lost after compile+reopen: " + reopenLabels + "\nOPENED:\n" + opened.source);
+
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            SugarToTs.EmitResult em1 = SugarToTs.emit(opened.source, false, lang, reopenLabels);
+            assertTrue(em1.tsCode.contains(eofLbl),
+                "Trial " + trial + " (" + lang + "): code view lost EOF label " + eofLbl + ":\n" + em1.tsCode);
+
+            // Simulate second round-trip: code -> sugar -> strip comments (like LCanvas.save) -> attachPersistedLabels -> code
+            TsToSugar.Result back = TsBridge.tsToSugar(em1.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(back.diagnostics.isEmpty(),
+                "Trial " + trial + " (" + lang + "): round-trip compile error: " + back.diagnostics);
+            Map<Integer, String> roundLabels = SugarToTs.extractLabelNamesFromImport(back.sugarCode);
+            String stripped = stripCommentLines(back.sugarCode);
+            String repersisted = SugarLogicDialog.attachPersistedLabels(stripped, roundLabels);
+            SugarToTs.EmitResult em2 = SugarToTs.emit(repersisted, false, lang, roundLabels);
+            assertTrue(em2.tsCode.contains(eofLbl),
+                "Trial " + trial + " (" + lang + "): second round-trip lost EOF label " + eofLbl + ":\n" + em2.tsCode);
+
+            totalChecks++;
+        }
+
+        // 4. Source nail: SugarCanvas.rebuild() must guard afterLoad with `rebuilding`
+        try{
+            String canvasSrc = new String(Files.readAllBytes(Paths.get("src/mindustry/logic/SugarCanvas.java")), StandardCharsets.UTF_8);
+            assertTrue(canvasSrc.contains("if(!rebuilding && afterLoad != null) afterLoad.get(asm);"),
+                "SugarCanvas.load() must guard afterLoad with !rebuilding");
+            assertTrue(canvasSrc.contains("rebuilding = true;") && canvasSrc.contains("rebuilding = prev;"),
+                "SugarCanvas.rebuild() must wrap super.rebuild() with rebuilding flag");
+            totalChecks++;
+        }catch(Exception e){
+            throw new AssertionError("Failed to verify SugarCanvas.java rebuild guard", e);
+        }
+    }
+
+    /** Property 12: Untouched open-and-exit never re-submits (restarts) the processor, while real edits always submit. */
+    private static void prop12UntouchedExitNoRerun(Random rng){
+        for(int trial = 0; trial < 30; trial++){
+            int n = 1 + rng.nextInt(6);
+            StringBuilder sugar = new StringBuilder();
+            for(int i = 0; i < n; i++){
+                sugar.append("set x").append(i).append(' ').append(rng.nextInt(100)).append('\n');
+            }
+            if(rng.nextBoolean()){
+                sugar.append("jump 0 equal x0 999\n");
+                sugar.append("# @ls-label 0 entry_").append(trial).append('\n');
+            }
+            String editable = sugar.toString().trim();
+            String snap = editable;
+            String modified = editable + "\nset touched_" + trial + " 1";
+
+            // Untouched exit on live processor: MUST skip submit
+            assertTrue(SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, editable, editable, snap),
+                "Trial " + trial + ": untouched exit should skip submit");
+            assertTrue(SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, snap, editable + "\n", snap),
+                "Trial " + trial + ": matching openedCanvasSnap should skip submit");
+
+            // Real edit, draft recovery, library change, or library-editor (no executor): MUST NOT skip
+            assertTrue(!SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, modified, editable, snap),
+                "Trial " + trial + ": modified code must submit");
+            assertTrue(!SugarLogicDialog.shouldSkipUntouchedSubmit(true, true, false, editable, editable, snap),
+                "Trial " + trial + ": draft session must submit");
+            assertTrue(!SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, true, editable, editable, snap),
+                "Trial " + trial + ": library change must submit");
+            assertTrue(!SugarLogicDialog.shouldSkipUntouchedSubmit(false, false, false, editable, editable, snap),
+                "Trial " + trial + ": no-executor session must not skip");
+
+            // Idempotent recompile invariant: compile(openingSource(compile(sugar))) == compile(sugar)
+            String c1 = SugarCompiler.compile(editable, SugarCompiler.FuncMode.normal);
+            SugarDecompiler.Opening open = SugarDecompiler.openingSource(c1, false, false);
+            String c2 = SugarCompiler.compile(open.source, SugarCompiler.FuncMode.normal);
+            assertTrue(c1.equals(c2),
+                "Trial " + trial + ": untouched recompile drifted!\nC1:\n" + c1 + "\nC2:\n" + c2);
+
+            totalChecks++;
+        }
+    }
+
+    /** Property 13: Code-view hyphenated variable completion replaces full hyphen token & Math.* avoids redundant temp sets. */
+    private static void prop13CodeViewHyphenatedCompletionAndMathTempDedup(Random rng){
+        String[] mathOps = {"floor", "ceil", "abs", "sin", "cos", "sqrt"};
+        for(int trial = 0; trial < 25; trial++){
+            String varName = "my-var-" + trial;
+            String pfx = "my-v";
+            String src = "let " + varName + " = 1;\n" + pfx;
+            TsCaretContext ctx = TsCaretContext.analyze(src, src.length(), null);
+            assertTrue(ctx.hasHyphenPrefix() && pfx.equals(ctx.hyphenPrefix)
+                && ctx.hyphenReplaceStart == src.length() - pfx.length(),
+                "Trial " + trial + ": TsCaretContext missed hyphenPrefix for " + pfx);
+
+            // Math.<op>(x) direct assignment must not emit redundant temp var copy
+            String op = mathOps[rng.nextInt(mathOps.length)];
+            String tsMath = "let x = " + (1 + rng.nextInt(50)) + ";\nlet out = Math." + op + "(x);\n";
+            TsToSugar.Result res = TsBridge.tsToSugar(tsMath, TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS));
+            assertTrue(res.diagnostics.isEmpty(), "Trial " + trial + ": Math." + op + " compile failed: " + res.diagnostics);
+            assertTrue(res.sugarCode.contains("op " + op + " out x") || res.sugarCode.contains("expr out = " + op + "(x)"),
+                "Trial " + trial + ": Math." + op + " emitted unexpected extra temp:\n" + res.sugarCode);
+            assertTrue(!res.sugarCode.contains("__ls_expr_"),
+                "Trial " + trial + ": Math." + op + " leaked redundant temp:\n" + res.sugarCode);
+
+            totalChecks++;
+        }
+    }
+
+    private static String stripCommentLines(String s){
+        StringBuilder sb = new StringBuilder();
+        for(String line : s.split("\r?\n", -1)){
+            String t = line.trim();
+            if(t.startsWith("#")) continue;
+            if(sb.length() > 0) sb.append('\n');
+            sb.append(line);
+        }
+        return sb.toString();
     }
 
     private static String normalizeSugar(String s){

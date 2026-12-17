@@ -58,16 +58,19 @@ public final class CaretContext{
         if(isInsideStringOrComment(text, pos)) return EMPTY;
 
         int tokenStart = pos;
-        while(tokenStart > 0 && isIdentPart(text.charAt(tokenStart - 1))){
+        while(tokenStart > 0 && (isIdentPart(text.charAt(tokenStart - 1))
+            || (!exprMode && text.charAt(tokenStart - 1) == '-'))){
             tokenStart--;
         }
-        // Keep hyphenated @content names (e.g. @copper-wall) intact without breaking a-b in Expr mode
-        int scan = tokenStart;
-        while(scan > 0 && (isIdentPart(text.charAt(scan - 1)) || text.charAt(scan - 1) == '-')){
-            scan--;
-        }
-        if(scan < tokenStart && text.charAt(scan) == '@'){
-            tokenStart = scan;
+        // In Expr mode, keep hyphenated @content names (e.g. @copper-wall) intact without breaking a-b subtraction
+        if(exprMode){
+            int scan = tokenStart;
+            while(scan > 0 && (isIdentPart(text.charAt(scan - 1)) || text.charAt(scan - 1) == '-')){
+                scan--;
+            }
+            if(scan < tokenStart && text.charAt(scan) == '@'){
+                tokenStart = scan;
+            }
         }
         String rawPrefix = text.substring(tokenStart, pos);
 
