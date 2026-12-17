@@ -1594,7 +1594,7 @@ public class SugarLogicDialog extends LogicDialog{
         if(fromDraft){
             // a failed compile kept the user's work; trust it over any stored code
             editable = drafts.get(key);
-            java.util.Map<Integer, String> restoredLabels = logicsugar.assist.ts.SugarToTs.extractLabelNames(editable);
+            java.util.Map<Integer, String> restoredLabels = logicsugar.assist.ts.SugarToTs.extractLabelNamesFromImport(editable);
             if(!restoredLabels.isEmpty()){
                 tsLabelNames.put(tsDraftKey(), restoredLabels);
             }else{
@@ -1605,7 +1605,7 @@ public class SugarLogicDialog extends LogicDialog{
             // trusted stored sugar as-is, a verified inference from vanilla mlog, or the code.
             SugarDecompiler.Opening opening = SugarDecompiler.openingSource(code, privileged, executor == null);
             editable = opening.source;
-            java.util.Map<Integer, String> restoredLabels = logicsugar.assist.ts.SugarToTs.extractLabelNames(opening.source);
+            java.util.Map<Integer, String> restoredLabels = logicsugar.assist.ts.SugarToTs.extractLabelNamesFromImport(opening.source);
             if(!restoredLabels.isEmpty()){
                 tsLabelNames.put(tsDraftKey(), restoredLabels);
             }else{
@@ -2238,7 +2238,7 @@ public class SugarLogicDialog extends LogicDialog{
         for(Map.Entry<Integer, String> e : labels.entrySet()){
             int idx = e.getKey() == null ? -1 : e.getKey();
             String name = e.getValue();
-            if(idx >= 0 && idx < stmtCount && name != null && !name.isEmpty()){
+            if(idx >= 0 && idx <= stmtCount && name != null && !name.isEmpty()){
                 if(sb.length() > 0) sb.append('\n');
                 sb.append("# @ls-label ").append(idx).append(' ').append(name);
             }
@@ -2388,7 +2388,7 @@ public class SugarLogicDialog extends LogicDialog{
         try{
             if(showingOriginal && recoveredSugar != null){
                 showingOriginal = false;
-                canvas.load(recoveredSugar);
+                loadCanvasPreservingLabels(recoveredSugar);
             }
             String sugar = canvas.save();
             CodeLanguage lang = LogicSugarSettings.codeStyle();

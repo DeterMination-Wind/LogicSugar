@@ -1439,6 +1439,15 @@ public final class TsEditorSelfTest{
             java.util.Map<Integer, String> imported2 = SugarToTs.extractLabelNamesFromImport(vanillaWithLabel);
             assertTrue("start_loop".equals(imported2.get(0)),
                 "Expected vanilla label: to restore 'start_loop' at index 0, got: " + imported2);
+
+            // Trailing label at idx == stmtCount must also be preserved through extract + emit
+            String eofLabelExport = "jump 2 equal a 0\nprint \"hi\"\n# @ls-label 2 eof_done";
+            java.util.Map<Integer, String> imported3 = SugarToTs.extractLabelNamesFromImport(eofLabelExport);
+            assertTrue("eof_done".equals(imported3.get(2)),
+                "Expected EOF # @ls-label to restore 'eof_done' at index 2, got: " + imported3);
+            SugarToTs.EmitResult emitted3 = SugarToTs.emit("jump 2 equal a 0\nprint \"hi\"", false, CodeLanguage.TS, imported3);
+            assertTrue(emitted3.tsCode.contains("eof_done"),
+                "Expected emitted TS code to preserve EOF label 'eof_done', got:\n" + emitted3.tsCode);
         }
     }
 
