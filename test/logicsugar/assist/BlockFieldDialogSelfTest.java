@@ -10,7 +10,11 @@ import arc.scene.ui.ImageButton;
 import arc.scene.ui.Label;
 import arc.scene.ui.ScrollPane;
 import arc.scene.ui.TextButton;
+import arc.input.KeyCode;
+import arc.scene.Element;
+import arc.scene.event.InputEvent;
 import arc.scene.ui.TextField;
+import arc.scene.ui.layout.Table;
 import arc.scene.ui.layout.Scl;
 import arc.util.viewport.ScreenViewport;
 import logicsugar.assist.autocomplete.BlockFieldValidator;
@@ -61,6 +65,7 @@ public final class BlockFieldDialogSelfTest{
         testValidatorExpressions();
         testValidatorFreeText();
         testDialogLifecycleAndTrim();
+        testDynamicStatementRebuildKeepsMobileHook();
         System.out.println("BlockFieldDialogSelfTest passed.");
     }
 
@@ -245,6 +250,93 @@ public final class BlockFieldDialogSelfTest{
             dlg2.cancelAndClose();
             check("targetVar".equals(target.getText()), "Cancel must not modify targetField");
             check(changedCount.get() == 1, "Cancel must not fire targetField.changed()");
+        }finally{
+            Vars.mobile = prevMobile;
+            MobileImeBridge.setBackendForTest(null);
+        }
+    }
+
+    /**
+     * Regression: changing a JumpStatement condition (or any dynamic statement mode)
+     * clears and rebuilds its inner Table, creating brand-new TextFields with vanilla
+     * addInputDialog() attached. Both capture-phase first tap and post-layout re-install
+     * must hook the new fields so mobile never falls back to the vanilla input dialog.
+     */
+    private static void testDynamicStatementRebuildKeepsMobileHook(){
+        initHeadlessUi();
+        MockBackend backend = new MockBackend();
+        MobileImeBridge.setBackendForTest(backend);
+        AtomicInteger vanillaInputCalls = new AtomicInteger();
+        Core.input = new arc.mock.MockInput(){
+            @Override
+            public void getTextInput(TextInput input){
+                vanillaInputCalls.incrementAndGet();
+            }
+        };
+        boolean prevMobile = Vars.mobile;
+        Vars.mobile = true;
+        try{
+            Table card = new Table();
+            Table inner = new Table();
+            card.add(inner);
+
+            // Initial build (like JumpStatement with op == 'always' -> 0 fields, or 'equal' -> 2 fields)
+            TextField initialField = new TextField("x", Styles.nodeField);
+            initialField.addInputDialog();
+            inner.add(initialField);
+
+            MobileBlockFieldDialog.installOnContainer(null, null, card);
+            check(MobileBlockFieldDialog.isFieldHooked(initialField),
+                "initial TextField must be hooked");
+
+            // Simulate JumpStatement changing condition: inner.clearChildren() + new TextFields
+            inner.clearChildren();
+            TextField rebuiltA = new TextField("hp", Styles.nodeField);
+            rebuiltA.addInputDialog();
+            TextField rebuiltB = new TextField("100", Styles.nodeField);
+            rebuiltB.addInputDialog();
+            inner.add(rebuiltA);
+            inner.add(rebuiltB);
+
+            Core.scene.add(card);
+            card.setBounds(0, 0, 300, 80);
+            card.validate();
+
+            // Path A: Tap rebuiltA BEFORE layout() re-install runs — capture listener must hook on the fly
+            check(!MobileBlockFieldDialog.isFieldHooked(rebuiltA),
+                "sanity: freshly rebuilt field starts unhooked before layout/capture");
+            InputEvent down = new InputEvent();
+            down.type = InputEvent.InputEventType.touchDown;
+            down.targetActor = rebuiltA;
+            down.pointer = 0;
+            down.keyCode = KeyCode.mouseLeft;
+            rebuiltA.fire(down);
+            check(MobileBlockFieldDialog.isFieldHooked(rebuiltA),
+                "capture listener must hook dynamically rebuilt TextField on first touchDown");
+
+            InputEvent up = new InputEvent();
+            up.type = InputEvent.InputEventType.touchUp;
+            up.targetActor = rebuiltA;
+            up.pointer = 0;
+            up.keyCode = KeyCode.mouseLeft;
+            rebuiltA.fire(up);
+
+            check(vanillaInputCalls.get() == 0,
+                "vanilla Core.input.getTextInput must NOT be invoked on rebuilt field, got: " + vanillaInputCalls.get());
+            check(backend.beginCount >= 1,
+                "tapping rebuilt Jump field must open MobileBlockFieldDialog (begin mobile IME)");
+
+            // Close any open MobileBlockFieldDialog
+            for(Element child : Core.scene.root.getChildren().copy()){
+                if(child instanceof MobileBlockFieldDialog d){
+                    d.cancelAndClose();
+                }
+            }
+
+            // Path B: Simulate SugarStatementElem.layout() re-running installOnContainer -> hooks rebuiltB proactively
+            MobileBlockFieldDialog.installOnContainer(null, null, card);
+            check(MobileBlockFieldDialog.isFieldHooked(rebuiltB),
+                "post-layout installOnContainer must hook all remaining dynamically rebuilt TextFields");
         }finally{
             Vars.mobile = prevMobile;
             MobileImeBridge.setBackendForTest(null);

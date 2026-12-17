@@ -7,6 +7,7 @@ import arc.input.KeyCode;
 import arc.math.geom.Vec2;
 import arc.scene.Element;
 import arc.scene.Group;
+import arc.scene.event.EventListener;
 import arc.scene.event.FocusListener;
 import arc.scene.event.InputEvent;
 import arc.scene.event.InputListener;
@@ -123,14 +124,33 @@ public final class MobileBlockFieldDialog extends Dialog{
         return Core.settings == null || Core.settings.getBool(settingEnabled, true);
     }
 
+    /** Returns whether {@code field} currently has the custom mobile field tap hook installed. */
+    public static boolean isFieldHooked(TextField field){
+        return field != null && INSTALLED_TAG.equals(field.name);
+    }
+
     /**
-     * Installs custom mobile field tap hooks on all {@link TextField}s inside {@code elem}.
+     * Installs custom mobile field tap hooks on all {@link TextField}s inside {@code elem},
+     * plus a capture-phase fallback so fields recreated dynamically (e.g. changing a Jump
+     * condition or Operation/UnitControl mode) never revert to the vanilla input dialog.
      * No-op on desktop or when the user disabled {@link #settingEnabled}.
      */
     public static void installOnStatement(SugarCanvas canvas, LCanvas.StatementElem elem){
         if(!Vars.mobile || canvas == null || elem == null) return;
         if(!isEnabled()) return;
+        ensureCaptureHook(canvas, elem, elem);
         installOnGroup(canvas, elem, elem);
+    }
+
+    /**
+     * Installs the custom mobile field hooks and dynamic-field capture listener on {@code container}.
+     * Exposed for dynamic statement containers and headless tests.
+     */
+    public static void installOnContainer(SugarCanvas canvas, LCanvas.StatementElem elem, Group container){
+        if(!Vars.mobile || container == null) return;
+        if(!isEnabled()) return;
+        ensureCaptureHook(canvas, elem, container);
+        installOnGroup(canvas, elem, container);
     }
 
     /** Installs the custom mobile field tap hook on a single dynamically created {@link TextField}. */
@@ -138,6 +158,32 @@ public final class MobileBlockFieldDialog extends Dialog{
         if(!Vars.mobile || canvas == null || field == null) return;
         if(!isEnabled()) return;
         hookField(canvas, elem, field);
+    }
+
+    private static void ensureCaptureHook(SugarCanvas canvas, LCanvas.StatementElem elem, Group container){
+        for(EventListener listener : container.getCaptureListeners()){
+            if(listener instanceof DynamicFieldCaptureListener) return;
+        }
+        container.addCaptureListener(new DynamicFieldCaptureListener(canvas, elem));
+    }
+
+    private static final class DynamicFieldCaptureListener extends InputListener{
+        private final SugarCanvas canvas;
+        private final LCanvas.StatementElem elem;
+
+        DynamicFieldCaptureListener(SugarCanvas canvas, LCanvas.StatementElem elem){
+            this.canvas = canvas;
+            this.elem = elem;
+        }
+
+        @Override
+        public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+            if(!Vars.mobile || !isEnabled()) return false;
+            if(event.targetActor instanceof TextField tf && !INSTALLED_TAG.equals(tf.name)){
+                hookField(canvas, elem, tf);
+            }
+            return false;
+        }
     }
 
     private static void installOnGroup(SugarCanvas canvas, LCanvas.StatementElem elem, Group group){

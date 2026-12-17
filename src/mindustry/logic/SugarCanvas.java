@@ -649,6 +649,15 @@ public class SugarCanvas extends LCanvas{
             logicsugar.assist.autocomplete.MobileBlockFieldDialog.installOnStatement(SugarCanvas.this, this);
         }
 
+        @Override
+        public void layout(){
+            super.layout();
+            // Statements such as JumpStatement/OperationStatement/IfBeginStatement clear and rebuild
+            // their inner tables when the condition/op changes; re-hook any newly created TextFields
+            // so mobile taps never fall back to the vanilla input dialog.
+            logicsugar.assist.autocomplete.MobileBlockFieldDialog.installOnStatement(SugarCanvas.this, this);
+        }
+
         /** Adds a small '?' button on LogicSugar card headers (placed before action buttons, away from X delete). */
         private void installQuickRefButton(LStatement statement){
             if(statement instanceof BlockEndStatement) return;

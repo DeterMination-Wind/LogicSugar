@@ -4,7 +4,31 @@ import logicsugar.assist.autocomplete.BlockFieldValidator;
 import logicsugar.assist.autocomplete.CaretContext;
 import logicsugar.assist.autocomplete.CompletionEngine;
 import logicsugar.assist.autocomplete.CompletionItem;
+import arc.Core;
+import arc.graphics.Color;
+import arc.graphics.g2d.Font;
+import arc.input.KeyCode;
+import arc.scene.Element;
+import arc.scene.Scene;
+import arc.scene.event.InputEvent;
+import arc.scene.style.Drawable;
+import arc.scene.style.TextureRegionDrawable;
+import arc.scene.ui.Dialog;
+import arc.scene.ui.ImageButton;
+import arc.scene.ui.Label;
+import arc.scene.ui.ScrollPane;
+import arc.scene.ui.TextButton;
+import arc.scene.ui.TextField;
+import arc.scene.ui.layout.Scl;
+import arc.scene.ui.layout.Table;
+import arc.util.viewport.ScreenViewport;
+import logicsugar.assist.autocomplete.MobileBlockFieldDialog;
 import logicsugar.assist.autocomplete.ProgramSymbolIndex;
+import mindustry.Vars;
+import mindustry.gen.Icon;
+import mindustry.gen.Tex;
+import mindustry.ui.Fonts;
+import mindustry.ui.Styles;
 import logicsugar.assist.data.DataModules;
 import logicsugar.assist.expr.UnitPoolRegistry;
 import logicsugar.assist.ts.ui.CodeTextArea;
@@ -63,6 +87,7 @@ public final class PropertyRegressionTest{
         prop11JumpLabelPersistenceAndEofBoundary(rng);
         prop12UntouchedExitNoRerun(rng);
         prop13CodeViewHyphenatedCompletionAndMathTempDedup(rng);
+        prop14DynamicStatementRebuildMobileFieldHook(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -763,6 +788,171 @@ public final class PropertyRegressionTest{
             if(code.equals(d.code)) return d;
         }
         return null;
+    }
+
+    /**
+     * Property 14: Dynamically rebuilding a statement's inner Table (e.g. changing Jump condition
+     * or Operation/UnitControl mode) must NEVER leave newly created TextFields falling back to
+     * vanilla's input dialog on mobile.
+     */
+    private static void prop14DynamicStatementRebuildMobileFieldHook(Random rng){
+        // Source-level nail: SugarCanvas.SugarStatementElem must override layout() to re-hook rebuilt fields
+        try{
+            String canvasSrc = new String(
+                Files.readAllBytes(Paths.get("src/mindustry/logic/SugarCanvas.java")),
+                StandardCharsets.UTF_8);
+            int layoutIdx = canvasSrc.indexOf("public void layout(){");
+            assertTrue(layoutIdx > 0, "prop14: SugarCanvas.SugarStatementElem must override layout()");
+            String layoutSnippet = canvasSrc.substring(layoutIdx, Math.min(canvasSrc.length(), layoutIdx + 420));
+            assertTrue(layoutSnippet.contains("MobileBlockFieldDialog.installOnStatement"),
+                "prop14: SugarStatementElem.layout() must re-install MobileBlockFieldDialog hooks");
+            totalChecks++;
+        }catch(Exception e){
+            throw new AssertionError("prop14: failed reading SugarCanvas.java: " + e.getMessage(), e);
+        }
+
+        // Minimal headless UI init for real TextField + Table event dispatch
+        Scl.setProduct(1f);
+        Font.FontData fd = new Font.FontData(){
+            @Override public void setGlyphRegion(Font.Glyph glyph, arc.graphics.g2d.TextureRegion region){}
+        };
+        fd.lineHeight = 20f;
+        fd.capHeight = 14f;
+        fd.ascent = -4f;
+        fd.descent = -4f;
+        fd.down = -20f;
+        fd.spaceXadvance = 8f;
+        for(char c = 32; c < 127; c++){
+            Font.Glyph g = new Font.Glyph();
+            g.id = c; g.width = 8; g.height = 14; g.xadvance = 8;
+            fd.setGlyph(c, g);
+        }
+        fd.missingGlyph = fd.getGlyph('?');
+        Font font = new Font(fd, new arc.graphics.g2d.TextureRegion(), false);
+        Fonts.def = font;
+        Fonts.outline = font;
+        TextureRegionDrawable stub = new TextureRegionDrawable(){
+            @Override public Drawable tint(Color tint){ return this; }
+            @Override public float imageSize(){ return 16f; }
+            @Override public void draw(float x, float y, float width, float height){}
+            @Override public void draw(float x, float y, float ox, float oy, float w, float h, float sx, float sy, float r){}
+        };
+        Tex.whiteui = stub;
+        Styles.black6 = stub;
+        Icon.cancelSmall = stub;
+        Icon.trashSmall = stub;
+        Styles.defaultLabel = new Label.LabelStyle(font, Color.white);
+        Styles.nodeField = new TextField.TextFieldStyle();
+        Styles.nodeField.font = font;
+        Styles.nodeField.fontColor = Color.white;
+        Styles.nodeField.background = stub;
+        Styles.nodeField.cursor = stub;
+        Styles.nodeField.selection = stub;
+        Styles.cleart = new TextButton.TextButtonStyle();
+        Styles.cleart.font = font;
+        Styles.cleart.up = stub; Styles.cleart.over = stub; Styles.cleart.down = stub;
+        Styles.clearNonei = new ImageButton.ImageButtonStyle();
+        Styles.clearNonei.up = stub; Styles.clearNonei.over = stub; Styles.clearNonei.down = stub; Styles.clearNonei.imageUp = stub;
+        Styles.noBarPane = new ScrollPane.ScrollPaneStyle();
+        Styles.fullDialog = new Dialog.DialogStyle();
+        Styles.fullDialog.titleFont = font;
+        Styles.fullDialog.background = stub;
+
+        Core.app = new arc.mock.MockApplication(){
+            @Override public ApplicationType getType(){ return ApplicationType.android; }
+            @Override public void post(Runnable r){ if(r != null) r.run(); }
+        };
+        Core.graphics = new arc.mock.MockGraphics(){
+            @Override public int getWidth(){ return 360; }
+            @Override public int getHeight(){ return 740; }
+        };
+        final int[] vanillaCalls = {0};
+        Core.input = new arc.mock.MockInput(){
+            @Override public void getTextInput(TextInput input){ vanillaCalls[0]++; }
+        };
+        Core.gl = Core.gl20 = (arc.graphics.GL20)java.lang.reflect.Proxy.newProxyInstance(
+            arc.graphics.GL20.class.getClassLoader(),
+            new Class<?>[]{arc.graphics.GL20.class},
+            (proxy, method, mArgs) -> {
+                Class<?> rt = method.getReturnType();
+                if(rt == boolean.class) return false;
+                if(rt == int.class) return 0;
+                if(rt == float.class) return 0f;
+                return null;
+            }
+        );
+        Core.atlas = new arc.graphics.g2d.TextureAtlas(){
+            private final AtlasRegion dummy = new AtlasRegion();
+            @Override public boolean has(String s){ return false; }
+            @Override public AtlasRegion find(String name){ return dummy; }
+            @Override public AtlasRegion white(){ return dummy; }
+        };
+        Scene scene = new Scene(new ScreenViewport());
+        scene.resize(360, 740);
+        Core.scene = scene;
+
+        boolean prevMobile = Vars.mobile;
+        Vars.mobile = true;
+        try{
+            for(int trial = 0; trial < 25; trial++){
+                Table card = new Table();
+                Table inner = new Table();
+                card.add(inner);
+                scene.add(card);
+                MobileBlockFieldDialog.installOnContainer(null, null, card);
+
+                int rebuilds = 2 + rng.nextInt(4);
+                for(int step = 0; step < rebuilds; step++){
+                    inner.clearChildren();
+                    int fieldCount = 1 + rng.nextInt(4);
+                    List<TextField> rebuilt = new ArrayList<>();
+                    for(int f = 0; f < fieldCount; f++){
+                        TextField tf = new TextField("v" + trial + "_" + step + "_" + f, Styles.nodeField);
+                        tf.addInputDialog();
+                        inner.add(tf);
+                        rebuilt.add(tf);
+                    }
+                    card.setBounds(0, 0, 320, 80);
+                    card.validate();
+
+                    if(rng.nextBoolean()){
+                        // Test capture-phase hook BEFORE layout re-install
+                        TextField target = rebuilt.get(rng.nextInt(rebuilt.size()));
+                        InputEvent down = new InputEvent();
+                        down.type = InputEvent.InputEventType.touchDown;
+                        down.targetActor = target;
+                        down.pointer = 0;
+                        down.keyCode = KeyCode.mouseLeft;
+                        target.fire(down);
+                        assertTrue(MobileBlockFieldDialog.isFieldHooked(target),
+                            "prop14: capture hook must attach on first tap (trial " + trial + " step " + step + ")");
+
+                        InputEvent up = new InputEvent();
+                        up.type = InputEvent.InputEventType.touchUp;
+                        up.targetActor = target;
+                        up.pointer = 0;
+                        up.keyCode = KeyCode.mouseLeft;
+                        target.fire(up);
+                        assertTrue(vanillaCalls[0] == 0,
+                            "prop14: vanilla getTextInput must never fire on rebuilt field (trial " + trial + ")");
+                        for(Element child : scene.root.getChildren().copy()){
+                            if(child instanceof MobileBlockFieldDialog d) d.cancelAndClose();
+                        }
+                    }
+
+                    // Test layout-phase re-install hooks all remaining fields
+                    MobileBlockFieldDialog.installOnContainer(null, null, card);
+                    for(TextField tf : rebuilt){
+                        assertTrue(MobileBlockFieldDialog.isFieldHooked(tf),
+                            "prop14: post-layout re-install must hook all rebuilt fields (trial " + trial + ")");
+                    }
+                }
+                card.remove();
+                totalChecks++;
+            }
+        }finally{
+            Vars.mobile = prevMobile;
+        }
     }
 
     private static void assertTrue(boolean cond, String msg){
