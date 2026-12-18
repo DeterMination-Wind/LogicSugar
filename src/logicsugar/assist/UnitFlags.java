@@ -51,6 +51,7 @@ public final class UnitFlags{
         Color.valueOf("aeea00")
     };
     private static final Map<Double, Color> flagColors = new HashMap<>();
+    private static final Color overflowColor = new Color(1f, 1f, 1f, 1f);
     private static final Random random = new Random();
     private static int nextPreferredColor;
     static final float layer = Layer.overlayUI;
@@ -88,25 +89,32 @@ public final class UnitFlags{
         Core.camera.bounds(bounds);
         bounds.grow(tilesize * 8f);
 
-        Draw.z(layer);
-        float z = Drawf.text();
-
         Font font = Fonts.outline;
+        if(font == null) return;
+        float targetScale = 0.25f / Math.max(0.0001f, Scl.scl(1f));
+        if(!Float.isFinite(targetScale) || targetScale <= 0f) return;
+
+        float z = Drawf.text();
+        Draw.z(layer);
+
         boolean ints = font.usesIntegerPositions();
-        font.getData().setScale(0.25f / Scl.scl(1f));
-        font.setUseIntegerPositions(false);
-        font.setColor(color);
-        drawFont = font;
-        drawLine = font.getLineHeight();
+        float oldScaleX = font.getData().scaleX;
+        float oldScaleY = font.getData().scaleY;
+        try{
+            font.getData().setScale(targetScale);
+            font.setUseIntegerPositions(false);
+            font.setColor(color);
+            drawFont = font;
+            drawLine = font.getLineHeight();
 
-        Groups.unit.each(UnitFlags::drawUnit);
-
-        drawFont = null;
-
-        font.setUseIntegerPositions(ints);
-        font.getData().setScale(1f);
-        font.setColor(Color.white);
-        Draw.z(z);
+            Groups.unit.each(UnitFlags::drawUnit);
+        }finally{
+            drawFont = null;
+            font.setUseIntegerPositions(ints);
+            font.getData().setScale(oldScaleX, oldScaleY);
+            font.setColor(Color.white);
+            Draw.z(z);
+        }
     }
 
     private static void drawUnit(Unit unit){
@@ -126,6 +134,14 @@ public final class UnitFlags{
         Color existing = flagColors.get(flag);
         if(existing != null) return existing;
 
+        if(flagColors.size() >= 1024){
+            long bits = Double.doubleToLongBits(flag);
+            long hash = bits ^ (bits >>> 32);
+            float hue = ((hash & 0x7fffffffL) % 360L);
+            overflowColor.fromHsv(hue, 0.85f, 0.92f);
+            overflowColor.a = 1f;
+            return overflowColor;
+        }
         Color assigned = nextPreferredColor < preferredColors.length
             ? preferredColors[nextPreferredColor++] : randomColor();
         flagColors.put(flag, assigned);

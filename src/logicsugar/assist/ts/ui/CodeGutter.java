@@ -119,8 +119,9 @@ public class CodeGutter extends Element{
             float prevScaleY = font.getData().scaleY;
             font.getData().setScale(prevScaleX * GUTTER_FONT_RATIO, prevScaleY * GUTTER_FONT_RATIO);
             boolean prevMarkup = font.getData().markupEnabled;
+            Color fc = font.getColor();
+            float savedR = fc.r, savedG = fc.g, savedB = fc.b, savedA = fc.a;
             font.getData().markupEnabled = false;
-            Color saved = Tmp.c1.set(font.getColor());
             try{
                 float topPad = (codeArea.getStyle() != null && codeArea.getStyle().background != null)
                     ? codeArea.getStyle().background.getTopHeight() : Scl.scl(4f);
@@ -152,7 +153,7 @@ public class CodeGutter extends Element{
                     font.draw(Integer.toString(line1), x + width - numPadRight, drawY - textOffsetY, 0f, Align.right, false);
                 }
             }finally{
-                font.setColor(saved);
+                font.setColor(savedR, savedG, savedB, savedA);
                 font.getData().markupEnabled = prevMarkup;
                 font.getData().setScale(prevScaleX, prevScaleY);
                 if(scaled) codeArea.endScaledFont();

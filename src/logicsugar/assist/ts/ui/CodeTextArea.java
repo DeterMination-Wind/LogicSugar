@@ -1182,8 +1182,10 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     protected void drawText(Font font, float x, float y){
         firstLineShowing = 0;
         boolean prevMarkup = font.getData().markupEnabled;
+        Color fc = font.getColor();
+        float savedR = fc.r, savedG = fc.g, savedB = fc.b, savedA = fc.a;
         font.getData().markupEnabled = false;
-        Color savedFontColor = Tmp.c1.set(font.getColor());
+        try{
         float lh = getLineHeight();
         float glyphH = font.getLineHeight();
         float textOffsetY = (lh - glyphH) * 0.5f;
@@ -1380,8 +1382,11 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             }
         }
 
-        font.setColor(savedFontColor);
-        font.getData().markupEnabled = prevMarkup;
+        }finally{
+            font.setColor(savedR, savedG, savedB, savedA);
+            font.getData().markupEnabled = prevMarkup;
+            Draw.color();
+        }
     }
 
     private void drawTokenSpan(Font font, String src, float x, float lineY, int lineStart, int start, int end){

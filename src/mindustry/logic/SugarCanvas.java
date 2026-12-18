@@ -76,6 +76,7 @@ public class SugarCanvas extends LCanvas{
     private final EscapePreview escapePreview = new EscapePreview();
     private final AutocompleteController autocomplete = new AutocompleteController();
     private final arc.math.Mat savedTrans = new arc.math.Mat();
+    private final arc.math.Mat identityTrans = new arc.math.Mat();
     /** Active processor executor for symbol autocomplete (null in library sessions). */
     public LExecutor activeExecutor;
 
@@ -194,10 +195,13 @@ public class SugarCanvas extends LCanvas{
         JumpLineColor.patchAllCurves(this);
         if(!BoxSelect.isSelecting() && !BoxSelect.isDragging()){
             savedTrans.set(Draw.trans());
-            Draw.trans().idt();
-            BoxSelect.drawHighlights(this);
-            BoxSelect.drawColorScrollbar(this);
-            Draw.trans(savedTrans);
+            Draw.trans(identityTrans.idt());
+            try{
+                BoxSelect.drawHighlights(this);
+                BoxSelect.drawColorScrollbar(this);
+            }finally{
+                Draw.trans(savedTrans);
+            }
         }
     }
 

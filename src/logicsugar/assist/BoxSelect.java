@@ -1940,10 +1940,13 @@ public class BoxSelect{
         if(dragInsertPos < 0) return;
         Mat oldTrans = tmpMat.set(Draw.trans());
         Draw.trans(tmpMat2.idt());
-        Draw.reset();
-        Tex.pane.draw(indicatorX, indicatorY, indicatorW, indicatorH);
-        Draw.reset();
-        Draw.trans(oldTrans);
+        try{
+            Draw.reset();
+            Tex.pane.draw(indicatorX, indicatorY, indicatorW, indicatorH);
+        }finally{
+            Draw.reset();
+            Draw.trans(oldTrans);
+        }
     }
 
     private static void drawInsertIndicator(LCanvas canvas){
