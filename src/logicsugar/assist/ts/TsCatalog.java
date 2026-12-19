@@ -1,9 +1,12 @@
 package logicsugar.assist.ts;
 
+import logicsugar.assist.LiteralParse;
 import logicsugar.assist.expr.SugarConstants;
 import arc.Core;
 import mindustry.Vars;
+import mindustry.core.ContentLoader;
 import mindustry.ctype.ContentType;
+import mindustry.ctype.UnlockableContent;
 import mindustry.logic.ConditionOp;
 import mindustry.logic.CutsceneAction;
 import mindustry.logic.FetchType;
@@ -22,7 +25,6 @@ import mindustry.logic.TileLayer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -177,8 +179,7 @@ public final class TsCatalog{
     private static List<String> sensorProps;
     private static Set<String> sensorPropSet;
     private static List<String> compileConstants;
-    private static volatile List<ContentEntry> cachedContentEntries;
-    private static volatile Map<String, ContentEntry> cachedContentByName;
+    private static volatile ContentCache cachedContent;
 
     public static final class ContentEntry{
         public final String atName;
@@ -191,6 +192,11 @@ public final class TsCatalog{
             this.typeTag = typeTag;
             this.localizedName = localizedName == null ? "" : localizedName;
             this.categoryZh = categoryZh == null ? "" : categoryZh;
+        }
+
+        // Unit/building payloads accept unit and block content. Units can also sense status duration.
+        public boolean isPatchSensor(){
+            return isDataPatchName(atName) && !"weather".equals(typeTag);
         }
     }
 
@@ -444,7 +450,7 @@ public final class TsCatalog{
         "nitrogen", "cyanogen", "ozone", "hydrogen"
     )));
 
-    /** Returns true if {@code name} is an item/liquid content sensor rather than a built-in LAccess enum. */
+    /** A content operand for sensor, distinct from a built-in LAccess enum. */
     public static boolean isContentSensorOnly(String name){
         if(sensorPropSet == null) sensorProperties();
         if(name == null) return false;
@@ -458,6 +464,10 @@ public final class TsCatalog{
         if(name == null) return false;
         String clean = name.startsWith("@") ? name.substring(1) : name;
         if(sensorPropSet.contains(clean)) return true;
+        if(isDataPatchName(clean)){
+            ContentEntry entry = lookupContent(clean);
+            return entry != null && entry.isPatchSensor();
+        }
         if(VANILLA_CONTENT_SENSORS.contains(clean)) return true;
         try{
             if(Vars.content != null){
@@ -492,22 +502,52 @@ public final class TsCatalog{
         return false;
     }
 
-    /** Returns all loaded Mindustry content entries (items, liquids, units, floors, ores, walls, blocks) as @-constants. */
+    /** Current map content, indexed by mlog name (including the status- namespace). */
     public static List<ContentEntry> allContentEntries(){
-        ensureContentCache();
-        return cachedContentEntries != null ? cachedContentEntries : Collections.<ContentEntry>emptyList();
+        ContentCache cache = contentCache();
+        return cache == null ? Collections.emptyList() : cache.entries;
     }
 
-    /** Looks up a Mindustry content entry by name (with or without leading '@'). */
+    public static List<ContentEntry> patchSensors(){
+        ContentCache cache = contentCache();
+        return cache == null ? Collections.emptyList() : cache.patchSensors;
+    }
+
     public static ContentEntry lookupContent(String nameOrAt){
         if(nameOrAt == null || nameOrAt.isEmpty()) return null;
-        ensureContentCache();
-        if(cachedContentByName == null) return null;
-        String key = nameOrAt.startsWith("@") ? nameOrAt.substring(1) : nameOrAt;
-        return cachedContentByName.get(key);
+        ContentCache cache = contentCache();
+        if(cache == null) return null;
+        return cache.byName.get(nameOrAt.startsWith("@") ? nameOrAt.substring(1) : nameOrAt);
     }
 
-    private static java.util.Locale cachedContentLocale;
+    public static boolean isDataPatchName(String name){
+        return name != null && hasPatchPrefix(name, name.startsWith("@") ? 1 : 0);
+    }
+
+    private static boolean hasPatchPrefix(String source, int pos){
+        return source.startsWith("dp-", pos) || source.startsWith("status-dp-", pos);
+    }
+
+    /** Shared by Expr and code view. Bare names are only valid as live sensor members.
+     * Explicit constants stay intact even when editing a program outside its original map. */
+    public static int dataPatchEnd(String source, int start){
+        int end = LiteralParse.dataPatchNameEnd(source, start);
+        if(end == start) return start;
+        // An explicit constant copied from another map must not become subtraction just
+        // because this map happens to register a shorter name.
+        if(source.charAt(start) == '@') return end;
+        // Only bare members allow compact numeric subtraction. Prefer the longest match.
+        int candidate = end;
+        while(candidate > start){
+            ContentEntry entry = lookupContent(source.substring(start, candidate));
+            if(entry != null) return entry.isPatchSensor() ? candidate : start;
+            int beforeDigits = candidate;
+            while(beforeDigits > start && Character.isDigit(source.charAt(beforeDigits - 1))) beforeDigits--;
+            if(beforeDigits == candidate || beforeDigits <= start || source.charAt(beforeDigits - 1) != '-') break;
+            candidate = beforeDigits - 1;
+        }
+        return start;
+    }
 
     private static String bundleContentName(String bundlePrefix, String name, String fallback){
         try{
@@ -520,77 +560,96 @@ public final class TsCatalog{
         return fallback == null ? "" : fallback;
     }
 
-    private static void ensureContentCache(){
-        java.util.Locale curLocale = null;
-        try{
-            if(Core.bundle != null) curLocale = Core.bundle.getLocale();
-        }catch(Throwable ignored){
-        }
-        boolean localeChanged = curLocale != null && !curLocale.equals(cachedContentLocale);
-        if(cachedContentEntries != null && !cachedContentEntries.isEmpty() && !localeChanged) return;
-        try{
-            if(Vars.content == null) return;
-            List<ContentEntry> list = new ArrayList<>();
-            Map<String, ContentEntry> byName = new HashMap<>();
+    private static final ContentType[] CATALOG_TYPES = {
+        ContentType.item, ContentType.liquid, ContentType.unit, ContentType.block,
+        ContentType.status, ContentType.weather
+    };
 
-            if(Vars.content.items() != null){
-                for(mindustry.type.Item item : Vars.content.items()){
-                    if(item == null || item.name == null || item.name.isEmpty()) continue;
-                    String loc = bundleContentName("item", item.name, item.localizedName);
-                    ContentEntry e = new ContentEntry("@" + item.name, "item", loc, "物品");
-                    list.add(e);
-                    byName.put(item.name, e);
-                }
+    private static ContentCache contentCache(){
+        ContentLoader loader = Vars.content;
+        if(loader == null) return null;
+        java.util.Locale locale = Core.bundle == null ? null : Core.bundle.getLocale();
+        ContentCache cache = cachedContent;
+        if(cache == null || !cache.matches(loader, locale)){
+            cache = new ContentCache(loader, locale);
+            cachedContent = cache;
+        }
+        return cache;
+    }
+
+    // DataPatcher.apply appends in place. Unapply restores a different ContentLoader, even
+    // when the next map adds exactly as many entries. Publish both indexes as one snapshot.
+    private static final class ContentCache{
+        final java.lang.ref.WeakReference<ContentLoader> owner;
+        final java.util.Locale locale;
+        final int[] sizes = new int[CATALOG_TYPES.length];
+        final List<ContentEntry> entries, patchSensors;
+        final Map<String, ContentEntry> byName = new LinkedHashMap<>();
+
+        boolean matches(ContentLoader loader, java.util.Locale currentLocale){
+            if(owner.get() != loader || !java.util.Objects.equals(locale, currentLocale)) return false;
+            for(int i = 0; i < CATALOG_TYPES.length; i++){
+                if(sizes[i] != loader.getBy(CATALOG_TYPES[i]).size) return false;
             }
-            if(Vars.content.liquids() != null){
-                for(mindustry.type.Liquid liq : Vars.content.liquids()){
-                    if(liq == null || liq.name == null || liq.name.isEmpty()) continue;
-                    String loc = bundleContentName("liquid", liq.name, liq.localizedName);
-                    ContentEntry e = new ContentEntry("@" + liq.name, "liquid", loc, "液体");
-                    list.add(e);
-                    byName.put(liq.name, e);
-                }
-            }
-            if(Vars.content.units() != null){
-                for(mindustry.type.UnitType ut : Vars.content.units()){
-                    if(ut == null || ut.name == null || ut.name.isEmpty()) continue;
-                    String loc = bundleContentName("unit", ut.name, ut.localizedName);
-                    ContentEntry e = new ContentEntry("@" + ut.name, "unit", loc, "单位");
-                    list.add(e);
-                    byName.put(ut.name, e);
-                }
-            }
-            if(Vars.content.blocks() != null){
-                for(mindustry.world.Block blk : Vars.content.blocks()){
-                    if(blk == null || blk.name == null || blk.name.isEmpty()) continue;
-                    String tag;
-                    String catZh;
-                    if(blk instanceof mindustry.world.blocks.environment.OreBlock){
-                        tag = "ore";
-                        catZh = "矿石";
-                    }else if(blk instanceof mindustry.world.blocks.environment.Floor){
-                        tag = "floor";
-                        catZh = "地板";
-                    }else if(blk instanceof mindustry.world.blocks.environment.StaticWall
-                        || blk instanceof mindustry.world.blocks.defense.Wall){
-                        tag = "wall";
-                        catZh = "墙体";
-                    }else{
-                        tag = "block";
-                        catZh = "方块";
+            return true;
+        }
+
+        ContentCache(ContentLoader loader, java.util.Locale locale){
+            this.owner = new java.lang.ref.WeakReference<>(loader);
+            this.locale = locale;
+            for(int i = 0; i < CATALOG_TYPES.length; i++){
+                ContentType type = CATALOG_TYPES[i];
+                var contents = loader.<UnlockableContent>getBy(type);
+                sizes[i] = contents.size;
+                for(int j = 0; j < sizes[i]; j++){
+                    UnlockableContent content = contents.get(j);
+                    if(content == null || content.name == null || content.name.isEmpty()) continue;
+                    String key = type == ContentType.status ? "status-" + content.name : content.name;
+                    // v160.4 registers patch statuses as @dp-... while v160.7+ uses
+                    // @status-dp-... . Resolve by object identity so a same-named item cannot win.
+                    if(Vars.logicVars != null){
+                        var registered = Vars.logicVars.get("@" + key);
+                        if(type == ContentType.status && content.name.startsWith("dp-") && registered == null){
+                            var legacy = Vars.logicVars.get("@" + content.name);
+                            if(legacy != null && legacy.objval == content){
+                                key = content.name;
+                                registered = legacy;
+                            }
+                        }
+                        if(registered != null && registered.objval != content) continue;
+                        if(registered == null && content.isPatchContent()) continue;
                     }
-                    String loc = bundleContentName("block", blk.name, blk.localizedName);
-                    ContentEntry e = new ContentEntry("@" + blk.name, tag, loc, catZh);
-                    list.add(e);
-                    byName.put(blk.name, e);
+                    String atName = "@" + key;
+                    String tag = type.name();
+                    String category = switch(type){
+                        case item -> "物品";
+                        case liquid -> "液体";
+                        case unit -> "单位";
+                        case status -> "状态效果";
+                        case weather -> "天气";
+                        default -> "方块";
+                    };
+                    if(content instanceof mindustry.world.blocks.environment.OreBlock){
+                        tag = "ore";
+                        category = "矿石";
+                    }else if(content instanceof mindustry.world.blocks.environment.Floor){
+                        tag = "floor";
+                        category = "地板";
+                    }else if(content instanceof mindustry.world.blocks.environment.StaticWall
+                        || content instanceof mindustry.world.blocks.defense.Wall){
+                        tag = "wall";
+                        category = "墙体";
+                    }
+                    String loc = bundleContentName(type.name(), content.name, content.localizedName);
+                    byName.putIfAbsent(key, new ContentEntry(atName, tag, loc, category));
                 }
             }
-            if(!list.isEmpty()){
-                cachedContentEntries = Collections.unmodifiableList(list);
-                cachedContentByName = Collections.unmodifiableMap(byName);
-                cachedContentLocale = curLocale;
+            entries = Collections.unmodifiableList(new ArrayList<>(byName.values()));
+            List<ContentEntry> sensors = new ArrayList<>();
+            for(ContentEntry entry : entries){
+                if(entry.isPatchSensor()) sensors.add(entry);
             }
-        }catch(Throwable ignored){
+            patchSensors = Collections.unmodifiableList(sensors);
         }
     }
 

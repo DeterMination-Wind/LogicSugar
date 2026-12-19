@@ -1,5 +1,6 @@
 package logicsugar.assist;
 
+import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprStatement;
 import mindustry.logic.SugarStatements;
 
@@ -282,6 +283,12 @@ public final class SymbolRefactor{
                 int end = skipQuoted(expr, i);
                 out.append(expr, i, end);
                 i = end;
+                continue;
+            }
+            int patchEnd = ExprCompiler.dataPatchOperandEnd(expr, i);
+            if(patchEnd > i){
+                out.append(expr, i, patchEnd);
+                i = patchEnd;
                 continue;
             }
             if(c == '@'){

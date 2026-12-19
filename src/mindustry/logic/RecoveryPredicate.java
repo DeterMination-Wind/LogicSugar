@@ -1,5 +1,7 @@
 package mindustry.logic;
 
+import logicsugar.assist.LiteralParse;
+
 import java.util.Objects;
 import java.util.Optional;
 
@@ -415,7 +417,8 @@ public final class RecoveryPredicate{
     }
 
     private static boolean validValue(String value){
-        return value.matches("(?:[@A-Za-z_][@A-Za-z0-9_.]*|[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))");
+        return LiteralParse.isDataPatchConstant(value)
+            || value.matches("(?:[@A-Za-z_][@A-Za-z0-9_.]*|[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))");
     }
 
     /** Returns an exact operation inverse, or empty for strictEqual/unknown operations. */
@@ -509,7 +512,7 @@ public final class RecoveryPredicate{
     }
 
     private static String valueText(String value){
-        if(value.matches("[@A-Za-z_][@A-Za-z0-9_]*")
+        if(LiteralParse.isDataPatchConstant(value) || value.matches("[@A-Za-z_][@A-Za-z0-9_]*")
             || value.matches("[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)")
             || value.startsWith("\"") && value.endsWith("\"")
             || value.startsWith("(") && value.endsWith(")")) return value;

@@ -5,6 +5,7 @@ import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.SugarConstants;
 import mindustry.Vars;
 import mindustry.ctype.ContentType;
+import logicsugar.assist.ts.TsCatalog;
 import mindustry.logic.LAccess;
 import mindustry.logic.LStatement;
 import mindustry.logic.LStatements;
@@ -283,6 +284,7 @@ public final class BlockFieldValidator{
     }
 
     private static boolean isKnownAtSymbol(String token){
+        if(TsCatalog.isDataPatchName(token)) return TsCatalog.isKnownAtSymbol(token);
         if(KNOWN_BUILTINS.contains(token)) return true;
         String bare = token.substring(1);
         for(LAccess acc : LAccess.all){

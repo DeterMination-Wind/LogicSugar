@@ -1588,6 +1588,11 @@ public final class SugarFunctions{
                 }
                 continue;
             }
+            int patchEnd = ExprCompiler.dataPatchOperandEnd(expr, i);
+            if(patchEnd > i){
+                i = patchEnd;
+                continue;
+            }
             if(c == '_' || Character.isLetter(c)){
                 int start = i++;
                 while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
@@ -1805,7 +1810,12 @@ public final class SugarFunctions{
         int i = 0;
         while(i < expr.length()){
             char c = expr.charAt(i);
-            if(c == '"'){
+            int patchEnd = ExprCompiler.dataPatchOperandEnd(expr, i);
+            if(patchEnd > i){
+                // A parameter named ore must not rewrite the ore segment in @dp-ore.
+                out.append(expr, i, patchEnd);
+                i = patchEnd;
+            }else if(c == '"'){
                 // string literals are copied verbatim: identifiers inside them must not be rewritten
                 int end = expr.indexOf('"', i + 1);
                 if(end == -1){

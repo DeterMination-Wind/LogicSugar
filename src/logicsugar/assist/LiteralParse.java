@@ -15,6 +15,27 @@ public final class LiteralParse{
         return true;
     }
 
+    /** Name end for a v160 data patch token, independent of the currently loaded map. */
+    public static int dataPatchNameEnd(String source, int start){
+        int name = source.startsWith("@", start) ? start + 1 : start;
+        int first;
+        if(source.startsWith("dp-", name)) first = name + "dp-".length();
+        else if(source.startsWith("status-dp-", name)) first = name + "status-dp-".length();
+        else return start;
+        int end = first;
+        while(end < source.length()){
+            char c = source.charAt(end);
+            if(c != '-' && c != '_' && !Character.isLetterOrDigit(c)) break;
+            end++;
+        }
+        while(end > first && source.charAt(end - 1) == '-') end--;
+        return end > first ? end : start;
+    }
+
+    public static boolean isDataPatchConstant(String value){
+        return value.startsWith("@") && dataPatchNameEnd(value, 0) == value.length();
+    }
+
     /** Parses a plain decimal integer literal (optional leading '-'); returns null on failure. */
     public static Long parseIntLiteral(String token){
         if(token == null) return null;

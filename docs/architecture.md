@@ -321,6 +321,12 @@ Sugar 卡片不再全部挤在原版 Flow Control 里：
 
 本分支运行口径是 Mindustry v160.1（`mod.json` 的 `minGameVersion`）；本节记录上游 v160 的 Logic 相关改动及本分支的兼容策略。默认 Gradle 依赖仍是工作区 `../Mindustry-master/desktop/build/libs/Mindustry.jar`，也可用 `-PmindustryJar=<path>` 指定另一份 API 包。每条给出上游变化、对 LogicSugar 的影响与适配动作；涉及 `mindustry.logic.*` 的成员访问以代码与[模块 AGENTS](../src/mindustry/logic/AGENTS.md)为准；实现/命令事实以代码、`build.gradle`、docs 为准，AGENTS 只约束代理行为与流程，发现文档过时同步修正。
 
+### 地图数据补丁的内容访问
+
+`TsCatalog` 从当前 `Vars.content` 收集物品、液体、单位、方块、状态和天气。补丁状态的逻辑名在 160.4 为 `@dp-名称`，160.7 和 160.8 为 `@status-dp-名称`。按 `Vars.logicVars` 中的对象身份选择已注册名称并排除冲突，不改写用户已有的显式引用。补全条目、名称索引和可感知的补丁内容使用同一份缓存。原版 `DataPatcher.apply` 会向加载器追加内容，`unapply` 会换回副本。加载器身份、六类内容数量或语言变化时重建索引，因此条目数量相同的两张地图也能切换。
+
+`LiteralParse` 识别数据补丁名称，供短路条件和恢复谓词使用。`TsCatalog.dataPatchEnd` 在 Expr 和代码视图中区分成员、显式常量及数字减法。函数展开和重命名使用同一词法边界，避免把名称的一段当作局部变量。生成的程序只使用原版操作数与指令，世界处理器权限不变。
+
 ### 内存对象存储（上游 #12459，fac33d08d）
 
 - **上游变化**：`MemoryBlock` 改为双数组（数字数组 + 对象数组 + 哨兵），logic 的 `read` / `write` 可存取对象（单位、方块等）；存档经 `TypeIO.writeObject` 序列化并带 version 迁移（旧存档全按数字读回）。**行为变化：越界 `read` 从返回 NaN 改为返回 null**。2026-09-09 的 Anuken/Mindustry master 已落地：`MemoryBuild.read` 越界走 `output.setobj(null)`。

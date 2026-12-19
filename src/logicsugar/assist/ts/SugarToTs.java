@@ -983,6 +983,25 @@ public final class SugarToTs{
                 writeLine("setblock." + get(tok, 1, "block") + "(" + get(tok, 2, "@air") + ", " + get(tok, 3, "0") + ", " + get(tok, 4, "0") + ", " + get(tok, 5, "@derelict") + ", " + get(tok, 6, "0") + ");", sugarIdx);
                 return;
             }
+            case "status":
+            case "weatherset": {
+                int count = "status".equals(op) ? 4 : 2;
+                if(tok.size() != count + 1 || !allSafeAtoms(tok, 1, tok.size())
+                    || ("status".equals(op) && !tok.get(2).startsWith("@"))){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
+                writeStmt(op + "(" + String.join(", ", tok.subList(1, tok.size())) + ")", sugarIdx);
+                return;
+            }
+            case "weathersense": {
+                if(tok.size() != 3 || !isSafeDeclTarget(tok.get(1)) || !isSafeCodeAtom(tok.get(2))){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
+                writeStmt(assignPrefix(tok.get(1)) + "weathersense(" + tok.get(2) + ")", sugarIdx);
+                return;
+            }
             case "setrate": {
                 if(!isSafeCodeAtom(get(tok, 1, "10"))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("setrate(" + get(tok, 1, "10") + ");", sugarIdx);

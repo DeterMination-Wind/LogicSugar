@@ -191,6 +191,10 @@ public final class TsScopeIndex{
         if(expr instanceof TsAst.BoolLit) return "boolean";
         if(expr instanceof TsAst.ColorLit) return "color";
         if(expr instanceof TsAst.AtIdentExpr at){
+            if(TsCatalog.isDataPatchName(at.name)){
+                TsCatalog.ContentEntry entry = TsCatalog.lookupContent(at.name);
+                if(entry != null) return "unit".equals(entry.typeTag) ? "UnitType" : "content";
+            }
             if("@unit".equals(at.name)) return "unit";
             if("@this".equals(at.name)) return "building";
             if("@thisx".equals(at.name) || "@thisy".equals(at.name) || "@counter".equals(at.name)
@@ -202,6 +206,7 @@ public final class TsScopeIndex{
             return s != null ? s.typeName : "any";
         }
         if(expr instanceof TsAst.MemberExpr mem){
+            if(TsCatalog.isDataPatchName(mem.member) && TsCatalog.isSensorProperty(mem.member)) return "number";
             String ownerType = inferExprType(mem.object);
             String sub = MindustryJavaApi.resolveMemberType(ownerType, mem.member);
             if(sub != null) return normalizeType(sub);

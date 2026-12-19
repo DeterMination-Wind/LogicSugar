@@ -2,6 +2,7 @@ package logicsugar.assist.expr;
 
 import arc.struct.Seq;
 import logicsugar.LogicSugarMod;
+import logicsugar.assist.SymbolRefactor;
 import mindustry.Vars;
 import mindustry.logic.GlobalVars;
 import mindustry.logic.LAssembler;
@@ -9,9 +10,11 @@ import mindustry.logic.LStatement;
 import mindustry.logic.LStatements;
 import mindustry.logic.LStatements.SetStatement;
 import mindustry.logic.SugarCompiler;
+import mindustry.logic.SugarFunctions;
 import mindustry.logic.SugarStatements;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -52,6 +55,7 @@ public class ExprCardSelfTest{
         everyChainLineHasAStatement();
         unknownRawLineIsReported();
         singleLineCardsCarryTheMarker();
+        dataPatchOperandsRoundTrip();
         markerRoundTripsThroughTextImport();
         markerSurvivesTextRewrites();
         carrierRoundTripKeepsTheCard();
@@ -109,6 +113,38 @@ public class ExprCardSelfTest{
         ExprTextImport.applyToStatements(bareStatements, barePlan);
         check(bareStatements.get(0) instanceof ExprStatement bareCard && bareCard.expr.equals("a + b"),
             "the pass-through path did not restore the card");
+    }
+
+    /** 蓝图可能在没有加载对应地图时打开。保留原版常量，未知的内容传感器保持原版语句。 */
+    private static void dataPatchOperandsRoundTrip(){
+        for(String name : new String[]{"@dp-blue-drone", "@status-dp-deep-frost"}){
+            String written = writeOf("x", name);
+            check(written.equals("set x " + name + "\n" + ExprStatement.cardMarkerPrefix + "x \"" + name + "\""),
+                "data patch constant was not preserved as a single object: " + written);
+            check(ExprHook.isChainLine(ExprHook.toStatements(ExprCompiler.compile("x", "foo(" + name + ")")).get(0)),
+                "a data patch argument must not interrupt the expression chain: " + name);
+        }
+        String program = "sensor _0 @unit @type\nop equal x _0 @dp-blue-drone";
+        check(writeOf("x", "@unit.type == @dp-blue-drone").equals(program), "data patch comparison");
+        check(ExprFoldHarness.bodyOf(program).equals("x = @unit.type==@dp-blue-drone"), "data patch fold");
+        String unknown = "sensor _0 vault1 @dp-missing\nop mul n _0 2";
+        check(ExprFoldHarness.bodyOf(unknown).equals(unknown), "unloaded content sensor must stay vanilla");
+
+        check(instructionText(writeOf("x", "dp-ore")).equals("op sub x dp ore"), "bare dp subtraction");
+        check(instructionText(writeOf("x", "@unit-1")).equals("op sub x @unit 1"), "@unit subtraction");
+        check(instructionText(writeOf("x", "a-b")).equals("op sub x a b"), "variable subtraction");
+        List<ExprCompiler.Line> ops = ExprCompiler.compile("x", "@dp-ore - n");
+        check(text(ops).equals("op sub x @dp-ore n"), "explicit data patch subtraction");
+        check(ExprCompiler.rebuild(ops).equals("@dp-ore - n"), "rebuilt subtraction must stay unambiguous");
+        check(!ExprCompiler.verifyArrayFold(ops, "x", "@dp-ore-n", null), "ambiguous data patch fold accepted");
+
+        String expr = "ore == @dp-blue-ore || dp-ore == @status-dp-ore";
+        String renamed = "n == @dp-blue-ore || dp-n == @status-dp-ore";
+        check(renamed.equals(SugarFunctions.rewriteExpression(expr, Collections.singletonMap("ore", "n"))),
+            "library parameter mangling rewrote a patch constant or missed a subtraction");
+        SymbolRefactor.RenameResult rename = SymbolRefactor.renameSymbol("x = " + expr, "ore", "n");
+        check(rename.replacements() == 2 && rename.updatedSource().equals("x = " + renamed),
+            "symbol refactor changed a patch constant or missed a subtraction: " + rename.updatedSource());
     }
 
     /** 用户从调色板拖出的默认卡（result = 0）：必须保留卡片，不能被展开成 set/op 积木。 */

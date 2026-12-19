@@ -113,6 +113,21 @@ ucontrol.approach(@thisx, @thisy, 8)
 
 ![Compiled vanilla mlog preview](../images/v6.0.0/en/07_mlog_preview.png)
 
+### Access map data patch content
+
+On a map with a data patch, type `@dp-` in code view or a block field to find items, liquids, blocks, unit types and weather. For status effects, type `@status-dp-` on 160.7 and 160.8, or `@dp-` on 160.4. You can also search by typing `@` followed by a localized name. Completion inserts the internal name used by the game.
+
+This example assumes the map adds an item called `ore`, a liquid called `brine`, a unit type called `drone` and a status called `frost`. Link the vault and tank, bind a unit and substitute the names offered on your map.
+
+```ts
+let ore = vault1.@dp-ore;
+let brine = tank1.dp-brine;
+let isDrone = @unit.type == @dp-drone;
+let seconds = @unit.@status-dp-frost;
+```
+
+On a unit that carries payloads, `@unit.dp-drone` counts drones in its payload. Use the `@unit.type` comparison above to check the bound unit’s type. A world processor can check weather with `let active = weathersense(@dp-dust);`. A shared schematic needs the same content on the destination map.
+
 ### Common Pitfalls
 
 - **Switching back to Blocks with errors**: The editor will never silently wipe your blocks—if there is a syntax/semantic error, it prompts you either to stay and fix it or explicitly discard code edits.

@@ -182,8 +182,7 @@ public class ExprHook{
             if(expr == null) return null;
             dest = ExprCompiler.lineDest(last);
         }
-        // 折回安全门：数组/矩阵/span/数据模块反向层（容器 getter 等）的折回结果重新编译后
-        // 必须与原链指令流逐行一致，否则保持原样（宁可少折回也不能折错；链内没有任何折回时该门恒通过）。
+        // 数组、容器 getter 或数据补丁引用的折回结果重编译后必须与原链逐行一致。
         if(!ExprCompiler.verifyArrayFold(ops, dest, expr, ExprStatement.functionChecker())) return null;
         return new Plan(dest, expr);
     }
@@ -259,7 +258,7 @@ public class ExprHook{
         }
         if(st instanceof SensorStatement sensor){
             // sensor 语句也可入链：sensor _0 unit @health + op mul x _0 2
-            // → unit.health * 2。仅折叠 type 为 @LAccess 常量的 sensor
+            // → unit.health * 2。仅折叠 type 为 @LAccess 或已加载的可感知数据补丁常量的 sensor
             // （变量 type 是动态属性传感，语义上不等价于成员访问）。
             if(!sensor.type.startsWith("@") || ExprCompiler.resolveMember(sensor.type) == null){
                 return ChainStep.NONE;
@@ -303,7 +302,7 @@ public class ExprHook{
 
     // ===== 展开：ExprStatement → op 链 =====
 
-    /** 语句能否作为表达式链的节点：op 语句、type 为 @LAccess 常量的 sensor 语句、
+    /** 语句能否作为表达式链的节点：op 语句、type 为可解析成员常量的 sensor 语句、
      *  实参为纯值的 funccall 语句、memory 命中数组/span/结构注册表的 read/write 语句、
      *  span 前导段 select，以及编译产物里的生成式越界检查行（链内透明元素，折叠时一并移除）。
      *
@@ -408,8 +407,9 @@ public class ExprHook{
             for(String arg : args.split(",")){
                 String value = arg.trim();
                 // 纯值：temp / 变量 / 数字（操作符、括号、空格都拒绝）；
-                // '-' 仅对负数字面量放行，否则 a-b 折叠进 foo(a-b) 会静默变成减法
+                // '-' 只允许出现在完整的数据补丁常量或负数中，避免 a-b 折回后变成减法。
                 if(value.isEmpty()) return false;
+                if(ExprCompiler.dataPatchOperandEnd(value, 0) == value.length()) continue;
                 boolean negativeNumber = value.matches("-\\d+(\\.\\d+)?");
                 for(int i = 0; i < value.length(); i++){
                     char c = value.charAt(i);

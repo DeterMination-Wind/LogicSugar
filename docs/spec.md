@@ -31,6 +31,7 @@
 | --- | --- | --- |
 | 数据声明 / 函数标识符 | `[A-Za-z_][A-Za-z0-9_]*` | 由 `LiteralParse` 校验；禁止以保留前缀开头 |
 | Expr 标识符 | `@?[A-Za-z_][A-Za-z0-9_]*` | 允许 `@health`、`@unit`、`@counter`、`@__AIR__` 等 |
+| 地图数据补丁常量 | `@dp-<名称>`、`@status-dp-<名称>` | 用于 Expr、代码视图和 `exprsc` 的值位置。名称可含字母、汉字、数字、下划线和连字符，区分大小写 |
 | `exprsc` 值 token | 带引号字符串 / `[-+]?(?:\d+(?:\.\d*)?\|\.\d+)` / `[@A-Za-z_][@A-Za-z0-9_.]*` | 仅接受已求值操作数，不嵌套算术或函数调用 |
 | 空槽占位符 | `~` | 用于定长线格式卡片的空字段，防止 `LParser` 静态 token 数组串行污染 |
 
@@ -148,6 +149,9 @@ LogicSugar **不提供通用 `foreach` 语句**；单位控制由四张专用语
 
 - **Record 成员**：若基底已声明为 `record`，`p.f` 读/写均直接编译为 `set` 读写 `p_f`；访问未声明字段报错。
 - **Sensor 属性**：非 `record` 基底的 `obj.prop` 或 `obj.@prop`（大小写不敏感）查 `LAccess.senseable`（特权处理器额外含 `LAccess.senseablePrivileged`），编译为 `sensor <tmp> obj @<canonical>`。
+- **地图数据补丁**的物品、液体、方块、单位、天气由 `@dp-名称` 引用，状态效果使用游戏实际注册的逻辑名（160.7、160.8 为 `@status-dp-名称`，160.4 为 `@dp-名称`）。常量可用于比较、赋值和实参。只有地图加载了对应内容时，游戏才能解析出实际对象。原版 `lookup` 的数字 ID 表保持不变。
+- **补丁成员读取**使用当前地图的逻辑名，点后的 `@` 可省略。`vault1.dp-ore` 生成 `sensor <tmp> vault1 @dp-ore`。物品和液体可读库存，方块与单位可读载荷，`@unit.status-dp-frost` 读取状态剩余秒数。可读取的值取决于原版目标类型。天气交给世界处理器的 `weathersense` / `weatherset`。
+- 显式常量中的连字符始终属于名称。省略成员前的 `@` 时，优先识别已加载的完整名称。例如 `vault1.dp-ore-2` 优先读取名为 `dp-ore-2` 的物品。要减去 2，写成 `vault1.dp-ore - 2`。普通表达式 `dp-ore` 仍表示两个变量相减。
 - **单位分类内建**：`unit_family(u)`、`unit_tier(u)`、`unit_planet(u)` 按 v160 `logicids.dat`（0..55）无分支展开，未知/模组单位或 `null` 返回 `0`。
 - **只读 Getter 方法糖与下标糖**（大小写不敏感；所有数据结构下标糖均只读，赋值报编译错误）：
   - `list`：`l[i]` / `l.get(i)` / `l.at(i)`、`l.find(v)` / `l.indexOf(v)`、`l.size()` / `l.length()` / `l.count()`

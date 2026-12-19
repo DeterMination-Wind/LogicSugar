@@ -263,6 +263,8 @@ read/write/matrix 三种形态。
   （`ExprHook.foldableChain` 对每条链都要求 `>= 2` 行，`read`/`write` 也不例外），展开只会把卡降级成普通块。
   `ExprStatement.write()` 两种形态写出的文本相同（`exprCardTest` 钉住相等）。
 
+含 `@dp-`、`@status-dp-` 或相应成员的表达式链在折回前也经过 `verifyArrayFold` 逐行重编译比对。还原减法时保留减号两侧的空格。若当前地图没有对应内容，无法确认的 `sensor` 链保留原版指令。显式常量可以在原地图之外保留原名。
+
 ### 标记
 
 持久化靠自描述标记 `# @ls-expr-card <dest> "<expr>"`（`ExprStatement.cardMarkerPrefix`）。它是注释：

@@ -92,6 +92,12 @@ public final class TsCaretContext{
             return new TsCaretContext(Mode.AT_SYMBOL, prefix, "", atPos, false);
         }
 
+        if(atScan > 0 && source.charAt(atScan - 1) == '.' && atScan < wordStart
+            && TsCatalog.isDataPatchName(source.substring(atScan, caret))){
+            return new TsCaretContext(Mode.MEMBER, source.substring(atScan, caret),
+                scanReceiverBeforeDot(source, atScan - 1), atScan, false);
+        }
+
         String prefix = source.substring(wordStart, caret);
 
         // Also scan backward across directly-adjacent '-' segments for hyphenated variable/building names

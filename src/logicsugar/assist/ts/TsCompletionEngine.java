@@ -33,7 +33,8 @@ public final class TsCompletionEngine{
         }
         if(typedChar == '-'){
             TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
-            return ctx.mode == TsCaretContext.Mode.AT_SYMBOL || ctx.hasHyphenPrefix();
+            return ctx.mode == TsCaretContext.Mode.AT_SYMBOL || ctx.hasHyphenPrefix()
+                || (ctx.mode == TsCaretContext.Mode.MEMBER && TsCatalog.isDataPatchName(ctx.prefix));
         }
         if(Character.isLetter(typedChar) || typedChar == '_'){
             TsCaretContext ctx = TsCaretContext.analyze(source, caretOffset, tokens);
@@ -171,6 +172,16 @@ public final class TsCompletionEngine{
             }
         }
 
+        for(TsCatalog.ContentEntry entry : TsCatalog.patchSensors()){
+            int score = patchSensorScore(entry, caret.prefix, resolvedType);
+            if(score < 0) continue;
+            String prop = entry.atName.substring(1);
+            if(!seen.add(prop)) continue;
+            out.add(new TsCompletionItem(prop, prop, "number", recv + "." + prop,
+                entry.atName + " (" + entry.typeTag + ")", TsCompletionItem.Kind.SENSOR,
+                caret.replaceStart, 0, score + 50));
+        }
+
         // 2. Classic Mindustry LAccess logic sensor properties (type-filtered for Unit / Building)
         for(String prop : MindustryJavaApi.sensorsForType(resolvedType, privileged)){
             int s = fuzzyScore(caret.prefix, prop);
@@ -179,6 +190,14 @@ public final class TsCompletionEngine{
             out.add(new TsCompletionItem(prop, prop, "sensor", recv + "." + prop,
                 "LAccess @" + prop, TsCompletionItem.Kind.SENSOR, caret.replaceStart, 0, s + 55));
         }
+    }
+
+    /** Match the same live sensor names and receiver constraints in Expr fields and code view. */
+    public static int patchSensorScore(TsCatalog.ContentEntry entry, String prefix, String receiverType){
+        if("unit".equals(receiverType) && "liquid".equals(entry.typeTag)) return -1;
+        if("building".equals(receiverType) && "status".equals(entry.typeTag)) return -1;
+        int score = fuzzyScore(prefix, entry.atName.substring(1));
+        return score >= 0 ? score : fuzzyScore(prefix, entry.localizedName);
     }
 
     private static final String[][] UNITPOOL_METHODS = {
@@ -271,7 +290,7 @@ public final class TsCompletionEngine{
         String q = caret.prefix;
         String qBare = q.startsWith("@") ? q.substring(1) : q;
 
-        // 1. Live Mindustry content (items, liquids, units, floors, ores, walls, blocks — including mods!)
+        // 1. Live Mindustry content, including mods and map data patches
         for(TsCatalog.ContentEntry entry : TsCatalog.allContentEntries()){
             int s = fuzzyScore(q, entry.atName);
             if(s < 0 && !qBare.isEmpty() && !entry.localizedName.isEmpty()){

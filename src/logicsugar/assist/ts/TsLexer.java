@@ -153,6 +153,12 @@ public final class TsLexer{
             // @ built-in identifier / sensor / content: @unit, @silicon-smelter, @"custom-item"
             if(c == '@'){
                 int start = i;
+                int patchEnd = TsCatalog.dataPatchEnd(src, start);
+                if(patchEnd > start){
+                    out.addToken(TsTokenBuffer.AT_IDENT, start, patchEnd);
+                    i = patchEnd;
+                    continue;
+                }
                 i++;
                 if(i < len && src.charAt(i) == '"'){
                     int startLine = out.lineCount;
@@ -245,6 +251,14 @@ public final class TsLexer{
             // Identifier / keyword / bool / null / type keyword
             if(isIdentStart(c)){
                 int start = i;
+                if(start > 0 && src.charAt(start - 1) == '.'){
+                    int patchEnd = TsCatalog.dataPatchEnd(src, start);
+                    if(patchEnd > start){
+                        out.addToken(TsTokenBuffer.IDENT, start, patchEnd);
+                        i = patchEnd;
+                        continue;
+                    }
+                }
                 i++;
                 while(i < len && isIdentPart(src.charAt(i))) i++;
                 int kind = classifyWord(src, start, i, language);

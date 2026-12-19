@@ -1,5 +1,7 @@
 package logicsugar.assist.autocomplete;
 
+import logicsugar.assist.ts.TsCatalog;
+
 /**
  * Pure headless lexer for the cursor position inside a TextField.
  *
@@ -68,7 +70,8 @@ public final class CaretContext{
             while(scan > 0 && (isIdentPart(text.charAt(scan - 1)) || text.charAt(scan - 1) == '-')){
                 scan--;
             }
-            if(scan < tokenStart && text.charAt(scan) == '@'){
+            if(scan < tokenStart && (text.charAt(scan) == '@'
+                || (scan > 0 && text.charAt(scan - 1) == '.' && TsCatalog.isDataPatchName(text.substring(scan, pos))))){
                 tokenStart = scan;
             }
         }

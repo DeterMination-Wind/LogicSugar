@@ -13,6 +13,7 @@ Big features grab headlines, but day-to-day productivity comes from the small th
 ## 2. IDE Tools, Onboarding & Safe Fallback
 
 - **Expr Autocomplete & Cached Instruction Budget** (`AutocompleteController`, `InstructionBudget`): Suggests declared variables, arrays, functions, and `@` built-ins as you type while keeping large canvases smooth.
+- **Map data patches** also work in Expr. For example, `left = vault1.dp-ore - 2` subtracts two from the item count. Put spaces around the minus to distinguish subtraction from an item name such as `dp-ore-2`. See the [code view tutorial](code-view.md).
 - **Program Diagnostics, Outline & Symbol Refactor** (`ProgramDiagnostics`, `ProgramOutline`, `SymbolRefactor`): Catches uninitialized `map`/`uset`/`chain` containers, undefined calls, and invalid concurrency blocks; lets you jump via Outline and rename symbols safely across the whole program.
 - **Starter Hints & Quick Reference Drawer** (`FirstAddHintBar`, `QuickRefDrawer`, `MiniBlockPreview`): First-time cards show a lightweight hint bar linked to an interactive mini-block preview with one-click example insertion (in Blocks Mode). You can toggle hints anytime in `Settings -> Logic Sugar`.
 - **Graceful Unreadable Code Fallback** (`SugarDecompiler.openableSource`): Processors modified by external tools or containing corrupted Sugar metadata open safely in compiled form with a clear notice instead of crashing.

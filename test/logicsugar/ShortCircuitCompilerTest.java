@@ -7,6 +7,10 @@ public final class ShortCircuitCompilerTest{
     private ShortCircuitCompilerTest(){}
 
     public static void main(String[] args){
+        String dp = ShortCircuitCompiler.lower("kind == @dp-矿石-2 && buff != @status-dp-test-cold", "TRUE", "FALSE", "__test_");
+        check(dp.contains("equal kind @dp-矿石-2") && dp.contains("notEqual buff @status-dp-test-cold"), dp);
+        check(ShortCircuitCompiler.tryParse("a == @dp-test+1").isEmpty(), "arithmetic passed as a DP literal");
+
         String and = ShortCircuitCompiler.lower("a && b", "TRUE", "FALSE", "__test_");
         check(and.contains("jump __test_and_0 notEqual a 0") && and.contains("jump FALSE always x false")
                 && and.contains("jump TRUE notEqual b 0"),

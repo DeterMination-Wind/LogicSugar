@@ -1,5 +1,7 @@
 package logicsugar.assist.expr;
 
+import logicsugar.assist.LiteralParse;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -347,7 +349,8 @@ public final class ShortCircuitCompiler{
     private static boolean isVanillaValue(String value){
         if(value.startsWith("\"") && value.endsWith("\"") && value.length() >= 2) return true;
         return value.matches("[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)")
-            || value.matches("[@A-Za-z_][@A-Za-z0-9_.]*");
+            || value.matches("[@A-Za-z_][@A-Za-z0-9_.]*")
+            || LiteralParse.isDataPatchConstant(value);
     }
 
     private static String labelToken(String value, String name){

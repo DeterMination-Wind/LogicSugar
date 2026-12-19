@@ -53,6 +53,9 @@ public final class ReconstructionMatrixTest{
         addCarrier("expr.ternary.select",
             "ifbegin expr \"(a > 0 ? 1 : 2) == 1\" 2\nset x 1\nblockend",
             "ifbegin expr \"(a > 0 ? 1 : 2) == 1\" 2\nset x 1\nblockend");
+        addCarrier("expr.data-patch.type",
+            "ifbegin expr \"@unit.type == @dp-test-drone\" 2\nset state @status-dp-test-frost\nblockend",
+            "ifbegin expr \"@unit.type == @dp-test-drone\" 2\nset state @status-dp-test-frost\nblockend");
         assertEveryPaletteOperationHasFixture();
 
         for(Fixture fixture : fixtures){
@@ -75,6 +78,7 @@ public final class ReconstructionMatrixTest{
         addInfer("if.exprland", "ifbegin expr \"x > 0 && ready\" 999\nset y 1\nblockend\nprint y\n", "ifbegin expr", "ifbegin");
         addInfer("if.expror", "ifbegin expr \"x > 0 || ready\" 999\nset y 1\nblockend\nprint y\n", "ifbegin expr", "ifbegin");
         addInfer("if.exprnot", "ifbegin expr \"!ready\" 999\nset y 1\nblockend\nprint y\n", "ifbegin expr", "ifbegin");
+        addInfer("if.exprsc.data-patch", "ifbegin exprsc \"kind == @dp-test-drone && ready\" 999\nset hit 1\nblockend\nprint hit\n", "ifbegin exprsc", "ifbegin");
         addInfer("if.exprsc", "ifbegin exprsc \"a && b\" 999\nset hit 1\nblockend\nprint hit\n", "ifbegin exprsc", "ifbegin");
         addInfer("if.exprscor", "ifbegin exprsc \"a || b\" 999\nset hit 1\nblockend\nprint hit\n", "ifbegin exprsc", "ifbegin");
         addInfer("if.exprscnested", "ifbegin exprsc \"a && (b || c)\" 999\nset hit 1\nelse\nset hit 0\nblockend\n", "ifbegin exprsc", "ifbegin");

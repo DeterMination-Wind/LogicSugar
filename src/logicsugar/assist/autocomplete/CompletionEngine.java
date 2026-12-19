@@ -6,6 +6,7 @@ import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.SugarConstants;
 import logicsugar.assist.expr.UnitIntrinsics;
 import arc.Core;
+import logicsugar.assist.ts.TsCatalog;
 import logicsugar.assist.ts.TsCompletionEngine;
 import logicsugar.assist.ts.TsCompletionItem;
 import logicsugar.assist.ts.TsZhGloss;
@@ -111,6 +112,18 @@ public final class CompletionEngine{
             addPostfix(out, "planet()", UnitIntrinsics.PLANET + "(" + ctx.receiver + ")",
                 "-> " + UnitIntrinsics.PLANET + "(" + ctx.receiver + ")",
                 ctx.receiverStart, lowerPrefix, 750);
+        }
+
+        String receiverType = "@unit".equals(ctx.receiver) ? "unit" : null;
+        if("@this".equals(ctx.receiver) || (index != null && index.linkedBuildings.contains(ctx.receiver))){
+            receiverType = "building";
+        }
+        for(TsCatalog.ContentEntry entry : TsCatalog.patchSensors()){
+            int score = TsCompletionEngine.patchSensorScore(entry, ctx.prefix, receiverType);
+            if(score < 0) continue;
+            String insert = ctx.explicitAt ? entry.atName : entry.atName.substring(1);
+            out.add(new CompletionItem(insert, insert, entry.localizedName, Kind.SENSOR,
+                ctx.replaceStart, 0, 690 + score));
         }
 
         Collection<String> sensors = ExprCompiler.sensorMemberNames(privileged);

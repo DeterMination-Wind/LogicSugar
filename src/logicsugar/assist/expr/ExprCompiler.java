@@ -5,6 +5,7 @@ import mindustry.logic.LAccess;
 import mindustry.logic.SugarCompiler;
 
 import logicsugar.assist.LiteralParse;
+import logicsugar.assist.ts.TsCatalog;
 
 import java.lang.reflect.Field;
 import java.util.*;
@@ -118,10 +119,10 @@ public class ExprCompiler{
         return Collections.unmodifiableCollection(members.values());
     }
 
-    /** 成员名 → LAccess 规范名（大小写不敏感，容忍前导 @）；未知属性返回 null。 */
+    /** LAccess 忽略大小写，数据补丁内容按当前地图注册的逻辑名精确匹配。 */
     static String resolveMember(String prop){
-        String name = prop;
-        if(name.startsWith("@")) name = name.substring(1);
+        String name = prop.startsWith("@") ? prop.substring(1) : prop;
+        if(TsCatalog.isDataPatchName(name)) return TsCatalog.isContentSensorOnly(name) ? name : null;
         Map<String, String> members = privilegedSensors ? PRIVILEGED_SENSOR_MEMBERS : SENSOR_MEMBERS;
         return members.get(name.toLowerCase(Locale.ROOT));
     }
@@ -414,6 +415,17 @@ public class ExprCompiler{
      *  "[" "]" 是数组下标符（buf[i]），解析进 Index 节点后按注册表编译为 read/write。 */
     static final String[] SINGLE_OPS = {"+", "-", "*", "/", "%", "^", "<", ">", "&", "|", "~", "!", "?", ":", "(", ")", ",", ".", "[", "]"};
 
+    /** 分词、函数局部变量改名与编辑器重命名共用此边界。裸 dp-x 仍是减法。 */
+    public static int dataPatchOperandEnd(String expr, int start){
+        if(expr.charAt(start) != '@'){
+            if(!Character.isLetter(expr.charAt(start))) return start;
+            int prev = start - 1;
+            while(prev >= 0 && Character.isWhitespace(expr.charAt(prev))) prev--;
+            if(prev < 0 || expr.charAt(prev) != '.') return start;
+        }
+        return TsCatalog.dataPatchEnd(expr, start);
+    }
+
     static List<Token> tokenize(String expr){
         List<Token> tokens = new ArrayList<>();
         int i = 0, len = expr.length();
@@ -428,8 +440,11 @@ public class ExprCompiler{
             }
             if(Character.isLetter(c) || c == '_' || c == '@'){
                 int start = i;
-                if(c == '@') i++;
-                while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                i = dataPatchOperandEnd(expr, start);
+                if(i == start){
+                    if(c == '@') i++;
+                    while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                }
                 tokens.add(new Token(TokType.IDENT, expr.substring(start, i), start));
                 continue;
             }
@@ -2088,13 +2103,14 @@ public class ExprCompiler{
         return new Binary(bin.op, addrToNode(bin.a), addrToNode(bin.b));
     }
 
-    /**
-     * 折回安全门：仅当链内确实存在数组/矩阵折叠时才校验——折回结果重新编译后与原链
-     * 逐行一致才允许折叠（宁可少折回也不能折错）。链内没有数组/矩阵折叠时直接返回 true，
-     * 既有的 op/sensor/funccall 折叠行为不变（funccall 实参文本的空格规范化差异也不会误伤）。
-     */
+    private static boolean hasDataPatchReference(String expr){
+        return expr.contains("@dp-") || expr.contains(".dp-")
+            || expr.contains("@status-dp-") || expr.contains(".status-dp-");
+    }
+
+    /** 数组等折叠与含数据补丁名称的链必须逐行通过重编译比对，避免连字符和减号混淆。 */
     public static boolean verifyArrayFold(List<Line> ops, String dest, String expr, FunctionChecker checker){
-        if(resolveArrayFolds(ops) == null) return true;
+        if(resolveArrayFolds(ops) == null && !hasDataPatchReference(expr)) return true;
         if(dest == null) return false;
         try{
             return sameStream(compile(dest, expr, checker), ops);
@@ -2445,6 +2461,8 @@ public class ExprCompiler{
             if(FUNC_BINARY_OPS.contains(b.op)){
                 return b.op + "(" + left + ", " + right + ")";
             }
+            // 即使当前地图也有 dp-ore-1，dp-ore 的数量减 1 仍要能无损重编译。
+            if("-".equals(sym) && hasDataPatchReference(left)) sym = " - ";
             return left + sym + right;
         }
 
