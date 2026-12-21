@@ -160,6 +160,8 @@ public final class SugarDecompiler{
      * must be testable without a UI.</p>
      */
     public static OpenDecision openableSource(String preferred, String code, boolean privileged, boolean librarySession){
+        if(preferred == null) preferred = "";
+        if(code == null) code = "";
         Throwable preferredFailure;
         try{
             parseSource(preferred, privileged, librarySession);

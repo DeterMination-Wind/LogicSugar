@@ -318,6 +318,7 @@ public final class SugarCompiler{
     }
 
     private static String restoreInternal(String code){
+        if(code == null || code.isEmpty()) return "";
         String normalized = code.replace("\r\n", "\n");
         String[] lines = normalized.split("\n", -1);
         // Scan from the end: genuine carriers are always the last sugar-carrying lines, so a
@@ -355,6 +356,7 @@ public final class SugarCompiler{
      *  {@code __ls_lib_N} carriers are assembled first (continuous numbering from 1), then
      *  the single {@code set __ls_lib "..."} shape; both scan from the end. */
     public static String libraryFromCode(String code){
+        if(code == null || code.isEmpty()) return null;
         String normalized = code.replace("\r\n", "\n");
         String[] lines = normalized.split("\n", -1);
         String sharded = joinShardedCarrier(lines, carrierLibShardPrefix);
@@ -385,6 +387,7 @@ public final class SugarCompiler{
     /** Removes the comment marker block (the redundant sugar source) from compiled code.
      *  The persistence carriers are kept, so restore() still works afterwards. */
     public static String stripMarkers(String code){
+        if(code == null || code.isEmpty()) return "";
         String normalized = code.replace("\r\n", "\n");
         boolean stripped = false;
         for(String[] pair : MARKERS){
@@ -421,6 +424,7 @@ public final class SugarCompiler{
     /** Format tag of stored code: {@link #FORMAT_VERSION} for current saves, {@code 1} for
      *  {@code @logic-sugar-v1} saves, {@code 0} when no marker survives (carrier-only saves). */
     public static int storedFormat(String code){
+        if(code == null || code.isEmpty()) return 0;
         for(String line : code.replace("\r\n", "\n").split("\n", -1)){
             int pair = markerVersionOf(line, true);
             if(pair >= 0) return pair == 0 ? FORMAT_VERSION : 1;
@@ -1203,6 +1207,7 @@ public final class SugarCompiler{
      *  sharded). Line-level recognition like the old single-shape scan: the first
      *  carrier-shaped line from the end decides, mirroring what restore() attempts first. */
     private static boolean hasSugarCarrier(String code){
+        if(code == null || code.isEmpty()) return false;
         String[] lines = code.replace("\r\n", "\n").split("\n", -1);
         for(int i = lines.length - 1; i >= 0; i--){
             String line = lines[i];

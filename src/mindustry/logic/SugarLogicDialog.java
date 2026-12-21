@@ -1560,6 +1560,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     @Override
     public void show(String code, LExecutor executor, boolean privileged, Cons<String> modified){
+        if(code == null) code = "";
         TutorialHints.resetSessionGuards();
         this.executor = executor;
         // Function-library sessions (executor == null) parse with the raised library limit,

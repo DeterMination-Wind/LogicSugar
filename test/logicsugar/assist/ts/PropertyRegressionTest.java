@@ -88,6 +88,7 @@ public final class PropertyRegressionTest{
         prop12UntouchedExitNoRerun(rng);
         prop13CodeViewHyphenatedCompletionAndMathTempDedup(rng);
         prop14DynamicStatementRebuildMobileFieldHook(rng);
+        prop15NullCodeSafety();
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -953,6 +954,45 @@ public final class PropertyRegressionTest{
         }finally{
             Vars.mobile = prevMobile;
         }
+    }
+
+    /**
+     * Property 15: MapObjectivesDialog and other callers may pass {@code code == null} to
+     * {@code SugarLogicDialog.show(...)} or compiler/decompiler entry points; none may throw NPE.
+     */
+    private static void prop15NullCodeSafety(){
+        assertTrue("".equals(SugarCompiler.restore(null)), "prop15: restore(null) must return empty string");
+        assertTrue("".equals(SugarCompiler.restore(null, true)), "prop15: restore(null, true) must return empty string");
+        assertTrue(SugarCompiler.libraryFromCode(null) == null, "prop15: libraryFromCode(null) must return null");
+        assertTrue("".equals(SugarCompiler.stripMarkers(null)), "prop15: stripMarkers(null) must return empty string");
+        assertTrue(SugarCompiler.storedFormat(null) == 0, "prop15: storedFormat(null) must return 0");
+        assertTrue(SugarCompiler.verifyRestore(null, ""), "prop15: verifyRestore(null, \"\") must return true");
+        assertTrue(!SugarCompiler.isSugarProgram(null), "prop15: isSugarProgram(null) must return false");
+        assertTrue(SugarCompiler.emittedInstructionCount(null) == 0, "prop15: emittedInstructionCount(null) must return 0");
+        SugarCompiler.EffectiveLibrary eff = SugarCompiler.effectiveLibrary(null, SugarFunctions.library(), "");
+        assertTrue(eff != null, "prop15: effectiveLibrary(null, ...) must not throw");
+
+        SugarDecompiler.Opening op = SugarDecompiler.openingSource(null, true, false);
+        assertTrue("".equals(op.source), "prop15: openingSource(null) must return empty source");
+        SugarDecompiler.OpenDecision od = SugarDecompiler.openableSource(null, null, true, false);
+        assertTrue("".equals(od.source) && !od.unreadable, "prop15: openableSource(null, null) must open empty canvas");
+        assertTrue("".equals(SugarDecompiler.stripMetadata(null)), "prop15: stripMetadata(null) must return empty string");
+        assertTrue(SugarDecompiler.decompile(null, true) != null, "prop15: decompile(null) must not throw");
+
+        // Source-level nail: SugarLogicDialog.show must normalize null code before downstream calls
+        try{
+            String dlgSrc = new String(
+                Files.readAllBytes(Paths.get("src/mindustry/logic/SugarLogicDialog.java")),
+                StandardCharsets.UTF_8);
+            int showIdx = dlgSrc.indexOf("public void show(String code, LExecutor executor, boolean privileged, Cons<String> modified){");
+            assertTrue(showIdx > 0, "prop15: SugarLogicDialog.show signature not found");
+            String head = dlgSrc.substring(showIdx, Math.min(dlgSrc.length(), showIdx + 240));
+            assertTrue(head.contains("if(code == null) code = \"\";"),
+                "prop15: SugarLogicDialog.show must normalize code == null to empty string");
+        }catch(Exception e){
+            throw new AssertionError("prop15: failed reading SugarLogicDialog.java: " + e.getMessage(), e);
+        }
+        totalChecks += 14;
     }
 
     private static void assertTrue(boolean cond, String msg){
