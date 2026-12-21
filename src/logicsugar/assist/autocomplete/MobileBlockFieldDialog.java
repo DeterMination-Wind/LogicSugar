@@ -50,7 +50,6 @@ import java.util.List;
  */
 public final class MobileBlockFieldDialog extends Dialog{
     public static final String settingEnabled = "logicsugar.mobileFieldDialog";
-    private static final String INSTALLED_TAG = "logicsugar.mobileFieldHook";
     private static final float TAP_SLOP_DP = 14f;
     private static final Color OK_GREEN = Color.valueOf("6cc67d");
 
@@ -126,7 +125,11 @@ public final class MobileBlockFieldDialog extends Dialog{
 
     /** Returns whether {@code field} currently has the custom mobile field tap hook installed. */
     public static boolean isFieldHooked(TextField field){
-        return field != null && INSTALLED_TAG.equals(field.name);
+        if(field == null) return false;
+        for(EventListener listener : field.getListeners()){
+            if(listener instanceof FieldTapListener) return true;
+        }
+        return false;
     }
 
     /**
@@ -136,10 +139,7 @@ public final class MobileBlockFieldDialog extends Dialog{
      * No-op on desktop or when the user disabled {@link #settingEnabled}.
      */
     public static void installOnStatement(SugarCanvas canvas, LCanvas.StatementElem elem){
-        if(!Vars.mobile || canvas == null || elem == null) return;
-        if(!isEnabled()) return;
-        ensureCaptureHook(canvas, elem, elem);
-        installOnGroup(canvas, elem, elem);
+        if(canvas != null) installOnContainer(canvas, elem, elem);
     }
 
     /**
@@ -179,7 +179,7 @@ public final class MobileBlockFieldDialog extends Dialog{
         @Override
         public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
             if(!Vars.mobile || !isEnabled()) return false;
-            if(event.targetActor instanceof TextField tf && !INSTALLED_TAG.equals(tf.name)){
+            if(event.targetActor instanceof TextField tf){
                 hookField(canvas, elem, tf);
             }
             return false;
@@ -196,12 +196,13 @@ public final class MobileBlockFieldDialog extends Dialog{
         }
     }
 
-    private static void hookField(SugarCanvas canvas, LCanvas.StatementElem elem, TextField field){
-        if(field == null || INSTALLED_TAG.equals(field.name)) return;
-        field.name = INSTALLED_TAG;
-        field.removeInputDialog();
+    // A field's name belongs to its owner and can change independently of the listeners.
+    private abstract static class FieldTapListener extends InputListener{}
 
-        field.addListener(new InputListener(){
+    private static void hookField(SugarCanvas canvas, LCanvas.StatementElem elem, TextField field){
+        field.removeInputDialog();
+        if(isFieldHooked(field)) return;
+        field.addListener(new FieldTapListener(){
             private final Vec2 downStage = new Vec2();
             private final Vec2 upStage = new Vec2();
             private boolean tracking;
