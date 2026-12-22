@@ -333,7 +333,8 @@ public final class TsLexer{
                     else{ i++; out.addToken(TsTokenBuffer.SLASH, start, i); }
                     break;
                 case '%':
-                    if(next == '='){ i += 2; out.addToken(TsTokenBuffer.PERCENT_ASSIGN, start, i); }
+                    if(next == '%'){ i += 2; out.addToken(TsTokenBuffer.PERCENT_PERCENT, start, i); }
+                    else if(next == '='){ i += 2; out.addToken(TsTokenBuffer.PERCENT_ASSIGN, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.PERCENT, start, i); }
                     break;
                 case '&':

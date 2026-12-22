@@ -17,7 +17,9 @@ public final class TsExprBridge{
         if(expr instanceof TsAst.NullLit) return "null";
         if(expr instanceof TsAst.ColorLit c) return c.raw;
         if(expr instanceof TsAst.StringLit s) return quoteMlog(s.value);
-        if(expr instanceof TsAst.IdentExpr id) return id.name;
+        if(expr instanceof TsAst.IdentExpr id){
+            return (id.name != null && id.name.indexOf('-') >= 0) ? ("`" + id.name + "`") : id.name;
+        }
         if(expr instanceof TsAst.AtIdentExpr at) return normalizeAt(at.name);
         if(expr instanceof TsAst.TypeCastExpr cast) return toSugarExpr(cast.expr);
 
@@ -37,7 +39,10 @@ public final class TsExprBridge{
                 return "!(" + l + " === " + r + ")";
             }
             if(b.opKind == TsTokenBuffer.SLASH_SLASH){
-                return "floor(" + l + " / " + r + ")";
+                return l + " // " + r;
+            }
+            if(b.opKind == TsTokenBuffer.PERCENT_PERCENT){
+                return l + " %% " + r;
             }
             String op = mapBinaryOpToSugar(b.opKind, b.opText);
             return l + " " + op + " " + r;
@@ -97,6 +102,17 @@ public final class TsExprBridge{
                 String fn = mapMathFuncToSugar(m.member);
                 if("pow".equals(fn) && call.args.size() == 2){
                     return "(" + toSugarExpr(call.args.get(0)) + " ^ " + toSugarExpr(call.args.get(1)) + ")";
+                }
+                if("emod".equals(fn) && call.args.size() == 2){
+                    return "(" + wrapIfNeeded(call.args.get(0)) + " %% " + wrapIfNeeded(call.args.get(1)) + ")";
+                }
+                if("idiv".equals(fn) && call.args.size() == 2){
+                    return "(" + wrapIfNeeded(call.args.get(0)) + " // " + wrapIfNeeded(call.args.get(1)) + ")";
+                }
+                if("floor".equals(fn) && call.args.size() == 1
+                    && call.args.get(0) instanceof TsAst.BinaryExpr div
+                    && div.opKind == TsTokenBuffer.SLASH){
+                    return "(" + wrapIfNeeded(div.left) + " // " + wrapIfNeeded(div.right) + ")";
                 }
                 return fn + "(" + joinArgs(call.args) + ")";
             }
@@ -185,7 +201,7 @@ public final class TsExprBridge{
             out.append(c);
             i++;
         }
-        return rewriteFloorDiv(out.toString());
+        return stripBacktickIdents(rewriteEmod(rewriteFloorDiv(out.toString())));
     }
 
     /** Rewrites Sugar integer division {@code a // b} to {@code Math.floor(a / b)} so it is neither
@@ -209,6 +225,54 @@ public final class TsExprBridge{
             s = s.substring(0, lStart) + "Math.floor(" + lhs + " / " + rhs + ")" + s.substring(rEnd);
         }
         return s;
+    }
+
+    /** Rewrites Sugar Euclidean modulo {@code a %% b} to {@code Math.emod(a, b)}. */
+    private static String rewriteEmod(String expr){
+        if(expr == null || expr.indexOf("%%") < 0) return expr;
+        String s = expr;
+        int guard = 0;
+        while(guard++ < 32){
+            int idx = findUnquoted(s, "%%");
+            if(idx < 0) break;
+            int lEnd = idx;
+            while(lEnd > 0 && Character.isWhitespace(s.charAt(lEnd - 1))) lEnd--;
+            int lStart = scanOperandLeft(s, lEnd);
+            int rStart = idx + 2;
+            while(rStart < s.length() && Character.isWhitespace(s.charAt(rStart))) rStart++;
+            int rEnd = scanOperandRight(s, rStart);
+            if(lStart >= lEnd || rStart >= rEnd) break;
+            String lhs = s.substring(lStart, lEnd);
+            String rhs = s.substring(rStart, rEnd);
+            s = s.substring(0, lStart) + "Math.emod(" + lhs + ", " + rhs + ")" + s.substring(rEnd);
+        }
+        return s;
+    }
+
+    /** Unwraps ExprCompiler backtick-quoted hyphenated identifiers ({@code `u-a`} -> {@code u-a}) outside strings. */
+    private static String stripBacktickIdents(String expr){
+        if(expr == null || expr.indexOf('`') < 0) return expr;
+        StringBuilder out = new StringBuilder(expr.length());
+        boolean inStr = false;
+        int len = expr.length();
+        for(int i = 0; i < len; i++){
+            char c = expr.charAt(i);
+            if(c == '"' && (i == 0 || expr.charAt(i - 1) != '\\')){
+                inStr = !inStr;
+                out.append(c);
+                continue;
+            }
+            if(!inStr && c == '`'){
+                int close = expr.indexOf('`', i + 1);
+                if(close > i + 1){
+                    out.append(expr, i + 1, close);
+                    i = close;
+                    continue;
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     private static int findUnquoted(String s, String needle){
@@ -235,6 +299,10 @@ public final class TsExprBridge{
             while(i >= 0 && (isWordChar(s.charAt(i)) || s.charAt(i) == '.' || s.charAt(i) == '@')) i--;
             return i + 1;
         }
+        if(s.charAt(i) == '`'){
+            int open = s.lastIndexOf('`', i - 1);
+            if(open >= 0) return open;
+        }
         while(i >= 0 && (isWordChar(s.charAt(i)) || s.charAt(i) == '.' || s.charAt(i) == '@')) i--;
         return i + 1;
     }
@@ -251,6 +319,10 @@ public final class TsExprBridge{
                 else if(c == ')'){ depth--; if(depth == 0) break; }
             }
             return i;
+        }
+        if(i < s.length() && s.charAt(i) == '`'){
+            int close = s.indexOf('`', i + 1);
+            if(close > i) return close + 1;
         }
         while(i < s.length() && (isWordChar(s.charAt(i)) || s.charAt(i) == '.' || s.charAt(i) == '@')) i++;
         if(i < s.length() && (s.charAt(i) == '(' || s.charAt(i) == '[')){

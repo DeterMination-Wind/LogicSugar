@@ -30,7 +30,12 @@ import mindustry.gen.Tex;
 import mindustry.ui.Fonts;
 import mindustry.ui.Styles;
 import logicsugar.assist.data.DataModules;
+import logicsugar.assist.SymbolRefactor;
+import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.UnitPoolRegistry;
+import mindustry.logic.GlobalVars;
+import mindustry.logic.LAssembler;
+import mindustry.logic.LExecutor;
 import logicsugar.assist.ts.ui.CodeTextArea;
 import mindustry.logic.LStatement;
 import mindustry.logic.LStatements.OperationStatement;
@@ -89,6 +94,9 @@ public final class PropertyRegressionTest{
         prop13CodeViewHyphenatedCompletionAndMathTempDedup(rng);
         prop14DynamicStatementRebuildMobileFieldHook(rng);
         prop15NullCodeSafety();
+        prop16HyphenatedVarsInConditionsAndExpressions(rng);
+        prop17MathEmodLognIdivAndHyphenFloorDiv(rng);
+        prop18LogicalOrAndSelectThreeLineOptimization(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -993,6 +1001,298 @@ public final class PropertyRegressionTest{
             throw new AssertionError("prop15: failed reading SugarLogicDialog.java: " + e.getMessage(), e);
         }
         totalChecks += 14;
+    }
+
+    /**
+     * Property 16: Hyphenated variable names in {@code if}/{@code elif}/{@code while} conditions and
+     * arithmetic expressions must NOT spill into {@code _t0}/{@code _t1} temporaries across Python, TS, and C++.
+     */
+    private static void prop16HyphenatedVarsInConditionsAndExpressions(Random rng){
+        String[] prefixes = {"u", "v", "my", "cnt", "flag", "hp", "pos"};
+        String[] suffixes = {"a", "a2", "b", "x1", "cur", "max", "val"};
+        String[] cmps = {"==", "!=", "<", "<=", ">", ">="};
+
+        for(int trial = 0; trial < 36; trial++){
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            String v1 = prefixes[rng.nextInt(prefixes.length)] + "-" + suffixes[rng.nextInt(suffixes.length)];
+            String v2 = prefixes[rng.nextInt(prefixes.length)] + "-" + suffixes[rng.nextInt(suffixes.length)] + "2";
+            if(v1.equals(v2)) v2 = v2 + "b";
+            String c1 = cmps[rng.nextInt(cmps.length)];
+            String c2 = cmps[rng.nextInt(cmps.length)];
+            int k1 = rng.nextInt(10);
+            int k2 = rng.nextInt(10);
+            boolean useOr = rng.nextBoolean();
+            String logicOp = lang == CodeLanguage.PYTHON
+                ? (useOr ? "or" : "and")
+                : (useOr ? "||" : "&&");
+
+            String src;
+            if(lang == CodeLanguage.PYTHON){
+                src = v1 + " = " + k1 + "\n"
+                    + v2 + " = " + k2 + "\n"
+                    + "if (" + v1 + " " + c1 + " " + k1 + ") " + logicOp + " (" + v2 + " " + c2 + " " + k2 + "):\n"
+                    + "  print(1)\n"
+                    + "elif (" + v1 + " == " + (k1 + 1) + ") " + logicOp + " (" + v2 + " != " + k2 + "):\n"
+                    + "  print(2)\n"
+                    + "while (" + v1 + " < " + (k1 + 3) + ") " + logicOp + " (" + v2 + " >= 0):\n"
+                    + "  " + v1 + " = " + v1 + " + 1\n";
+            }else if(lang == CodeLanguage.TS){
+                src = "let " + v1 + " = " + k1 + ";\n"
+                    + "let " + v2 + " = " + k2 + ";\n"
+                    + "if((" + v1 + " " + c1 + " " + k1 + ") " + logicOp + " (" + v2 + " " + c2 + " " + k2 + ")){\n"
+                    + "  print(1);\n"
+                    + "} else if((" + v1 + " == " + (k1 + 1) + ") " + logicOp + " (" + v2 + " != " + k2 + ")){\n"
+                    + "  print(2);\n"
+                    + "}\n"
+                    + "while((" + v1 + " < " + (k1 + 3) + ") " + logicOp + " (" + v2 + " >= 0)){\n"
+                    + "  " + v1 + " = " + v1 + " + 1;\n"
+                    + "}\n";
+            }else{
+                src = "auto " + v1 + " = " + k1 + ";\n"
+                    + "auto " + v2 + " = " + k2 + ";\n"
+                    + "if((" + v1 + " " + c1 + " " + k1 + ") " + logicOp + " (" + v2 + " " + c2 + " " + k2 + ")){\n"
+                    + "  print(1);\n"
+                    + "} else if((" + v1 + " == " + (k1 + 1) + ") " + logicOp + " (" + v2 + " != " + k2 + ")){\n"
+                    + "  print(2);\n"
+                    + "}\n"
+                    + "while((" + v1 + " < " + (k1 + 3) + ") " + logicOp + " (" + v2 + " >= 0)){\n"
+                    + "  " + v1 + " = " + v1 + " + 1;\n"
+                    + "}\n";
+            }
+
+            TsToSugar.Result res = TsBridge.tsToSugar(src, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(res.diagnostics.isEmpty(),
+                "prop16 trial " + trial + " (" + lang + ") diagnostics: " + res.diagnostics + "\nSRC:\n" + src);
+            assertTrue(!res.sugarCode.contains("_t0") && !res.sugarCode.contains("_t1") && !res.sugarCode.contains("_tmp0"),
+                "prop16 trial " + trial + " (" + lang + ") leaked temp hoist:\n" + res.sugarCode);
+
+            // Round-trip back to code view must also never contain _t0 / _t1
+            SugarToTs.EmitResult rt = SugarToTs.emit(res.sugarCode, false, lang);
+            assertTrue(!rt.tsCode.contains("_t0") && !rt.tsCode.contains("_t1") && !rt.tsCode.contains("_tmp0"),
+                "prop16 trial " + trial + " (" + lang + ") round-trip leaked temp:\n" + rt.tsCode);
+            assertTrue(rt.tsCode.contains(v1) && rt.tsCode.contains(v2),
+                "prop16 trial " + trial + " (" + lang + ") round-trip lost hyphenated vars:\n" + rt.tsCode);
+
+            // Full compile to Mindustry logic must succeed and reference the hyphenated vars directly
+            String compiled = SugarCompiler.compile(res.sugarCode, SugarCompiler.FuncMode.normal);
+            assertTrue(!compiled.contains("set _t0") && !compiled.contains("set _t1"),
+                "prop16 trial " + trial + " (" + lang + ") compiled logic hoisted hyphenated vars:\n" + compiled);
+            assertTrue(compiled.contains(v1) && compiled.contains(v2),
+                "prop16 trial " + trial + " (" + lang + ") compiled logic missing vars:\n" + compiled);
+
+            // SymbolRefactor must preserve/rename backtick-quoted hyphenated vars inside expr/ifexpr
+            SymbolRefactor.RenameResult rr = SymbolRefactor.renameSymbol(res.sugarCode, v1, "new-name");
+            assertTrue(rr.replacements() > 0 && rr.updatedSource().contains("new-name") && rr.updatedSource().contains(v2),
+                "prop16 trial " + trial + ": SymbolRefactor broke backtick ident:\n" + rr.updatedSource());
+
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 17: {@code Math.floor(a / b)}, {@code //}, {@code Math.idiv(a, b)}, {@code Math.emod(a, b)},
+     * {@code %%}, and {@code Math.logn(a, b)} compile to single {@code op idiv}/{@code op emod}/{@code op logn}
+     * instructions without {@code _t0}/{@code _tmp0} even when one or both operands contain hyphens.
+     */
+    private static void prop17MathEmodLognIdivAndHyphenFloorDiv(Random rng){
+        String[] hyphenNames = {"a-b", "u-a", "x-a1", "num-cur", "den-val"};
+        String[] plainNames = {"b", "a", "x", "den", "k"};
+
+        for(int trial = 0; trial < 36; trial++){
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            // Vary: (hyphen, plain), (plain, hyphen), (hyphen, hyphen)
+            int mode = trial % 3;
+            String lhs = mode == 1 ? plainNames[rng.nextInt(plainNames.length)]
+                : hyphenNames[rng.nextInt(hyphenNames.length)];
+            String rhs = mode == 0 ? plainNames[rng.nextInt(plainNames.length)]
+                : hyphenNames[rng.nextInt(hyphenNames.length)];
+            if(lhs.equals(rhs)) rhs = rhs + "2";
+            String decl = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.TS ? "let " : "auto ");
+            String semi = lang == CodeLanguage.PYTHON ? "" : ";";
+
+            // 1. Math.floor(lhs / rhs) -> single op idiv, zero _t0/_tmp0
+            String floorDivSrc = decl + lhs + " = 7" + semi + "\n"
+                + decl + rhs + " = 3" + semi + "\n"
+                + decl + "c = Math.floor(" + lhs + " / " + rhs + ")" + semi + "\n";
+            TsToSugar.Result rFloor = TsBridge.tsToSugar(floorDivSrc, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(rFloor.diagnostics.isEmpty(),
+                "prop17 floorDiv trial " + trial + " (" + lang + ") diags: " + rFloor.diagnostics);
+            assertTrue(rFloor.sugarCode.contains("op idiv c " + lhs + " " + rhs),
+                "prop17 floorDiv trial " + trial + " did not emit single op idiv:\n" + rFloor.sugarCode);
+            assertTrue(!rFloor.sugarCode.contains("_t0") && !rFloor.sugarCode.contains("_tmp0"),
+                "prop17 floorDiv trial " + trial + " leaked temp:\n" + rFloor.sugarCode);
+
+            // 2. Math.idiv(lhs, rhs) and Python //
+            String idivExpr = (lang == CodeLanguage.PYTHON && rng.nextBoolean())
+                ? (lhs + " // " + rhs)
+                : ("Math.idiv(" + lhs + ", " + rhs + ")");
+            String idivSrc = decl + lhs + " = 9" + semi + "\n"
+                + decl + rhs + " = 4" + semi + "\n"
+                + decl + "q = " + idivExpr + semi + "\n";
+            TsToSugar.Result rIdiv = TsBridge.tsToSugar(idivSrc, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(rIdiv.diagnostics.isEmpty(),
+                "prop17 idiv trial " + trial + " (" + lang + ") diags: " + rIdiv.diagnostics);
+            assertTrue(rIdiv.sugarCode.contains("op idiv q " + lhs + " " + rhs),
+                "prop17 idiv trial " + trial + " did not emit single op idiv:\n" + rIdiv.sugarCode);
+            assertTrue(!rIdiv.sugarCode.contains("_t0") && !rIdiv.sugarCode.contains("_tmp0"),
+                "prop17 idiv trial " + trial + " leaked temp:\n" + rIdiv.sugarCode);
+
+            // 3. Math.emod(lhs, rhs) and %% operator + round-trip via SugarToTs
+            String emodExpr = rng.nextBoolean()
+                ? ("Math.emod(" + lhs + ", " + rhs + ")")
+                : (lhs + " %% " + rhs);
+            String emodSrc = decl + lhs + " = -1" + semi + "\n"
+                + decl + rhs + " = 5" + semi + "\n"
+                + decl + "m = " + emodExpr + semi + "\n";
+            TsToSugar.Result rEmod = TsBridge.tsToSugar(emodSrc, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(rEmod.diagnostics.isEmpty(),
+                "prop17 emod trial " + trial + " (" + lang + ") diags: " + rEmod.diagnostics);
+            assertTrue(rEmod.sugarCode.contains("op emod m " + lhs + " " + rhs),
+                "prop17 emod trial " + trial + " did not emit single op emod:\n" + rEmod.sugarCode);
+            assertTrue(!rEmod.sugarCode.contains("_t0") && !rEmod.sugarCode.contains("_tmp0"),
+                "prop17 emod trial " + trial + " leaked temp:\n" + rEmod.sugarCode);
+            SugarToTs.EmitResult emodRt = SugarToTs.emit(rEmod.sugarCode, false, lang);
+            assertTrue(emodRt.tsCode.contains("Math.emod(" + lhs + ", " + rhs + ")"),
+                "prop17 emod trial " + trial + " round-trip missed Math.emod:\n" + emodRt.tsCode);
+
+            // 4. Math.logn(lhs, rhs) + round-trip via SugarToTs
+            String lognSrc = decl + lhs + " = 8" + semi + "\n"
+                + decl + rhs + " = 2" + semi + "\n"
+                + decl + "lg = Math.logn(" + lhs + ", " + rhs + ")" + semi + "\n";
+            TsToSugar.Result rLogn = TsBridge.tsToSugar(lognSrc, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(rLogn.diagnostics.isEmpty(),
+                "prop17 logn trial " + trial + " (" + lang + ") diags: " + rLogn.diagnostics);
+            assertTrue(rLogn.sugarCode.contains("op logn lg " + lhs + " " + rhs),
+                "prop17 logn trial " + trial + " did not emit single op logn:\n" + rLogn.sugarCode);
+            SugarToTs.EmitResult lognRt = SugarToTs.emit(rLogn.sugarCode, false, lang);
+            assertTrue(lognRt.tsCode.contains("Math.logn(" + lhs + ", " + rhs + ")"),
+                "prop17 logn trial " + trial + " round-trip missed Math.logn:\n" + lognRt.tsCode);
+
+            // 5. Compound expression with Math.floor(lhs / rhs) + Math.emod(lhs, rhs)
+            String compSrc = decl + lhs + " = 11" + semi + "\n"
+                + decl + rhs + " = 4" + semi + "\n"
+                + decl + "r = Math.floor(" + lhs + " / " + rhs + ") + Math.emod(" + lhs + ", " + rhs + ")" + semi + "\n";
+            TsToSugar.Result rComp = TsBridge.tsToSugar(compSrc, TsDiagnosticsEngine.AnalysisContext.simple(false, lang));
+            assertTrue(rComp.diagnostics.isEmpty(),
+                "prop17 compound trial " + trial + " diags: " + rComp.diagnostics);
+            assertTrue(!rComp.sugarCode.contains("_t0") && !rComp.sugarCode.contains("_tmp0"),
+                "prop17 compound trial " + trial + " leaked temp:\n" + rComp.sugarCode);
+            String compiledComp = SugarCompiler.compile(rComp.sugarCode, SugarCompiler.FuncMode.normal);
+            assertTrue(compiledComp.contains("op idiv") && compiledComp.contains("op emod"),
+                "prop17 compound trial " + trial + " did not lower to idiv+emod:\n" + compiledComp);
+
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 18: {@code if (a cmp1 k1 || b cmp2 k2)} and {@code if (a cmp1 k1 && b cmp2 k2)} lower to
+     * 3 instructions total ({@code op}, {@code select}, {@code jump}), preserve fractional truthiness on
+     * bare operands, and rebuild cleanly back to {@code ||} / {@code &&}.
+     */
+    private static void prop18LogicalOrAndSelectThreeLineOptimization(Random rng){
+        Vars.logicVars = new GlobalVars();
+        Vars.logicVars.putEntry("false", 0);
+        Vars.logicVars.putEntry("true", 1);
+
+        String[] cmps = {"==", "!=", "<", "<=", ">", ">="};
+
+        for(int trial = 0; trial < 40; trial++){
+            String c1 = cmps[rng.nextInt(cmps.length)];
+            String c2 = cmps[rng.nextInt(cmps.length)];
+            int k1 = rng.nextInt(5) - 2;
+            int k2 = rng.nextInt(5) - 2;
+            boolean isOr = rng.nextBoolean();
+            String op = isOr ? "||" : "&&";
+            String expr = "a " + c1 + " " + k1 + " " + op + " b " + c2 + " " + k2;
+
+            List<ExprCompiler.Line> ops = ExprCompiler.compile("op0", expr);
+            assertTrue(ops.size() == 2,
+                "prop18 trial " + trial + ": '" + expr + "' must compile to 2 ops (3 lines with jump), got " + ops.size() + ": " + ops);
+            StringBuilder sb = new StringBuilder();
+            for(ExprCompiler.Line st : ops){
+                sb.append(st.toText()).append('\n');
+            }
+            String opText = sb.toString();
+            assertTrue(opText.contains("select op0 "),
+                "prop18 trial " + trial + ": '" + expr + "' must use select, got:\n" + opText);
+
+            // Rebuild must recover || / &&
+            String rebuilt = ExprCompiler.rebuild(ops);
+            assertTrue(rebuilt != null && rebuilt.contains(op),
+                "prop18 trial " + trial + ": rebuild lost '" + op + "', got: " + rebuilt + "\nOPS:\n" + opText);
+
+            // End-to-end if statement in Code View must emit exactly 3 condition+jump lines before body
+            String tsIf = "if(" + expr + "){\n  hit = 1;\n}\n";
+            TsToSugar.Result tsRes = TsBridge.tsToSugar(tsIf, TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS));
+            assertTrue(tsRes.diagnostics.isEmpty(), "prop18 trial " + trial + " tsIf diags: " + tsRes.diagnostics);
+            String compiled = SugarCompiler.compile(tsRes.sugarCode, SugarCompiler.FuncMode.normal);
+            int nonMetaLines = 0;
+            StringBuilder execBody = new StringBuilder();
+            for(String line : compiled.split("\n")){
+                String t = line.trim();
+                if(t.isEmpty() || t.startsWith("#")) continue;
+                if(t.equals("set @counter 0") || t.startsWith("set __ls_sugar ")) continue;
+                execBody.append(line).append('\n');
+                if(t.endsWith(":")) continue;
+                nonMetaLines++;
+            }
+            // 2 condition ops + 1 jump + 1 set hit 1 = 4 instructions total!
+            assertTrue(nonMetaLines == 4,
+                "prop18 trial " + trial + ": if(" + expr + ") should be 4 instructions (3 cond+jump + 1 body), got "
+                    + nonMetaLines + ":\n" + compiled);
+
+            // Execute compiled logic against Java ground truth across boundary & fractional values
+            double[] testVals = {k1 - 1, k1, k1 + 1, k2 - 1, k2, k2 + 1, 0.0, 0.5, -0.5};
+            for(int t = 0; t < 6; t++){
+                double av = testVals[rng.nextInt(testVals.length)];
+                double bv = testVals[rng.nextInt(testVals.length)];
+                boolean left = evalCmp(av, c1, k1);
+                boolean right = evalCmp(bv, c2, k2);
+                double expected = (isOr ? (left || right) : (left && right)) ? 1.0 : 0.0;
+                double actual = evalLogic("set a " + av + "\nset b " + bv + "\nset hit 0\n" + execBody, "hit");
+                assertTrue(actual == expected,
+                    "prop18 trial " + trial + " (" + expr + ") at a=" + av + ", b=" + bv
+                        + ": expected " + expected + " got " + actual + "\nCODE:\n" + compiled);
+            }
+
+            // Bare fractional truthiness for a || b
+            List<ExprCompiler.Line> bareOr = ExprCompiler.compile("res", "a || b");
+            assertTrue(bareOr.size() == 2, "prop18 bare a || b must be 2 ops, got " + bareOr.size());
+            StringBuilder bsb = new StringBuilder();
+            for(ExprCompiler.Line st : bareOr){
+                bsb.append(st.toText()).append('\n');
+            }
+            double f1 = evalLogic("set a 0.5\nset b 0\n" + bsb, "res");
+            double f2 = evalLogic("set a 0\nset b -0.25\n" + bsb, "res");
+            double f3 = evalLogic("set a 0\nset b 0\n" + bsb, "res");
+            assertTrue(f1 == 1.0 && f2 == 1.0 && f3 == 0.0,
+                "prop18 fractional truthiness failed: " + f1 + "," + f2 + "," + f3);
+
+            totalChecks++;
+        }
+    }
+
+    private static boolean evalCmp(double a, String cmp, double b){
+        switch(cmp){
+            case "==": return a == b;
+            case "!=": return a != b;
+            case "<": return a < b;
+            case "<=": return a <= b;
+            case ">": return a > b;
+            case ">=": return a >= b;
+            default: throw new IllegalArgumentException(cmp);
+        }
+    }
+
+    private static double evalLogic(String code, String varName){
+        LExecutor exec = new LExecutor();
+        exec.load(LAssembler.assemble(code, false));
+        for(int i = 0; i < 64 && exec.counter.numval < exec.instructions.length; i++){
+            exec.runOnce();
+        }
+        mindustry.logic.LVar v = exec.optionalVar(varName);
+        return v == null ? Double.NaN : v.numval;
     }
 
     private static void assertTrue(boolean cond, String msg){

@@ -256,6 +256,7 @@ public final class TsScopeIndex{
                 case TsTokenBuffer.SLASH:
                 case TsTokenBuffer.SLASH_SLASH:
                 case TsTokenBuffer.PERCENT:
+                case TsTokenBuffer.PERCENT_PERCENT:
                 case TsTokenBuffer.POW:
                     return "number";
                 default:

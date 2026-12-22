@@ -906,6 +906,14 @@ public final class TsToSugar{
             switch(fn){
                 case "abs":
                 case "floor":
+                    if("floor".equals(fn) && call.args.get(0) instanceof TsAst.BinaryExpr div && div.opKind == TsTokenBuffer.SLASH){
+                        String l = TsExprBridge.toMlogOperand(div.left);
+                        String r = TsExprBridge.toMlogOperand(div.right);
+                        if(l != null && r != null){
+                            emitLine(tsLine, "op idiv " + targetVar + " " + l + " " + r);
+                            return true;
+                        }
+                    }
                 case "ceil":
                 case "round":
                 case "sqrt":
@@ -1519,6 +1527,7 @@ public final class TsToSugar{
             case TsTokenBuffer.SLASH: return "div";
             case TsTokenBuffer.SLASH_SLASH: return "idiv";
             case TsTokenBuffer.PERCENT: return "mod";
+            case TsTokenBuffer.PERCENT_PERCENT: return "emod";
             case TsTokenBuffer.POW: return "pow";
             case TsTokenBuffer.EQ: return "equal";
             case TsTokenBuffer.NEQ: return "notEqual";
@@ -1575,7 +1584,6 @@ public final class TsToSugar{
 
     private boolean needsExprHoisting(TsAst.Expr expr){
         if(expr == null) return false;
-        if(expr instanceof TsAst.IdentExpr id && id.name != null && id.name.indexOf('-') >= 0) return true;
         if(expr instanceof TsAst.IndexExpr idx){
             return hasHyphenRoot(idx.object) || needsExprHoisting(idx.object) || needsExprHoisting(idx.index);
         }
@@ -1607,11 +1615,6 @@ public final class TsToSugar{
 
     private TsAst.Expr hoistForExprCompiler(TsAst.Expr expr, int tsLine){
         if(expr == null) return null;
-        if(expr instanceof TsAst.IdentExpr id && id.name != null && id.name.indexOf('-') >= 0){
-            String tmp = nextTemp();
-            emitLine(tsLine, "set " + tmp + " " + id.name);
-            return new TsAst.IdentExpr(id.line, id.column, id.endColumn, tmp);
-        }
         if(expr instanceof TsAst.IndexExpr idx){
             if(hasHyphenRoot(idx.object) || needsExprHoisting(idx.object) || needsExprHoisting(idx.index)){
                 String tmp = nextTemp();

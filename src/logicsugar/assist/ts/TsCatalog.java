@@ -425,6 +425,9 @@ public final class TsCatalog{
         sub(MATH_FUNCTIONS, "angle", new String[]{"x", "y"}, new String[]{"number"}, "Vector angle in degrees", false);
         sub(MATH_FUNCTIONS, "angleDiff", new String[]{"a", "b"}, new String[]{"number"}, "Shortest angle difference", false);
         sub(MATH_FUNCTIONS, "noise", new String[]{"x", "y"}, new String[]{"number"}, "2D simplex noise", false);
+        sub(MATH_FUNCTIONS, "emod", new String[]{"a", "b"}, new String[]{"number"}, "Euclidean modulo (a %% b, always non-negative)", false);
+        sub(MATH_FUNCTIONS, "idiv", new String[]{"a", "b"}, new String[]{"number"}, "Integer floor division (a // b)", false);
+        sub(MATH_FUNCTIONS, "logn", new String[]{"x", "base"}, new String[]{"number"}, "Logarithm of x to base", false);
     }
 
     public static List<String> sensorProperties(){

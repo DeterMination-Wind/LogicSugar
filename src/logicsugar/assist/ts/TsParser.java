@@ -755,7 +755,8 @@ public final class TsParser{
             case TsTokenBuffer.STAR:
             case TsTokenBuffer.SLASH:
             case TsTokenBuffer.SLASH_SLASH:
-            case TsTokenBuffer.PERCENT: return 10;
+            case TsTokenBuffer.PERCENT:
+            case TsTokenBuffer.PERCENT_PERCENT: return 10;
             case TsTokenBuffer.POW: return 11;
             default: return 0;
         }

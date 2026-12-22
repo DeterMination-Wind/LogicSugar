@@ -540,11 +540,12 @@ public class SugarCompilerSelfTest{
         Vars.logicVars.putEntry("false", 0);
         Vars.logicVars.putEntry("true", 1);
         String orOps = exprOps("hit", "a || b");
-        check(orOps.contains("op land") && orOps.contains("op or"), "|| did not lower to land/or: " + orOps);
+        check(orOps.contains("op notEqual") && orOps.contains("select hit notEqual"),
+            "|| did not lower to 2-op select chain: " + orOps);
         check(!orOps.contains("op or hit a b") && !orOps.contains("op or _0 a b"),
             "|| still bitwise-ors the operands: " + orOps);
         String rebuilt = ExprCompiler.rebuild(ExprCompiler.compile("hit", "a || b"));
-        check("a||b".equals(rebuilt), "|| did not rebuild from its land/or chain, got: " + rebuilt);
+        check("a||b".equals(rebuilt), "|| did not rebuild from its select chain, got: " + rebuilt);
         check(executeCode("set a 0.5\nset b 0\n" + orOps, "hit") == 1, "0.5 || 0 must be 1");
         check(executeCode("set a 0\nset b 0\n" + orOps, "hit") == 0, "0 || 0 must be 0");
         check(executeCode("set a -0.5\nset b 0\n" + orOps, "hit") == 1, "-0.5 || 0 must be 1");

@@ -49,6 +49,7 @@ public final class TsTokenBuffer{
     public static final int PLUS_PLUS = 56;    // ++
     public static final int MINUS_MINUS = 57;  // --
     public static final int SLASH_SLASH = 58;  // // (Python floor div)
+    public static final int PERCENT_PERCENT = 59; // %% (Euclidean mod)
 
     public static final int EQ = 60;           // ==
     public static final int NEQ = 61;          // !=

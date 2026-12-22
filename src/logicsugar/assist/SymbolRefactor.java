@@ -62,7 +62,12 @@ public final class SymbolRefactor{
         char first = name.charAt(0);
         if(!isIdentStart(first)) return false;
         for(int i = 1; i < name.length(); i++){
-            if(!isIdentPart(name.charAt(i))) return false;
+            char c = name.charAt(i);
+            if(c == '-'){
+                if(i + 1 >= name.length() || name.charAt(i - 1) == '-') return false;
+                continue;
+            }
+            if(!isIdentPart(c)) return false;
         }
         return true;
     }
@@ -291,6 +296,23 @@ public final class SymbolRefactor{
                 i = patchEnd;
                 continue;
             }
+            if(c == '`'){
+                int end = expr.indexOf('`', i + 1);
+                if(end == -1){
+                    out.append(expr, i, len);
+                    break;
+                }
+                String ident = expr.substring(i + 1, end);
+                if(ident.equals(oldName)){
+                    if(newName.indexOf('-') >= 0) out.append('`').append(newName).append('`');
+                    else out.append(newName);
+                    count[0]++;
+                }else{
+                    out.append(expr, i, end + 1);
+                }
+                i = end + 1;
+                continue;
+            }
             if(c == '@'){
                 int start = i++;
                 while(i < len && (isIdentPart(expr.charAt(i)) || expr.charAt(i) == '-')) i++;
@@ -303,7 +325,8 @@ public final class SymbolRefactor{
                 String ident = expr.substring(start, i);
                 boolean isMemberAccess = start > 0 && expr.charAt(start - 1) == '.';
                 if(!isMemberAccess && ident.equals(oldName)){
-                    out.append(newName);
+                    if(newName.indexOf('-') >= 0) out.append('`').append(newName).append('`');
+                    else out.append(newName);
                     count[0]++;
                 }else{
                     out.append(ident);

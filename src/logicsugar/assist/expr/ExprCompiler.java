@@ -405,9 +405,11 @@ public class ExprCompiler{
     static class Token{
         final TokType type;
         final String text;
-        /** token 在原始字符串中的起始位置（用于高亮保留原始空白） */
+        /** token 在原始字符串中的起始与结束位置（用于高亮保留原始空白与反引号变量） */
         final int start;
-        Token(TokType t, String s, int start){ this.type = t; this.text = s; this.start = start; }
+        final int end;
+        Token(TokType t, String s, int start){ this(t, s, start, start + s.length()); }
+        Token(TokType t, String s, int start, int end){ this.type = t; this.text = s; this.start = start; this.end = end; }
     }
 
     static final String[] MULTI_OPS = {"===", ">>>", "<=", ">=", "==", "!=", "<<", ">>", "%%", "//", "&&", "||"};
@@ -436,6 +438,27 @@ public class ExprCompiler{
                 int start = i;
                 while(i < len && (Character.isDigit(expr.charAt(i)) || expr.charAt(i) == '.')) i++;
                 tokens.add(new Token(TokType.NUM, expr.substring(start, i), start));
+                continue;
+            }
+            if(c == '`'){
+                int start = i;
+                int close = expr.indexOf('`', start + 1);
+                if(close <= start + 1){
+                    throw new ParseException(msg("la.err.unrecognized_char", c, start));
+                }
+                String ident = expr.substring(start + 1, close);
+                char first = ident.charAt(0);
+                if(!(Character.isLetter(first) || first == '_')){
+                    throw new ParseException(msg("la.err.unrecognized_char", c, start));
+                }
+                for(int k = 1; k < ident.length(); k++){
+                    char ch = ident.charAt(k);
+                    if(!(Character.isLetterOrDigit(ch) || ch == '_' || ch == '-')){
+                        throw new ParseException(msg("la.err.unrecognized_char", ch, start + 1 + k));
+                    }
+                }
+                tokens.add(new Token(TokType.IDENT, ident, start, close + 1));
+                i = close + 1;
                 continue;
             }
             if(Character.isLetter(c) || c == '_' || c == '@'){
@@ -1388,7 +1411,13 @@ public class ExprCompiler{
     static String compileNode(Node node, List<Line> ops, TempStack temps){
         if(node instanceof Num) return formatNum(((Num)node).val);
         if(node instanceof Str) return ((Str)node).text;
-        if(node instanceof Var) return ((Var)node).name;
+        if(node instanceof Var){
+            String n = ((Var)node).name;
+            if(n.indexOf('-') >= 0 && !n.startsWith("@") && dataPatchOperandEnd(n, 0) != n.length()){
+                return "`" + n + "`";
+            }
+            return n;
+        }
 
         if(node instanceof ArrayLen){
             // F1: len(buf) —— 已声明数组的长度，编译期折叠为 size 字面量
@@ -1498,9 +1527,12 @@ public class ExprCompiler{
 
         if(node instanceof Binary){
             Binary bn = (Binary)node;
+            if("lor".equals(bn.op)) return compileLogicalOr(bn.l, bn.r, ops, temps);
+            if("land".equals(bn.op) && bn.r instanceof Binary rc && isSelectConditionOp(rc.op)){
+                return compileLogicalAndCompare(bn.l, rc, ops, temps);
+            }
             String left = compileNode(bn.l, ops, temps);
             String right = compileNode(bn.r, ops, temps);
-            if("lor".equals(bn.op)) return compileLogicalOr(left, right, ops, temps);
             if(foldCounterConstants){
                 // 整棵子树的实参都是字面量时算出常量：`5*2` → `10`。折叠路径不分配临时量、
                 // 不发射 op，直接返回字面量（两个操作数本来就只是字面量文本，没有临时量可回收）。
@@ -1539,21 +1571,81 @@ public class ExprCompiler{
      * or of two 0/1 truth values. Bitwise {@code op or} on the original operands is not used,
      * because that truncates to {@code long} and treats every fraction in (-1, 1) as false.
      */
-    private static String compileLogicalOr(String left, String right, List<Line> ops, TempStack temps){
-        if(foldCounterConstants){
-            String folded = foldBinaryConstant("lor", left, right);
+    private static boolean isBooleanResult(Node node){
+        if(node instanceof Binary b){
+            return isSelectConditionOp(b.op) || "land".equals(b.op) || "lor".equals(b.op);
+        }
+        if(node instanceof Unary u){
+            return "!".equals(u.op);
+        }
+        return false;
+    }
+
+    /**
+     * Compiles {@code left || right} using Mindustry's {@code select} instruction:
+     * <ul>
+     *   <li>{@code (a == 1) || (b > 2)} -> {@code op equal t a 1; select t greaterThan b 2 1 t} (2 ops, 3 lines with jump).</li>
+     *   <li>{@code x || y} -> {@code op notEqual t x 0; select t notEqual y 0 1 t} (2 ops, preserves fractional truthiness).</li>
+     * </ul>
+     */
+    private static String compileLogicalOr(Node leftNode, Node rightNode, List<Line> ops, TempStack temps){
+        if(foldCounterConstants && leftNode instanceof Num ln && rightNode instanceof Num rn){
+            String folded = foldBinaryConstant("lor", formatNum(ln.val), formatNum(rn.val));
             if(folded != null) return folded;
         }
-        String leftTruthy = temps.fresh();
-        ops.add(new OpLine("land", leftTruthy, left, left));
-        String rightTruthy = temps.fresh();
-        ops.add(new OpLine("land", rightTruthy, right, right));
-        String dest = temps.fresh();
-        ops.add(new OpLine("or", dest, leftTruthy, rightTruthy));
+        String left = compileNode(leftNode, ops, temps);
+        String leftBool;
+        if(isBooleanResult(leftNode)){
+            leftBool = left;
+        }else{
+            leftBool = temps.alloc(left);
+            ops.add(new OpLine("notEqual", leftBool, left, "0"));
+        }
+        if(rightNode instanceof Binary rc && isSelectConditionOp(rc.op)){
+            String rl = compileNode(rc.l, ops, temps);
+            String rr = compileNode(rc.r, ops, temps);
+            String dest = temps.alloc(rl, rr, leftBool);
+            ops.add(new SelectLine(dest, rc.op, rl, rr, "1", leftBool));
+            return dest;
+        }
+        String right = compileNode(rightNode, ops, temps);
+        String dest = temps.alloc(right, leftBool);
+        ops.add(new SelectLine(dest, "notEqual", right, "0", "1", leftBool));
         return dest;
     }
 
-    /** Folds {@code (a && a) || (b && b)} back into {@code a || b} after temp substitution. */
+    /**
+     * Compiles {@code left && (rl cmp rr)} using {@code select}:
+     * {@code (a == 1) && (b > 2)} -> {@code op equal t a 1; select t greaterThan b 2 t 0} (2 ops, 3 lines with jump).
+     */
+    private static String compileLogicalAndCompare(Node leftNode, Binary rightCmp, List<Line> ops, TempStack temps){
+        String left = compileNode(leftNode, ops, temps);
+        String leftBool;
+        if(isBooleanResult(leftNode)){
+            leftBool = left;
+        }else{
+            leftBool = temps.alloc(left);
+            ops.add(new OpLine("notEqual", leftBool, left, "0"));
+        }
+        String rl = compileNode(rightCmp.l, ops, temps);
+        String rr = compileNode(rightCmp.r, ops, temps);
+        String dest = temps.alloc(rl, rr, leftBool);
+        ops.add(new SelectLine(dest, rightCmp.op, rl, rr, leftBool, "0"));
+        return dest;
+    }
+
+    private static boolean isNumericConst(Node n, double expected){
+        return n instanceof Num num && Double.doubleToLongBits(num.val) == Double.doubleToLongBits(expected);
+    }
+
+    private static Node unwrapNotEqualZero(Node n){
+        if(n instanceof Binary b && "notEqual".equals(b.op) && isNumericConst(b.r, 0d)){
+            return b.l;
+        }
+        return null;
+    }
+
+    /** Folds both select-based {@code ||}/{@code &&} and legacy {@code (a && a) | (b && b)} back into {@code ||}/{@code &&}. */
     private static Node foldLogicalOr(Node node){
         if(node instanceof Unary){
             Unary unary = (Unary)node;
@@ -1564,6 +1656,26 @@ public class ExprCompiler{
             Node c = foldLogicalOr(t.cond);
             Node th = foldLogicalOr(t.thenExpr);
             Node el = foldLogicalOr(t.elseExpr);
+            // Fold select(cond, 1, leftBool) -> left || rhs
+            if(isNumericConst(th, 1d)){
+                Node unwrappedEl = unwrapNotEqualZero(el);
+                Node lhs = unwrappedEl != null ? unwrappedEl : (isBooleanResult(el) ? el : null);
+                if(lhs != null){
+                    Node unwrappedC = unwrapNotEqualZero(c);
+                    Node rhs = unwrappedC != null ? unwrappedC : (isBooleanResult(c) ? c : null);
+                    if(rhs != null){
+                        return new Binary("lor", lhs, rhs);
+                    }
+                }
+            }
+            // Fold select(cond, leftBool, 0) -> left && cond
+            if(isNumericConst(el, 0d) && isBooleanResult(c)){
+                Node unwrappedTh = unwrapNotEqualZero(th);
+                Node lhs = unwrappedTh != null ? unwrappedTh : (isBooleanResult(th) ? th : null);
+                if(lhs != null){
+                    return new Binary("land", lhs, c);
+                }
+            }
             return (c == t.cond && th == t.thenExpr && el == t.elseExpr) ? t : new Ternary(c, th, el);
         }
         if(!(node instanceof Binary)) return node;
@@ -1630,7 +1742,9 @@ public class ExprCompiler{
             }
         }
 
-        return nodeToString(foldLogicalOr(expr));
+        Node folded = foldLogicalOr(expr);
+        if(root instanceof SelectLine && folded instanceof Ternary) return null;
+        return nodeToString(folded);
     }
 
     /**
@@ -2197,6 +2311,11 @@ public class ExprCompiler{
         // 变量 __ls_que_q_count，卡片就带着内部名出去了。
         ArrayFold fold = folds == null ? null : folds.get(op);
         if(fold != null && fold != ArrayFold.CONSUMED) return foldNode(fold);
+        if(op instanceof SelectLine sel && !SpanAccess.BUILDING.equals(sel.result)
+            && ("1".equals(sel.a) || "0".equals(sel.b))){
+            Node cond = new Binary(sel.op, operandToNode(sel.comp0), operandToNode(sel.comp1));
+            return new Ternary(cond, operandToNode(sel.a), operandToNode(sel.b));
+        }
         if(!(op instanceof OpLine opLine)) return null;
         // read 指令行未命中注册表（含手写 read）：不折叠，保持原样
         if(op instanceof ReadLine) return null;

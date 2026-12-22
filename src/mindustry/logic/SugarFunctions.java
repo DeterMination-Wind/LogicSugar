@@ -1824,6 +1824,21 @@ public final class SugarFunctions{
                 }
                 out.append(expr, i, end + 1);
                 i = end + 1;
+            }else if(c == '`'){
+                int end = expr.indexOf('`', i + 1);
+                if(end == -1){
+                    out.append(expr, i, expr.length());
+                    break;
+                }
+                String token = expr.substring(i + 1, end);
+                String rep = map.get(token);
+                if(rep != null){
+                    if(rep.indexOf('-') >= 0) out.append('`').append(rep).append('`');
+                    else out.append(rep);
+                }else{
+                    out.append(expr, i, end + 1);
+                }
+                i = end + 1;
             }else if(c == '@'){
                 int start = i++;
                 while(i < expr.length() && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;

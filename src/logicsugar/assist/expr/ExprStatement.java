@@ -362,9 +362,10 @@ public class ExprStatement extends LStatement{
                 // 富文本里只有 `[` 需要转义：Arc 的标记解析把 `[[` 当作字面量 `[`，
                 // 而 `]` 本来就是普通字符——把 `]` 也转义成 `]]` 会在卡片上多显示一个 `]`
                 // （`result = list[1]` 显示成 `list[1]]`，见 highlightTextIsUnchanged 回归）。
-                String text = tok.text.replace("[", "[[");
+                String raw = expr.substring(tok.start, Math.min(expr.length(), tok.end));
+                String text = raw.replace("[", "[[");
                 sb.append("[").append(color).append("]").append(text).append("[]");
-                lastEnd = tok.start + tok.text.length();
+                lastEnd = tok.end;
             }
             // 尾部空白
             if(lastEnd < expr.length()){

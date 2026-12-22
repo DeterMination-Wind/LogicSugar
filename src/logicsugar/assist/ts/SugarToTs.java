@@ -1243,6 +1243,8 @@ public final class SugarToTs{
             case "angle":
             case "angleDiff":
             case "noise":
+            case "emod":
+            case "logn":
                 writeLine(prefix + "Math." + kind + "(" + a + ", " + b + ");", sugarIdx);
                 return;
             case "abs":
