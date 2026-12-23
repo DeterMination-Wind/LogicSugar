@@ -1411,13 +1411,7 @@ public class ExprCompiler{
     static String compileNode(Node node, List<Line> ops, TempStack temps){
         if(node instanceof Num) return formatNum(((Num)node).val);
         if(node instanceof Str) return ((Str)node).text;
-        if(node instanceof Var){
-            String n = ((Var)node).name;
-            if(n.indexOf('-') >= 0 && !n.startsWith("@") && dataPatchOperandEnd(n, 0) != n.length()){
-                return "`" + n + "`";
-            }
-            return n;
-        }
+        if(node instanceof Var) return ((Var)node).name;
 
         if(node instanceof ArrayLen){
             // F1: len(buf) —— 已声明数组的长度，编译期折叠为 size 字面量
@@ -2489,7 +2483,13 @@ public class ExprCompiler{
     static String nodeToString(Node node){
         if(node instanceof Num) return formatNum(((Num)node).val);
         if(node instanceof Str) return ((Str)node).text;
-        if(node instanceof Var) return ((Var)node).name;
+        if(node instanceof Var){
+            String n = ((Var)node).name;
+            if(n.indexOf('-') >= 0 && !n.startsWith("@") && dataPatchOperandEnd(n, 0) != n.length()){
+                return "`" + n + "`";
+            }
+            return n;
+        }
 
         if(node instanceof Call){
             Call c = (Call)node;

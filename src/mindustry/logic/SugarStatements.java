@@ -988,18 +988,9 @@ public final class SugarStatements{
                     field(row1, pool, v -> pool = v).width(84f).padLeft(4f).self(c -> hint(c, "unitpoolop.pool"));
                     row1.button(b -> {
                         b.add(op);
-                        b.clicked(() -> {
-                            op = nextOp(op);
-                            if("syncTo".equals(op) || "syncFrom".equals(op)){
-                                if("0".equals(arg1)) arg1 = "cell1";
-                                if("@unit".equals(arg2)) arg2 = "0";
-                            }else if("set".equals(op)){
-                                if("cell1".equals(arg1)) arg1 = "0";
-                                if("0".equals(arg2)) arg2 = "@unit";
-                            }
-                            rebuildBody(t);
-                            SugarCanvas.refreshCurrent();
-                        });
+                        b.clicked(() -> showSelect(b, OPS, op, selected -> {
+                            applyOpSelection(selected, t);
+                        }, 2, c -> c.size(110f, 38f)));
                     }, Styles.logict, () -> {}).height(36f).minWidth(76f).padLeft(6f).self(c -> hint(c, "unitpoolop.op"));
                 }).left().row();
                 t.table(row2 -> {
@@ -1012,21 +1003,25 @@ public final class SugarStatements{
                 field(t, pool, v -> pool = v).width(84f).padLeft(4f).self(c -> hint(c, "unitpoolop.pool"));
                 t.button(b -> {
                     b.add(op);
-                    b.clicked(() -> {
-                        op = nextOp(op);
-                        if("syncTo".equals(op) || "syncFrom".equals(op)){
-                            if("0".equals(arg1)) arg1 = "cell1";
-                            if("@unit".equals(arg2)) arg2 = "0";
-                        }else if("set".equals(op)){
-                            if("cell1".equals(arg1)) arg1 = "0";
-                            if("0".equals(arg2)) arg2 = "@unit";
-                        }
-                        rebuildBody(t);
-                        SugarCanvas.refreshCurrent();
-                    });
+                    b.clicked(() -> showSelect(b, OPS, op, selected -> {
+                        applyOpSelection(selected, t);
+                    }, 2, c -> c.size(110f, 38f)));
                 }, Styles.logict, () -> {}).height(38f).minWidth(76f).padLeft(6f).self(c -> hint(c, "unitpoolop.op"));
                 addDynamicFields(t, 84f);
             }
+        }
+
+        private void applyOpSelection(String selected, Table t){
+            op = sanitizeOp(selected);
+            if("syncTo".equals(op) || "syncFrom".equals(op)){
+                if("0".equals(arg1)) arg1 = "cell1";
+                if("@unit".equals(arg2)) arg2 = "0";
+            }else if("set".equals(op)){
+                if("cell1".equals(arg1)) arg1 = "0";
+                if("0".equals(arg2)) arg2 = "@unit";
+            }
+            rebuildBody(t);
+            SugarCanvas.refreshCurrent();
         }
 
         private void addDynamicFields(Table row, float w){

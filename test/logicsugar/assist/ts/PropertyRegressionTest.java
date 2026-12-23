@@ -31,6 +31,7 @@ import mindustry.ui.Fonts;
 import mindustry.ui.Styles;
 import logicsugar.assist.data.DataModules;
 import logicsugar.assist.SymbolRefactor;
+import logicsugar.assist.VarDisplayFilter;
 import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.UnitPoolRegistry;
 import mindustry.logic.GlobalVars;
@@ -97,6 +98,10 @@ public final class PropertyRegressionTest{
         prop16HyphenatedVarsInConditionsAndExpressions(rng);
         prop17MathEmodLognIdivAndHyphenFloorDiv(rng);
         prop18LogicalOrAndSelectThreeLineOptimization(rng);
+        prop19ForceRestartNeverSkipped(rng);
+        prop20UnitPoolOpPopupListSelector();
+        prop21MobileFieldDialogBottomTapNeverCancels(rng);
+        prop22UnitPoolSlotVarsVisibleAndFullRange(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -1079,6 +1084,26 @@ public final class PropertyRegressionTest{
                 "prop16 trial " + trial + " (" + lang + ") compiled logic hoisted hyphenated vars:\n" + compiled);
             assertTrue(compiled.contains(v1) && compiled.contains(v2),
                 "prop16 trial " + trial + " (" + lang + ") compiled logic missing vars:\n" + compiled);
+            for(String cl : compiled.split("\n")){
+                if(!cl.trim().startsWith("#")){
+                    assertTrue(!cl.contains("`"),
+                        "prop16 trial " + trial + " (" + lang + ") leaked backticks into executable mlog line: " + cl);
+                }
+            }
+            // Execute a minimal hyphenated-var if condition on LExecutor to verify real var binding
+            String execSrc = "set " + v1 + " 0\nset " + v2 + " 1\nset hit 0\n"
+                + "ifbegin expr \"(`" + v1 + "` == 0) || (`" + v2 + "` == 0)\" 4\n"
+                + "set hit 1\nblockend\n";
+            String execCompiled = SugarCompiler.compile(execSrc, SugarCompiler.FuncMode.normal);
+            for(String cl : execCompiled.split("\n")){ if(!cl.trim().startsWith("#")) assertTrue(!cl.contains("`"), "prop16 execCompiled leaked backtick: " + cl); }
+            StringBuilder eb = new StringBuilder();
+            for(String ln : execCompiled.split("\n")){
+                String t = ln.trim();
+                if(t.isEmpty() || t.startsWith("#") || t.equals("set @counter 0") || t.startsWith("set __ls_sugar ")) continue;
+                eb.append(ln).append('\n');
+            }
+            assertTrue(evalLogic(eb.toString(), "hit") == 1.0,
+                "prop16 trial " + trial + ": hyphenated var condition evaluated wrong on LExecutor:\n" + execCompiled);
 
             // SymbolRefactor must preserve/rename backtick-quoted hyphenated vars inside expr/ifexpr
             SymbolRefactor.RenameResult rr = SymbolRefactor.renameSymbol(res.sugarCode, v1, "new-name");
@@ -1286,6 +1311,11 @@ public final class PropertyRegressionTest{
     }
 
     private static double evalLogic(String code, String varName){
+        if(Vars.logicVars == null){
+            Vars.logicVars = new GlobalVars();
+            Vars.logicVars.putEntry("false", 0);
+            Vars.logicVars.putEntry("true", 1);
+        }
         LExecutor exec = new LExecutor();
         exec.load(LAssembler.assemble(code, false));
         for(int i = 0; i < 64 && exec.counter.numval < exec.instructions.length; i++){
@@ -1293,6 +1323,171 @@ public final class PropertyRegressionTest{
         }
         mindustry.logic.LVar v = exec.optionalVar(varName);
         return v == null ? Double.NaN : v.numval;
+    }
+
+    /**
+     * Property 19: Clicking {@code @logic.restart} ("重新运行") sets {@code forceRestart = true};
+     * {@code SugarLogicDialog.submit} must NEVER skip submitting/restarting even when code is untouched.
+     */
+    private static void prop19ForceRestartNeverSkipped(Random rng){
+        for(int trial = 0; trial < 25; trial++){
+            String code = "set x " + rng.nextInt(100) + "\nprint x";
+            assertTrue(SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, false, code, code, code),
+                "prop19 trial " + trial + ": untouched exit without forceRestart should skip");
+            assertTrue(!SugarLogicDialog.shouldSkipUntouchedSubmit(true, false, false, true, code, code, code),
+                "prop19 trial " + trial + ": forceRestart=true must NOT skip submit");
+            totalChecks++;
+        }
+        try{
+            String dlgSrc = new String(
+                Files.readAllBytes(Paths.get("src/mindustry/logic/SugarLogicDialog.java")),
+                StandardCharsets.UTF_8);
+            assertTrue(dlgSrc.contains("boolean restart = consumeForceRestart();"),
+                "prop19: SugarLogicDialog.submit must consume forceRestart");
+            assertTrue(dlgSrc.contains("if(!restart && executor != null && !bundle.hasWorkers() && finalCompiled.equals(currentCode(executor)))"),
+                "prop19: SugarLogicDialog.submit must bypass equal-code short-circuit when restart=true");
+            totalChecks++;
+        }catch(Exception e){
+            throw new AssertionError("prop19 failed reading SugarLogicDialog.java", e);
+        }
+    }
+
+    /**
+     * Property 20: {@code UnitPoolOpStatement} must use a popup list selector ({@code showSelect})
+     * rather than cycling one-by-one via {@code nextOp}, and serialize/parse all 7 operations cleanly.
+     */
+    private static void prop20UnitPoolOpPopupListSelector(){
+        try{
+            String stmtSrc = new String(
+                Files.readAllBytes(Paths.get("src/mindustry/logic/SugarStatements.java")),
+                StandardCharsets.UTF_8);
+            int idx = stmtSrc.indexOf("public static class UnitPoolOpStatement");
+            assertTrue(idx > 0, "prop20: UnitPoolOpStatement not found");
+            String body = stmtSrc.substring(idx, Math.min(stmtSrc.length(), idx + 4500));
+            assertTrue(body.contains("showSelect(b, OPS, op,"),
+                "prop20: UnitPoolOpStatement must open showSelect popup list for OPS");
+            assertTrue(!body.contains("op = nextOp(op)"),
+                "prop20: UnitPoolOpStatement must no longer cycle via nextOp(op)");
+            totalChecks++;
+        }catch(Exception e){
+            throw new AssertionError("prop20 failed reading SugarStatements.java", e);
+        }
+        String[] ops = {"bind", "set", "get", "readFlag", "writeFlag", "syncTo", "syncFrom"};
+        for(String op : ops){
+            SugarStatements.UnitPoolOpStatement st = new SugarStatements.UnitPoolOpStatement();
+            st.pool = "squad";
+            st.op = op;
+            st.arg1 = ("syncTo".equals(op) || "syncFrom".equals(op)) ? "cell1" : "0";
+            st.arg2 = ("syncTo".equals(op) || "syncFrom".equals(op)) ? "0" : "@unit";
+            st.result = "u";
+            StringBuilder sb = new StringBuilder();
+            st.write(sb);
+            LStatement parsed = SugarStatements.parseUnitPoolOp(sb.toString().split(" "));
+            assertTrue(parsed instanceof SugarStatements.UnitPoolOpStatement up && op.equals(up.op),
+                "prop20: round-trip failed for op " + op + " -> " + sb);
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 21: Tapping below the mobile input sheet (thumb-slip under the Apply/Cancel buttons)
+     * must NEVER cancel the dialog; only taps strictly above the sheet top edge cancel.
+     */
+    private static void prop21MobileFieldDialogBottomTapNeverCancels(Random rng){
+        for(int trial = 0; trial < 30; trial++){
+            float sheetY = 160f + rng.nextFloat() * 240f;
+            float sheetH = 110f + rng.nextFloat() * 120f;
+            Table sheet = new Table();
+            sheet.setBounds(10f, sheetY, 340f, sheetH);
+            float sheetTop = sheetY + sheetH;
+
+            // Taps below sheet (e.g. slipping under "确定" button) must NOT cancel
+            float belowY = sheetY - 1f - rng.nextFloat() * 60f;
+            assertTrue(!MobileBlockFieldDialog.shouldCancelForBackdropTap(belowY, sheet),
+                "prop21 trial " + trial + ": tap below sheet (" + belowY + " < " + sheetY + ") must not cancel");
+            // Taps at sheet height/sides must NOT cancel
+            assertTrue(!MobileBlockFieldDialog.shouldCancelForBackdropTap(sheetY + sheetH * 0.5f, sheet),
+                "prop21 trial " + trial + ": tap beside sheet must not cancel");
+            // Taps strictly above sheet top edge MUST cancel
+            float aboveY = sheetTop + 1f + rng.nextFloat() * 200f;
+            assertTrue(MobileBlockFieldDialog.shouldCancelForBackdropTap(aboveY, sheet),
+                "prop21 trial " + trial + ": tap above sheet (" + aboveY + " > " + sheetTop + ") must cancel");
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 22: UnitPool slot variables ({@code __ls_up_<pool>_<idx>}) must remain visible in
+     * {@code VarDisplayFilter} while internal scratch vars stay hidden, and all {@code 0..n-1}
+     * slots must store/retrieve accurately for both small ({@code <= 4}) and large ({@code >= 5}) pools.
+     */
+    private static void prop22UnitPoolSlotVarsVisibleAndFullRange(Random rng){
+        String[] poolNames = {"squad", "miners", "u_pool", "air1", "harvesters"};
+        for(int trial = 0; trial < 30; trial++){
+            String pool = poolNames[rng.nextInt(poolNames.length)];
+            int idx = rng.nextInt(32);
+            String slotVar = "__ls_up_" + pool + "_" + idx;
+            assertTrue(!VarDisplayFilter.isSugarInternal(slotVar),
+                "prop22 trial " + trial + ": unitpool slot var must be visible: " + slotVar);
+
+            // Scratch / internal compiler vars must stay hidden
+            String[] hidden = {
+                "__ls_up_" + pool + "_idx",
+                "__ls_up_" + pool + "_val",
+                "__ls_up_" + pool + "_ret",
+                "__ls_up_saved_u",
+                "__ls_up_si",
+                "__ls_up_u",
+                "__ls_up_i",
+                "__ls_cond_0",
+                "_0",
+                "_12"
+            };
+            for(String h : hidden){
+                assertTrue(VarDisplayFilter.isSugarInternal(h),
+                    "prop22 trial " + trial + ": internal scratch var must stay hidden: " + h);
+            }
+            totalChecks++;
+        }
+
+        // Verify all 0..n-1 slots round-trip accurately on LExecutor (both select <=4 and jump-table >=5)
+        int[] sizes = {2, 4, 5, 8};
+        for(int n : sizes){
+            StringBuilder sugar = new StringBuilder();
+            sugar.append("unitpool p ").append(n).append(" value\n");
+            sugar.append("set sum 0\n");
+            sugar.append("forbegin i 0 1 lessThan ").append(n).append(" 4\n");
+            sugar.append("op add v i 10\n");
+            sugar.append("unitpoolop p set i v ~\n");
+            sugar.append("blockend\n");
+            sugar.append("forbegin j 0 1 lessThan ").append(n).append(" 8\n");
+            sugar.append("unitpoolop p get j ~ got\n");
+            sugar.append("op add sum sum got\n");
+            sugar.append("blockend\n");
+            String compiled = SugarCompiler.compile(sugar.toString(), SugarCompiler.FuncMode.normal);
+            StringBuilder eb = new StringBuilder();
+            for(String ln : compiled.split("\n")){
+                String t = ln.trim();
+                if(t.isEmpty() || t.startsWith("#") || t.startsWith("set __ls_sugar ")) continue;
+                if(t.equals("set @counter 0")){
+                    eb.append("stop\n");
+                    continue;
+                }
+                eb.append(ln).append('\n');
+            }
+            LExecutor exec = new LExecutor();
+            exec.load(LAssembler.assemble(eb.toString(), false));
+            for(int step = 0; step < 500 && exec.counter.numval < exec.instructions.length; step++){
+                exec.runOnce();
+            }
+            double expectedSum = 0;
+            for(int k = 0; k < n; k++) expectedSum += (k + 10);
+            mindustry.logic.LVar sv = exec.optionalVar("sum");
+            assertTrue(sv != null && sv.numval == expectedSum,
+                "prop22 unitpool size=" + n + " expected sum=" + expectedSum + " got=" + (sv == null ? "null" : sv.numval)
+                    + "\nCODE:\n" + compiled);
+            totalChecks++;
+        }
     }
 
     private static void assertTrue(boolean cond, String msg){

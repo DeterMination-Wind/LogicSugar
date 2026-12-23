@@ -363,25 +363,28 @@ public final class MobileBlockFieldDialog extends Dialog{
             RustwrightTheme.BG_PILL, RustwrightTheme.ACCENT_BLUE, RustwrightTheme.TEXT_PRIMARY,
             this::applyAndClose
         );
-        actionRow.add(cancelBtn).height(34f).minWidth(76f).padRight(8f);
-        actionRow.add(applyBtn).height(34f).minWidth(86f);
-        sheet.add(actionRow).growX().minWidth(0f);
+        actionRow.add(cancelBtn).height(42f).minWidth(84f).padRight(10f);
+        actionRow.add(applyBtn).height(42f).minWidth(104f);
+        sheet.add(actionRow).growX().minWidth(0f).padBottom(4f);
 
-        // Anchor sheet above the soft keyboard with flexible top spacer
+        // Anchor sheet flush above the soft keyboard with flexible top spacer (no bottom gap under Apply)
         cont.top();
         cont.add().growY().row();
         float maxW = Core.scene != null ? Math.min(540f, Math.max(300f, Core.scene.getWidth() / Math.max(0.5f, Scl.scl(1f)) - 16f)) : 400f;
-        cont.add(sheet).width(maxW).growX().maxWidth(540f).pad(8f).row();
+        cont.add(sheet).width(maxW).growX().maxWidth(540f).pad(8f, 8f, 0f, 8f).row();
         cont.add(imeSpacer).growX().minWidth(0f);
 
-        // Clicking blank backdrop outside the sheet cancels and closes the dialog instead of only hiding IME
+        // Only cancel when tapping the dimmed backdrop strictly ABOVE the sheet, so thumb-slips
+        // below the Apply/Cancel buttons (into the IME margin) are never misread as Cancel.
         addCaptureListener(new InputListener(){
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(pointer != 0) return false;
                 Element target = event != null ? event.targetActor : null;
                 if(target == null || !target.isDescendantOf(sheet)){
-                    cancelAndClose();
+                    if(shouldCancelForBackdropTap(event != null ? event.stageY : y, sheet)){
+                        cancelAndClose();
+                    }
                     if(event != null) event.stop();
                     return true;
                 }
@@ -463,6 +466,13 @@ public final class MobileBlockFieldDialog extends Dialog{
             targetField.change();
         }
         hide();
+    }
+
+    /** Returns true only when a backdrop tap lands strictly above {@code sheet}'s top edge. */
+    public static boolean shouldCancelForBackdropTap(float stageY, Element sheet){
+        if(sheet == null) return true;
+        Vec2 top = sheet.localToStageCoordinates(new Vec2(0f, sheet.getHeight()));
+        return stageY > top.y;
     }
 
     public void cancelAndClose(){

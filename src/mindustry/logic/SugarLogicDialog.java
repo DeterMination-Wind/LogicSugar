@@ -80,6 +80,7 @@ public class SugarLogicDialog extends LogicDialog{
     private static final String ideRenameName = "logicsugar-ide-rename";
     private static final String ideOutlineName = "logicsugar-ide-outline";
     private static final Field consumerField = field(LogicDialog.class, "consumer");
+    private static final Field forceRestartField = optionalField(LogicDialog.class, "forceRestart");
     /** LogicDialog.privileged is package-private and lives in the MindustryX mod class loader at
      *  runtime, so it must be read reflectively (cross-loader package access throws
      *  IllegalAccessError). Both this and consumer keep the hard field(): they are load-bearing
@@ -1686,6 +1687,7 @@ public class SugarLogicDialog extends LogicDialog{
     }
 
     private void submit(String sugar, LExecutor executor, Cons<String> modified, Object key, boolean closing){
+        boolean restart = consumeForceRestart();
         if(closing && closingWithoutSave){
             // Over-budget escape (see dismissOverBudget…/discardOverBudgetChanges): the processor
             // keeps its stored program; never write sugar for this close.
@@ -1695,8 +1697,8 @@ public class SugarLogicDialog extends LogicDialog{
         }
         String effectiveSugar = withPersistedLabels(sugar);
         // Stale-close protection: an untouched canvas must not clobber a save that happened
-        // while the dialog was open; an edited canvas always submits (last writer wins).
-        if(executor != null && !SugarCompiler.shouldSubmit(effectiveSugar, editable, openedCode, currentCode(executor), openedUnreadable)){
+        // while the dialog was open; an edited canvas (or explicit @logic.restart) always submits.
+        if(!restart && executor != null && !SugarCompiler.shouldSubmit(effectiveSugar, editable, openedCode, currentCode(executor), openedUnreadable)){
             return;
         }
         boolean libraryChanged = false;
@@ -1710,7 +1712,7 @@ public class SugarLogicDialog extends LogicDialog{
                 effectiveLibrary = SugarCompiler.effectiveLibrary(openedCode, SugarFunctions.library(), FunctionLibrary.loadText());
             }
         }
-        if(shouldSkipUntouchedSubmit(executor != null, openedFromDraft, libraryChanged,
+        if(shouldSkipUntouchedSubmit(executor != null, openedFromDraft, libraryChanged, restart,
             effectiveSugar, editable, openedCanvasSnap)){
             return;
         }
@@ -1729,7 +1731,7 @@ public class SugarLogicDialog extends LogicDialog{
             drafts.remove(key);
             clearTsDraft();
             final String finalCompiled = compiled;
-            if(executor != null && !bundle.hasWorkers() && finalCompiled.equals(currentCode(executor))){
+            if(!restart && executor != null && !bundle.hasWorkers() && finalCompiled.equals(currentCode(executor))){
                 return;
             }
             if(executor != null && executor.build != null && bundle.hasWorkers()){
@@ -1920,6 +1922,27 @@ public class SugarLogicDialog extends LogicDialog{
         if(executor == null) return null;
         Building build = executor.build;
         return build != null ? build : executor;
+    }
+
+    private boolean consumeForceRestart(){
+        if(forceRestartField == null) return false;
+        try{
+            boolean val = forceRestartField.getBoolean(this);
+            if(val) forceRestartField.setBoolean(this, false);
+            return val;
+        }catch(IllegalAccessException ignored){
+            return false;
+        }
+    }
+
+    private static Field optionalField(Class<?> type, String name){
+        try{
+            Field result = type.getDeclaredField(name);
+            result.setAccessible(true);
+            return result;
+        }catch(NoSuchFieldException ignored){
+            return null;
+        }
     }
 
     private void setConsumer(Cons<String> consumer){
@@ -2194,6 +2217,14 @@ public class SugarLogicDialog extends LogicDialog{
 
     public static boolean shouldSkipUntouchedSubmit(boolean hasExecutor, boolean openedFromDraft, boolean libraryChanged,
                                              String effectiveSugar, String editable, String openedCanvasSnap){
+        return shouldSkipUntouchedSubmit(hasExecutor, openedFromDraft, libraryChanged, false,
+            effectiveSugar, editable, openedCanvasSnap);
+    }
+
+    public static boolean shouldSkipUntouchedSubmit(boolean hasExecutor, boolean openedFromDraft, boolean libraryChanged,
+                                             boolean forceRestart,
+                                             String effectiveSugar, String editable, String openedCanvasSnap){
+        if(forceRestart) return false;
         if(!hasExecutor || openedFromDraft || libraryChanged) return false;
         if(effectiveSugar == null) return false;
         return effectiveSugar.equals(editable) || effectiveSugar.equals(openedCanvasSnap);

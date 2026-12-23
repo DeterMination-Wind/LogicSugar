@@ -172,9 +172,27 @@ public final class VarDisplayFilter{
         }
     }
 
-    /** True for compiler-generated names: the __ls_ reserved namespace and _&lt;digits&gt; temporaries. */
+    /**
+     * True for compiler-generated names: the {@code __ls_} reserved namespace and {@code _<digits>} temporaries,
+     * EXCEPT user-declared UnitPool slot variables ({@code __ls_up_<pool>_<digits>}), which remain visible
+     * in variable viewers so players can inspect live unit-pool contents while debugging.
+     */
     public static boolean isSugarInternal(String name){
+        if(name == null) return false;
+        if(isUnitPoolSlotVar(name)) return false;
         return name.startsWith(SugarFunctions.reservedPrefix) || ExprCompiler.isTemp(name);
+    }
+
+    /** True for {@code __ls_up_<pool>_<digits>} slot storage variables (not scratch vars like {@code _idx}/{@code _val}/{@code _ret}). */
+    public static boolean isUnitPoolSlotVar(String name){
+        if(name == null || !name.startsWith("__ls_up_")) return false;
+        int lastUnderscore = name.lastIndexOf('_');
+        if(lastUnderscore <= "__ls_up_".length() || lastUnderscore + 1 >= name.length()) return false;
+        for(int i = lastUnderscore + 1; i < name.length(); i++){
+            char c = name.charAt(i);
+            if(c < '0' || c > '9') return false;
+        }
+        return true;
     }
 
     private static boolean hasSugarInternals(LVar[] vars){
