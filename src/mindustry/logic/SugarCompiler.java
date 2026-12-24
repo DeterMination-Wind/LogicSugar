@@ -2,7 +2,6 @@ package mindustry.logic;
 
 import arc.Core;
 import arc.struct.Seq;
-import arc.util.Log;
 import arc.util.serialization.Base64Coder;
 import logicsugar.assist.InstructionBudget;
 import mindustry.Vars;
@@ -908,6 +907,7 @@ public final class SugarCompiler{
             // token position (plain set/op card, simple condition fields, case values, raw jump).
             // Reject it instead of writing a variable whose name vanilla will never resolve.
             SugarConstants.rejectUnresolved(lowered, "the compiled program");
+            verifyLoweredLabels(lowered);
 
             // Persistence carriers: real "set" statements appended after the marker block. They
             // survive the vanilla parse/save round trip that drops the comment markers, and are
@@ -962,7 +962,7 @@ public final class SugarCompiler{
                 if(!extracted.isEmpty()) libPayload = extracted;
             }
             StringBuilder carriers = new StringBuilder();
-            boolean anySharded = appendCarriers(carriers, libPayload, sugarPayload, true);
+            boolean anySharded = appendCarriers(carriers, libPayload, sugarPayload);
 
             // LAssembler.read silently truncates at LExecutor.maxInstructions lines, so the count
             // must be computed from the emitted text itself (one instruction per non-label line).
@@ -973,25 +973,15 @@ public final class SugarCompiler{
             int instructionLimit = InstructionBudget.vanillaLimit();
             int loweredCount = countInstructions(new StringBuilder(lowered));
             int instructionCount = loweredCount + countInstructions(carriers);
-            if(instructionCount > instructionLimit && anySharded){
-                // Before sharding, an oversized payload was dropped with a warning instead of
-                // blocking the save. Keep that degradation when the extra shard lines would push
-                // the program past the executor limit: drop the sharded payloads (the lowered
-                // stream alone may still fit) rather than failing a save that used to succeed.
-                // A lowered stream that exceeds the limit on its own still throws below, exactly
-                // as before; sharding can only add lines, never remove them.
-                StringBuilder degraded = new StringBuilder();
-                appendCarriers(degraded, libPayload, sugarPayload, false);
-                int degradedCount = loweredCount + countInstructions(degraded);
-                if(degradedCount <= instructionLimit){
-                    Log.warn("LogicSugar: carrier shards would exceed the instruction limit (@ statements, limit @); the source will not survive this save",
-                        instructionCount, instructionLimit);
-                    carriers = degraded;
-                    instructionCount = degradedCount;
-                }
-            }
             if(instructionCount > instructionLimit){
-                String hint = mode == FuncMode.inline ? " Switch to normal mode to share function bodies." : "";
+                // Never drop a source carrier to make an oversized program fit: the compiler's
+                // contract is that a successful save keeps its sugar recoverable. Refusing the
+                // save keeps the editor's draft (SugarLogicDialog submit catch) and never
+                // overwrites the processor with a program whose source can no longer be restored.
+                StringBuilder hint = new StringBuilder();
+                if(mode == FuncMode.inline) hint.append(" Switch to normal mode to share function bodies.");
+                if(anySharded) hint.append(" The source carrier is sharded and its shard lines exceed the instruction limit;"
+                    + " the save was refused instead of dropping the source.");
                 throw new IllegalArgumentException("Compiled program has " + instructionCount + " instructions; maximum is " + instructionLimit + "." + hint);
             }
             // LParser errors on the 501st label ("Too many jump locations. Max jumps: 500")
@@ -1100,12 +1090,11 @@ public final class SugarCompiler{
     }
 
     /** Appends the persistence carriers for the library and sugar payloads; returns whether
-     *  any payload exceeded the single-carrier limit (and was sharded, or dropped when
-     *  {@code allowSharding} is off). */
-    private static boolean appendCarriers(StringBuilder out, String libPayload, String sugarPayload, boolean allowSharding){
+     *  any payload exceeded the single-carrier limit (and was sharded). */
+    private static boolean appendCarriers(StringBuilder out, String libPayload, String sugarPayload){
         boolean oversize = false;
-        if(libPayload != null) oversize = appendCarrier(out, carrierLibPrefix, carrierLibShardPrefix, libPayload, allowSharding);
-        if(appendCarrier(out, carrierSugarPrefix, carrierSugarShardPrefix, sugarPayload, allowSharding)) oversize = true;
+        if(libPayload != null) oversize = appendCarrier(out, carrierLibPrefix, carrierLibShardPrefix, libPayload);
+        if(appendCarrier(out, carrierSugarPrefix, carrierSugarShardPrefix, sugarPayload)) oversize = true;
         return oversize;
     }
 
@@ -1114,28 +1103,94 @@ public final class SugarCompiler{
      *  has emitted ({@code set <prefix>"<encoded>"}). A larger payload is split into
      *  consecutive {@code set <shardPrefix>N "<chunk>"} shards numbered from 1, each chunk
      *  within the limit, so every shard line stays under the LParser string cap; readers
-     *  reassemble them by the continuous numbering. With {@code allowSharding} off, an
-     *  oversized payload is skipped with a warning instead — the pre-sharding degradation,
-     *  still used when the shard lines themselves would overflow the instruction limit.
-     *  Returns whether the payload exceeded the single-carrier limit. */
-    private static boolean appendCarrier(StringBuilder out, String prefix, String shardPrefix, String text, boolean allowSharding){
+     *  reassemble them by the continuous numbering. Never dropped: when shard lines would push
+     *  the program past the instruction budget, compilation is refused so the source cannot be
+     *  silently lost. Returns whether the payload exceeded the single-carrier limit. */
+    private static boolean appendCarrier(StringBuilder out, String prefix, String shardPrefix, String text){
         String encoded = encode(text);
         if(encoded.length() <= carrierMaxChars){
             out.append(prefix).append(encoded).append("\"\n");
             return false;
-        }
-        if(!allowSharding){
-            // The carrier must not be dropped silently: without it the saved program still
-            // works, but the sugar source (and the library) can no longer be restored.
-            Log.warn("LogicSugar: sugar text too large for the carrier (@ chars, limit @); the source will not survive this save",
-                encoded.length(), carrierMaxChars);
-            return true;
         }
         int shards = (encoded.length() + carrierMaxChars - 1) / carrierMaxChars;
         for(int i = 0; i < shards; i++){
             out.append(shardPrefix).append(i + 1).append(" \"")
                 .append(encoded, i * carrierMaxChars, Math.min((i + 1) * carrierMaxChars, encoded.length()))
                 .append("\"\n");
+        }
+        return true;
+    }
+
+    /**
+     * Second-line guard on the lowered symbolic stream: every symbolic {@code jump} target
+     * must resolve to a label in the same stream, and generated function entry/exit (or
+     * inline ret/exit) labels must exist in pairs. Runs after lowering/optimization passes
+     * and before markers/carriers are appended: {@code verifyRestore}'s read/write
+     * normalization folds labels into numeric indices, so only the symbolic text exposes
+     * this. Dynamic {@code set @counter <var>} return slots are variables rather than
+     * labels and are covered by runtime nested-call tests instead.
+     */
+    private static void verifyLoweredLabels(String lowered){
+        java.util.Set<String> labels = new java.util.HashSet<>();
+        java.util.List<String> jumps = new java.util.ArrayList<>();
+        for(String rawLine : lowered.split("\n", -1)){
+            String line = rawLine.trim();
+            if(line.isEmpty() || line.startsWith("#")) continue;
+            if(line.endsWith(":") && line.indexOf(' ') < 0 && line.length() > 1){
+                labels.add(line.substring(0, line.length() - 1));
+            }else if(line.startsWith("jump ")){
+                String[] parts = line.split("\\s+");
+                if(parts.length >= 2 && !parts[1].isEmpty()) jumps.add(parts[1]);
+            }
+        }
+        for(String target : jumps){
+            if(isNumericLabelTarget(target) || target.charAt(0) == '@') continue;
+            if(!labels.contains(target)){
+                throw new IllegalArgumentException("internal error: lowered program jumps to undefined label '"
+                    + target + "'");
+            }
+        }
+        for(String label : labels){
+            if(label.startsWith("__ls_func_") && label.endsWith("_entry")){
+                String base = label.substring(0, label.length() - "_entry".length());
+                if(!labels.contains(base + "_exit")){
+                    throw new IllegalArgumentException("internal error: lowered function label '" + label
+                        + "' has no matching exit label");
+                }
+            }else if(label.startsWith("__ls_func_") && label.endsWith("_exit")){
+                String base = label.substring(0, label.length() - "_exit".length());
+                if(!labels.contains(base + "_entry")){
+                    throw new IllegalArgumentException("internal error: lowered function label '" + label
+                        + "' has no matching entry label");
+                }
+            }else if(label.startsWith("__ls_i_") && label.endsWith("_ret")){
+                String base = label.substring(0, label.length() - "_ret".length());
+                if(!labels.contains(base + "_exit")){
+                    throw new IllegalArgumentException("internal error: lowered inline label '" + label
+                        + "' has no matching exit label");
+                }
+            }else if(label.startsWith("__ls_i_") && label.endsWith("_exit")){
+                String base = label.substring(0, label.length() - "_exit".length());
+                if(!labels.contains(base + "_ret")){
+                    throw new IllegalArgumentException("internal error: lowered inline label '" + label
+                        + "' has no matching ret label");
+                }
+            }
+        }
+    }
+
+    private static boolean isNumericLabelTarget(String target){
+        if(target.isEmpty()) return false;
+        int start = target.charAt(0) == '-' || target.charAt(0) == '+' ? 1 : 0;
+        if(start >= target.length()) return false;
+        boolean dot = false;
+        for(int i = start; i < target.length(); i++){
+            char c = target.charAt(i);
+            if(c == '.' && !dot){
+                dot = true;
+            }else if(c < '0' || c > '9'){
+                return false;
+            }
         }
         return true;
     }

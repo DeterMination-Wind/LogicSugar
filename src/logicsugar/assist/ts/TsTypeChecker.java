@@ -385,6 +385,7 @@ public final class TsTypeChecker{
         if(expr instanceof TsAst.BinaryExpr bin){
             checkExpr(bin.left);
             checkExpr(bin.right);
+            checkTypeStringComparison(bin);
             return;
         }
 
@@ -639,6 +640,27 @@ public final class TsTypeChecker{
                 "ts.sem.reserved-ident", "logicsugar.ts.diag.reserved_ident",
                 "Identifier ''{0}'' uses a LogicSugar reserved prefix (__ls_* or _0.._9)", name));
         }
+    }
+
+    /** `.type` is a content object (e.g. @switch), never a display string; comparing it
+     *  with a string literal silently evaluates constant false/true at runtime. */
+    private void checkTypeStringComparison(TsAst.BinaryExpr bin){
+        if(bin.opKind != TsTokenBuffer.EQ && bin.opKind != TsTokenBuffer.NEQ
+            && bin.opKind != TsTokenBuffer.STRICT_EQ && bin.opKind != TsTokenBuffer.STRICT_NEQ) return;
+        TsAst.MemberExpr member = null;
+        TsAst.StringLit literal = null;
+        if(bin.left instanceof TsAst.MemberExpr m && bin.right instanceof TsAst.StringLit s){
+            member = m;
+            literal = s;
+        }else if(bin.right instanceof TsAst.MemberExpr m && bin.left instanceof TsAst.StringLit s){
+            member = m;
+            literal = s;
+        }
+        if(member == null || !"type".equals(member.member)) return;
+        diagnostics.add(TsDiagnostic.warning(bin.line, bin.column, bin.endColumn,
+            "ts.sem.type-string-compare", "logicsugar.ts.diag.type_string_compare",
+            "Comparing ''.type'' with the string ''{0}'' never matches; use a content constant such as @switch",
+            literal.value));
     }
 
     private void checkTypeCompat(String expected, String actual, TsAst.Expr expr){

@@ -425,6 +425,17 @@ public final class SugarFunctions{
                 }
             }
         }
+        // Library bodies need the same expression-call edges. buildLibrary validated the
+        // user-only index; this pass runs against the merged index, so intrinsic call sites
+        // backed by injected __ls_builtin_* functions (stack_push, bitset_count, …) also enter
+        // the reachability closure and are hoisted by NORMAL mode.
+        if(library != null){
+            for(Function function : library.functions.values()){
+                for(int i = 0; i < function.body.size; i++){
+                    resolveStatementExprCalls(function.body.get(i), function, set, i);
+                }
+            }
+        }
 
         // --- 5. prepare bodies: rename temps, mangle library locals -----------------------
         for(Function function : set.functions.values()){
@@ -565,7 +576,10 @@ public final class SugarFunctions{
             index.functions.put(function.name, function);
         }
 
-        // library bodies may only call library functions; validate before mangling
+        // library bodies may only call library functions; validate before mangling.
+        // Expression contexts (return / conditions / nested arguments / data calls) follow
+        // the same call-edge rules as local function analysis.
+        FunctionSet librarySet = new FunctionSet(index);
         for(Function function : index.functions.values()){
             int[] switchOwner = switchOwners(function.body);
             int[] breakOwner = breakOwners(function.body);
@@ -595,22 +609,9 @@ public final class SugarFunctions{
                         "in library function '" + function.name + "' appears after else (or is a duplicate else) in the same if chain");
                 }
                 if(statement instanceof FuncCallStatement call){
-                    Function target = index.functions.get(call.name);
-                    if(target == null){
-                        throw error("funccall", i, "in library function '" + function.name
-                            + "' calls undefined library function '" + call.name + "'");
-                    }
-                    int argc = splitArgs(call.args).size();
-                    if(argc != target.params.size()){
-                        throw error("funccall", i, "in library function '" + function.name + "' calls '" + call.name
-                            + "' with " + argc + " argument(s) but it expects " + target.params.size());
-                    }
-                    if(!call.result.isEmpty() && !target.hasValueReturn){
-                        throw error("funccall", i, "in library function '" + function.name + "' requests a result from '"
-                            + call.name + "' but its body never returns a value");
-                    }
-                    function.callees.add(call.name);
+                    resolveCall(call, function, librarySet, i);
                 }
+                resolveStatementExprCalls(statement, function, librarySet, i);
             }
         }
 
@@ -1003,25 +1004,29 @@ public final class SugarFunctions{
         }while(changed);
     }
 
-    /** Whether a salvaged function's body is self-contained and its calls resolve within the
-     *  survivor set (mirrors buildLibrary's per-function call rules); also rebuilds the
-     *  function's resolved callee set so recursion detection sees real edges. */
+    /** Whether a salvaged function's body is self-contained and its calls (statement and
+     *  expression contexts) resolve within the survivor set (mirrors buildLibrary's rules);
+     *  also rebuilds the function's resolved callee set so recursion detection sees real edges. */
     private static boolean libraryBodyValid(Function function, Map<String, Function> survivors){
         int[] switchOwner = switchOwners(function.body);
         int[] breakOwner = breakOwners(function.body);
         boolean[] defaultBad = defaultViolations(function.body, switchOwner);
         function.callees.clear();
+        LibraryIndex library = new LibraryIndex();
+        library.functions.putAll(survivors);
+        FunctionSet set = new FunctionSet(library);
         for(int i = 0; i < function.body.size; i++){
             LStatement statement = function.body.get(i);
             if(statement instanceof CaseStatement && switchOwner[i] < 0) return false;
             if(defaultBad[i]) return false;
             if(statement instanceof BreakStatement && breakOwner[i] < 0) return false;
-            if(statement instanceof FuncCallStatement call){
-                Function target = survivors.get(call.name);
-                if(target == null) return false;
-                if(splitArgs(call.args).size() != target.params.size()) return false;
-                if(!call.result.isEmpty() && !target.hasValueReturn) return false;
-                function.callees.add(call.name);
+            try{
+                if(statement instanceof FuncCallStatement call){
+                    resolveCall(call, function, set, i);
+                }
+                resolveStatementExprCalls(statement, function, set, i);
+            }catch(IllegalArgumentException invalidCall){
+                return false;
             }
         }
         return true;

@@ -14,6 +14,7 @@ public final class TsParser{
     private final java.util.Set<String> declaredHyphenIdents = new java.util.HashSet<>();
     private final java.util.Set<String> declaredSimpleIdents = new java.util.HashSet<>();
     private int pos = 0;
+    private int iterLinksSeq = 0;
 
     private TsParser(TsTokenBuffer buf, List<TsDiagnostic> diagnostics, CodeLanguage lang){
         this.buf = buf;
@@ -153,8 +154,10 @@ public final class TsParser{
             if(peekText("goto")){
                 return parseGoto();
             }
-            if(peekText("type")){
-                // Skip type alias declaration cleanly: type Foo = ...;
+            if(peekText("type") && looksLikeTypeAlias()){
+                // Skip TypeScript type alias declarations cleanly: type Foo = ...;
+                // `type` is also an ordinary variable name (Mindustry's getBlock destructure
+                // writes `type building floor`), so only `type <Ident> …` is a declaration.
                 advance();
                 while(!isAtEnd() && peekKind() != TsTokenBuffer.SEMI && !isNewLineBefore(pos)){
                     advance();
@@ -201,6 +204,69 @@ public final class TsParser{
             return new TsAst.ErrorStmt(lineOf(startTok), colOf(startTok), endColOf(startTok), text(startTok));
         }
         return new TsAst.ExprStmt(expr.line, expr.column, expr.endColumn, expr);
+    }
+
+    /**
+     * Lowers {@code for link in iterlinks():} to the existing block statements
+     * {@code for __lsi_iterlinks_N = 0; idx < @links; idx++ { link = getlink(idx);
+     * if (link === null) continue; body }}. Only existing cards are emitted, so the
+     * persistence carrier verifies/reopens on older versions too; the text editor shows
+     * the desugared loop after reopening from the carrier.
+     */
+    private TsAst.Stmt iterLinksLoop(int line, int column, int endColumn, int varTok, String varName, TsAst.BlockStmt body){
+        String idxName = nextIterLinksIndexName();
+        int varEnd = Math.max(varTok, pos - 1);
+        TsAst.Expr idxInit = new TsAst.NumberLit(line, column, column + 1, "0");
+        TsAst.Stmt init = new TsAst.VarDeclStmt(line, column, varEnd, false, idxName, null, idxInit);
+        TsAst.Expr cond = new TsAst.BinaryExpr(line, column, endColumn, TsTokenBuffer.LT, "<",
+            new TsAst.IdentExpr(line, column, endColumn, idxName),
+            new TsAst.AtIdentExpr(line, column, endColumn, "@links"));
+        TsAst.Expr update = new TsAst.UnaryExpr(line, column, endColumn, TsTokenBuffer.PLUS_PLUS, "++",
+            new TsAst.IdentExpr(line, column, endColumn, idxName), true);
+        List<TsAst.Expr> args = new ArrayList<>(1);
+        args.add(new TsAst.IdentExpr(line, column, endColumn, idxName));
+        TsAst.Expr getlink = new TsAst.CallExpr(line, column, endColumn,
+            new TsAst.IdentExpr(line, column, endColumn, "getlink"), args, false);
+        TsAst.Expr assign = new TsAst.AssignExpr(line, column, endColumn, TsTokenBuffer.ASSIGN, "=",
+            new TsAst.IdentExpr(line, column, endColumn, varName), getlink);
+        TsAst.Expr nullCond = new TsAst.BinaryExpr(line, column, endColumn, TsTokenBuffer.STRICT_EQ, "===",
+            new TsAst.IdentExpr(line, column, endColumn, varName), new TsAst.NullLit(line, column, endColumn));
+        TsAst.BlockStmt guardBody = new TsAst.BlockStmt(line, column, endColumn);
+        guardBody.statements.add(new TsAst.ContinueStmt(line, column, endColumn));
+        TsAst.BlockStmt loopBody = new TsAst.BlockStmt(line, column, endColumn);
+        loopBody.statements.add(new TsAst.ExprStmt(line, column, endColumn, assign));
+        loopBody.statements.add(new TsAst.IfStmt(line, column, endColumn, nullCond, guardBody));
+        if(body != null) loopBody.statements.addAll(body.statements);
+        return new TsAst.ForStmt(line, column, endColumn, init, cond, update, loopBody);
+    }
+
+    /** Hidden index name ({@code __lsi_iterlinks_N} avoids the reserved {@code __ls_} prefix). */
+    private String nextIterLinksIndexName(){
+        while(true){
+            String candidate = "__lsi_iterlinks_" + (iterLinksSeq++);
+            boolean used = false;
+            for(int i = 0; i < buf.count; i++){
+                if(buf.kinds[i] == TsTokenBuffer.IDENT && buf.equalsText(i, candidate)){
+                    used = true;
+                    break;
+                }
+            }
+            if(!used) return candidate;
+        }
+    }
+
+    /**
+     * Disambiguates a TS type alias ({@code type Foo = ...}, {@code type Foo<T> = ...})
+     * from a statement using {@code type} as a variable ({@code type = link.type},
+     * {@code type == x}, {@code type.field = 1}). Only an identifier on the same line
+     * after {@code type} starts a type alias declaration.
+     */
+    private boolean looksLikeTypeAlias(){
+        int i = pos;
+        if(i >= buf.count || !buf.equalsText(i, "type")) return false;
+        int next = i + 1;
+        while(next < buf.count && buf.kinds[next] == TsTokenBuffer.COMMENT) next++;
+        return next < buf.count && lineOf(next) == lineOf(i) && isIdentLike(buf.kinds[next], next);
     }
 
     private void skipHyphenTail(int lastTok){
@@ -422,6 +488,13 @@ public final class TsParser{
             expect(TsTokenBuffer.RPAREN, "ts.parse.expected-rparen", "logicsugar.ts.diag.expected_token",
                 "Expected '')'' after for-of header");
             TsAst.BlockStmt body = parseBlockOrSingle();
+            if(iterExpr instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "iterlinks".equals(id.name)){
+                if(!call.args.isEmpty()){
+                    errorAt(kw, "ts.parse.iterlinks-args", "logicsugar.ts.diag.iterlinks_args",
+                        "iterlinks() does not take arguments");
+                }
+                return iterLinksLoop(lineOf(kw), colOf(kw), endColOf(kw), varTok, varName, body);
+            }
             TsAst.Expr countExpr = new TsAst.NumberLit(lineOf(kw), colOf(kw), endColOf(kw), "1");
             TsAst.Expr typeExpr = new TsAst.AtIdentExpr(lineOf(kw), colOf(kw), endColOf(kw), "@poly");
             String unitMode = "normal";
@@ -442,7 +515,7 @@ public final class TsParser{
                 return new TsAst.PForStmt(lineOf(kw), colOf(kw), endColOf(kw), varName, sExpr, eExpr, pExpr, body);
             }else{
                 errorAt(kw, "ts.parse.forof-only-unitfor", "logicsugar.ts.diag.forof_only_unitfor",
-                    "for..of only supports unitfor(count, @unitType) or pfor(start, end, pool) in LogicSugar");
+                    "for..of only supports unitfor(count, @unitType) or iterlinks() in LogicSugar");
             }
             return new TsAst.UnitForStmt(lineOf(kw), colOf(kw), endColOf(kw), varName, countExpr, typeExpr, unitMode, body);
         }
@@ -1582,6 +1655,15 @@ public final class TsParser{
         expect(TsTokenBuffer.COLON, "ts.parse.expected-colon", "logicsugar.ts.diag.expected_token", "Expected '':'' after for header");
         TsAst.BlockStmt body = parsePythonSuite(headerIndent, headerLine);
 
+        // for link in iterlinks():
+        if(iter instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "iterlinks".equals(id.name)){
+            if(!call.args.isEmpty()){
+                errorAt(kw, "ts.parse.iterlinks-args", "logicsugar.ts.diag.iterlinks_args",
+                    "iterlinks() does not take arguments");
+            }
+            return iterLinksLoop(headerLine, headerIndent, endColOf(kw), varTok, varName, body);
+        }
+
         // for u in unitfor(count, @poly):
         if(iter instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "unitfor".equals(id.name)){
             if(call.args.size() < 2 || call.args.size() > 3){
@@ -1643,7 +1725,7 @@ public final class TsParser{
         }
 
         errorAt(kw, "ts.parse.python-for", "logicsugar.ts.diag.forof_only_unitfor",
-            "Python for loop supports range(...) or unitfor(count, @type)");
+            "Python for loop supports range(...), unitfor(count, @type) or iterlinks()");
         return new TsAst.WhileStmt(headerLine, headerIndent, endColOf(kw), new TsAst.BoolLit(headerLine, headerIndent, headerIndent + 1, false), body);
     }
 

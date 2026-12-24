@@ -88,7 +88,10 @@ public class SugarCompilerSelfTest{
         sourceAtParseLimitRejectsTheSave();
         functionProgramsExecute();
         libraryFunctions();
+        libraryExpressionCalls();
+        libraryExpressionBuiltinCallee();
         libraryValidationRejected();
+        oversizedSourceIsRefusedNotDropped();
         functionCallsMarkedInvalid();
         libraryExtractionIsSelfContained();
         carrierSurvivesVanillaRoundTrip();
@@ -1998,6 +2001,121 @@ public class SugarCompilerSelfTest{
             funccall f "" ~
             """, SugarCompiler.FuncMode.inline));
         check(quoted.contains("print \"hi there\""), "quoted strings were damaged by the mangling rewrite");
+    }
+
+    /** Issue #43: expression-context calls inside library functions must join the call graph. */
+    private static void libraryExpressionCalls(){
+        String libraryText = """
+            funcdef isType o,t 3
+            op strictEqual r o t
+            return "r"
+            blockend
+            funcdef isSwitch o 6
+            return "isType(o, 1)"
+            blockend
+            funcdef isNotSwitch o 9
+            return "isSwitch(o)"
+            blockend
+            """;
+        SugarFunctions.LibraryIndex library = SugarFunctions.buildLibrary(LAssembler.read(libraryText, true));
+        check(library.functions.get("isSwitch").callees.contains("isType"),
+            "library expression call was not recorded in callees");
+        check(library.functions.get("isNotSwitch").callees.contains("isSwitch"),
+            "library expression call chain is missing");
+
+        String sugar = "set x 1\nfunccall isNotSwitch \"x\" valid\nend\n";
+        for(SugarCompiler.FuncMode mode : SugarCompiler.FuncMode.values()){
+            String compiled = SugarCompiler.compile(sugar, mode, library, libraryText);
+            if(mode == SugarCompiler.FuncMode.normal){
+                check(loweredCode(compiled).contains("__ls_func_isType_entry:"),
+                    mode + ": reachable library expression callee isType was not hoisted");
+            }
+            check(executeLibrary(sugar, mode, library, "valid") == 1.0,
+                mode + ": expression-called library function returned the wrong value");
+            String restored = SugarCompiler.restore(compiled);
+            check(restored.equals(sugar), mode + ": library expression program did not restore its sugar");
+            check(SugarCompiler.verifyRestore(compiled, restored),
+                mode + ": library expression program failed restore verification");
+            String embedded = SugarCompiler.libraryFromCode(compiled);
+            check(embedded != null && embedded.contains("funcdef isType"),
+                mode + ": embedded library omitted expression-called function isType");
+        }
+
+        // Nested expression calls in a funccall statement's arguments also contribute edges.
+        SugarFunctions.LibraryIndex nested = SugarFunctions.buildLibrary(LAssembler.read("""
+            funcdef inner a 2
+            return "a"
+            blockend
+            funcdef echo v 5
+            return "v"
+            blockend
+            funcdef outer a 9
+            funccall echo "inner(a)" r
+            return "r"
+            blockend
+            """, true));
+        check(nested.functions.get("outer").callees.contains("inner"),
+            "nested expression call in funccall arguments was not recorded");
+
+        // Code-view iterlinks() lowers to a forbegin whose hidden index is lexical to a library function.
+        SugarFunctions.LibraryIndex loopLibrary = SugarFunctions.buildLibrary(LAssembler.read(
+            "funcdef each ~ 3\nforbegin __lsi_iterlinks_0 0 1 lessThan @links 2\nblockend\nblockend\n", true));
+        String loopCompiled = SugarCompiler.compile("funccall each \"\" ~\nend\n",
+            SugarCompiler.FuncMode.normal, loopLibrary, (String)null);
+        check(loweredCode(loopCompiled).contains("__ls_func_each___lsi_iterlinks_0"),
+            "library loop hidden index was not mangled per function");
+
+        expectLibraryBuildFailure("funcdef f o 2\nreturn \"nope(o)\"\nblockend\n",
+            "return expression calls an undefined function");
+        expectLibraryBuildFailure("funcdef g o 2\nreturn \"isType(o)\"\nblockend\n"
+            + "funcdef isType o,t 5\nreturn \"o\"\nblockend\n",
+            "expression call arity check");
+        expectLibraryBuildFailure("funcdef f o 2\nreturn \"f(o)\"\nblockend\n",
+            "expression call recursion");
+    }
+
+    /** Library expression calls that lower through intrinsic providers must hoist injected builtins. */
+    private static void libraryExpressionBuiltinCallee(){
+        logicsugar.assist.data.DataModules.register(new logicsugar.assist.data.ContainerModule());
+        logicsugar.assist.data.DataModules.registerParsers();
+        String libraryText = """
+            funcdef push v 2
+            return "stack_push(s, v)"
+            blockend
+            """;
+        SugarFunctions.LibraryIndex library = SugarFunctions.buildLibrary(LAssembler.read(libraryText, true));
+        String sugar = "stack s cell1 0 4\nfunccall push \"7\" out\nend\n";
+        for(SugarCompiler.FuncMode mode : SugarCompiler.FuncMode.values()){
+            String compiled = SugarCompiler.compile(sugar, mode, library, libraryText);
+            if(mode == SugarCompiler.FuncMode.normal){
+                check(loweredCode(compiled).contains("__ls_func___ls_builtin_stkpush_entry:"),
+                    mode + ": injected builtin called from a library expression was not hoisted");
+            }
+            check(SugarCompiler.verifyRestore(compiled, SugarCompiler.restore(compiled)),
+                mode + ": builtin-backed library expression failed restore verification");
+        }
+    }
+
+    /** Oversized sharded carriers are refused instead of silently dropping the source. */
+    private static void oversizedSourceIsRefusedNotDropped(){
+        Random random = new Random(0x5eed);
+        StringBuilder sugar = new StringBuilder("forbegin i 0 1 lessThan 0 994\n");
+        for(int i = 0; i < 993; i++){
+            sugar.append("set v").append(i).append(" \"");
+            for(int j = 0; j < 300; j++){
+                sugar.append("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".charAt(random.nextInt(62)));
+            }
+            sugar.append("\"\n");
+        }
+        sugar.append("blockend\n");
+        try{
+            String compiled = SugarCompiler.compile(sugar.toString());
+            throw new AssertionError("oversized sharded carrier was silent-accepted (source lost): " + compiled.length());
+        }catch(IllegalArgumentException expected){
+            String message = String.valueOf(expected.getMessage());
+            check(message.contains("carrier") || message.contains("shard"),
+                "oversize refusal should explain the source carrier: " + message);
+        }
     }
 
     private static void libraryValidationRejected(){

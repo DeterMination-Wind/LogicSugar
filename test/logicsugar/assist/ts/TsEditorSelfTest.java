@@ -2,6 +2,10 @@ package logicsugar.assist.ts;
 
 import mindustry.logic.SugarCompiler;
 import mindustry.logic.SugarStatements;
+import mindustry.logic.GlobalVars;
+import mindustry.logic.LAssembler;
+import mindustry.logic.LExecutor;
+import mindustry.logic.LVar;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,6 +35,7 @@ public final class TsEditorSelfTest{
         testContextAwareAutocomplete();
         testFormatterAndScheduler();
         testReviewRegressions();
+        testTypeKeywordAndIterLinks();
         testCppAndPythonStyles();
         testReleaseAuditRegressions();
         testDualJavaSourceAndLogicSyntax();
@@ -563,6 +568,121 @@ public final class TsEditorSelfTest{
         assertTrue(!TsCompletionEngine.shouldAutoTrigger("// hello", 8, 'o', cmtBuf),
             "Comment end must not auto-trigger completion");
     }
+    private static void testTypeKeywordAndIterLinks(){
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        TsDiagnosticsEngine.AnalysisContext tsCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.AnalysisContext pyCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON);
+
+        // `type` is an ordinary variable name: assignment, member, comparison and typed declaration.
+        TsToSugar.Result pyType = TsBridge.tsToSugar(
+            "type = link.type\nif type is None:\n  print(\"none\")\n", pyCtx);
+        assertTrue(pyType.diagnostics.isEmpty(), "Python type variable failed: " + pyType.diagnostics);
+        assertTrue(pyType.sugarCode != null && pyType.sugarCode.contains("sensor type link @type"),
+            "Python type assignment was not lowered: " + pyType.sugarCode);
+        assertTrue(pyType.sugarCode.contains("ifbegin type strictEqual null"),
+            "Python type null check missing: " + pyType.sugarCode);
+
+        String tsTypeSrc = "type = link.type;\nif (type === null) { print(\"none\"); }\n";
+        TsDiagnosticsEngine.DeepResult tsType = TsBridge.compile(tsTypeSrc, tsCtx, cCtx);
+        assertTrue(tsType.canSave(), "TS type variable failed: " + tsType.allDiagnostics);
+        assertTrue(tsType.compiledMlog != null && tsType.compiledMlog.contains("sensor type link @type"),
+            "TS type sensor missing: " + tsType.compiledMlog);
+        assertTrue(tsType.compiledMlog.contains("strictEqual type null"),
+            "TS type strictEqual check missing: " + tsType.compiledMlog);
+
+        // `type <Ident> ...` remains a skipped type alias declaration, including generic aliases.
+        TsToSugar.Result alias = TsBridge.tsToSugar("type Foo<T> = number;\nlet x = 1;\n", tsCtx);
+        assertTrue(alias.diagnostics.isEmpty(), "type alias should be skipped without errors: " + alias.diagnostics);
+        assertTrue(alias.sugarCode != null && alias.sugarCode.contains("set x 1"),
+            "type alias swallowed the following statement: " + alias.sugarCode);
+
+        // `.type` compared with a string literal is constant-false at runtime: warn, suggest @switch.
+        TsDiagnosticsEngine.FastResult typeWarn = TsDiagnosticsEngine.analyzeFast(
+            "if (link.type == \"switch\") { print(1); }\n", 1L, tsCtx, null);
+        assertTrue(hasCode(typeWarn.diagnostics, "ts.sem.type-string-compare"),
+            "missing .type/string comparison warning: " + typeWarn.diagnostics);
+        assertTrue(typeWarn.errorCount == 0, "comparison warning must not be an error: " + typeWarn.diagnostics);
+        TsDiagnosticsEngine.FastResult atSwitch = TsDiagnosticsEngine.analyzeFast(
+            "if (link.type == @switch) { print(1); }\n", 1L, tsCtx, null);
+        assertTrue(!hasCode(atSwitch.diagnostics, "ts.sem.type-string-compare"),
+            "@switch comparison must not warn: " + atSwitch.diagnostics);
+
+        // iterlinks(): Python for-in, TS for-of and C++ range-for all desugar to the existing loop cards.
+        String[] iterSources = {
+            "for link in iterlinks():\n  if link != switch1:\n    print(link)\n",
+            "for (const link of iterlinks()) { print(link); }\n",
+            "for (auto link : iterlinks()) { print(link); }\n"
+        };
+        CodeLanguage[] iterLangs = {CodeLanguage.PYTHON, CodeLanguage.TS, CodeLanguage.CPP};
+        for(int i = 0; i < iterSources.length; i++){
+            TsDiagnosticsEngine.AnalysisContext ictx = TsDiagnosticsEngine.AnalysisContext.simple(false, iterLangs[i]);
+            TsToSugar.Result iter = TsBridge.tsToSugar(iterSources[i], ictx);
+            assertTrue(iter.diagnostics.isEmpty(), iterLangs[i] + " iterlinks failed: " + iter.diagnostics);
+            assertTrue(iter.sugarCode != null && iter.sugarCode.contains("forbegin __lsi_iterlinks_0 0 1 lessThan @links"),
+                iterLangs[i] + " iterlinks loop header missing: " + iter.sugarCode);
+            assertTrue(iter.sugarCode.contains("getlink link __lsi_iterlinks_0"),
+                iterLangs[i] + " iterlinks getlink missing: " + iter.sugarCode);
+            assertTrue(iter.sugarCode.contains("ifbegin link strictEqual null"),
+                iterLangs[i] + " iterlinks null guard missing: " + iter.sugarCode);
+            assertTrue(iter.sugarCode.contains("continue"),
+                iterLangs[i] + " iterlinks null skip continue missing: " + iter.sugarCode);
+            for(SugarCompiler.FuncMode mode : SugarCompiler.FuncMode.values()){
+                String compiled = SugarCompiler.compile(iter.sugarCode, mode);
+                assertTrue(SugarCompiler.verifyRestore(compiled, SugarCompiler.restore(compiled)),
+                    iterLangs[i] + " " + mode + " iterlinks program failed verification");
+            }
+        }
+
+        // Nested iterlinks get distinct hidden indexes; break/continue stay with the innermost loop.
+        String nested = "for a in iterlinks():\n"
+            + "  for b in iterlinks():\n"
+            + "    if b is None:\n"
+            + "      continue\n"
+            + "    break\n";
+        TsToSugar.Result nestedRes = TsBridge.tsToSugar(nested, pyCtx);
+        assertTrue(nestedRes.diagnostics.isEmpty(), "nested iterlinks failed: " + nestedRes.diagnostics);
+        assertTrue(nestedRes.sugarCode != null && nestedRes.sugarCode.contains("__lsi_iterlinks_0")
+            && nestedRes.sugarCode.contains("__lsi_iterlinks_1"),
+            "nested iterlinks did not allocate distinct indexes: " + nestedRes.sugarCode);
+        String nestedCompiled = SugarCompiler.compile(nestedRes.sugarCode);
+        assertTrue(SugarCompiler.verifyRestore(nestedCompiled, SugarCompiler.restore(nestedCompiled)),
+            "nested iterlinks failed round-trip verification");
+
+        // Runtime: @links=0/1/3 with null link slots iterates the loop guard and skips the body via continue.
+        TsToSugar.Result runtimeSource = TsBridge.tsToSugar(
+            "count = 0\nfor link in iterlinks():\n  count += 1\n", pyCtx);
+        assertTrue(runtimeSource.diagnostics.isEmpty(), "runtime iterlinks source failed: " + runtimeSource.diagnostics);
+        String runtimeMlog = SugarCompiler.compile(runtimeSource.sugarCode);
+        GlobalVars previousVars = mindustry.Vars.logicVars;
+        try{
+            mindustry.Vars.logicVars = new GlobalVars();
+            mindustry.Vars.logicVars.put("null", null, false, true);
+            mindustry.Vars.logicVars.putEntry("false", 0);
+            mindustry.Vars.logicVars.putEntry("true", 1);
+            for(int links : new int[]{0, 1, 3}){
+                LExecutor executor = new LExecutor();
+                executor.load(LAssembler.assemble(runtimeMlog, true));
+                LVar linksVar = executor.optionalVar("@links");
+                assertTrue(linksVar != null, "@links variable missing from lowered program");
+                linksVar.setnum(links);
+                executor.links = new mindustry.gen.Building[links];
+                for(int step = 0; step < 20000; step++){
+                    if(executor.counter.numval < 0 || executor.counter.numval >= executor.instructions.length) break;
+                    if(step > 0 && executor.counter.numval == 0) break;
+                    executor.runOnce();
+                }
+                LVar idxVar = executor.optionalVar("__lsi_iterlinks_0");
+                assertTrue(idxVar != null && Math.abs(idxVar.num() - links) < 1e-9,
+                    "iterlinks with links=" + links + " ended at idx=" + (idxVar == null ? "missing" : idxVar.num()));
+                LVar countVar = executor.optionalVar("count");
+                assertTrue(countVar != null && Math.abs(countVar.num()) < 1e-9,
+                    "null links must not enter iterlinks body: count=" + (countVar == null ? "missing" : countVar.num()));
+            }
+        }finally{
+            mindustry.Vars.logicVars = previousVars;
+        }
+    }
+
     private static void testCppAndPythonStyles(){
         TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
 

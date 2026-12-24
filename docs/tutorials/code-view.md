@@ -98,8 +98,13 @@ ucontrol.approach(@thisx, @thisy, 8)
 | 布尔与空值 | `true` / `false` / `null` | `true` / `false` / `null` | `True` / `False` / `None` |
 | 逻辑与/或/非 | `&&` / `\|\|` / `!` | `&&` / `\|\|` / `!` | `and` / `or` / `not` |
 | 计数循环 | `for (let i = 0; i < 5; i++) { ... }` | `for (int i = 0; i < 5; i++) { ... }` | `for i in range(0, 5):` |
+| 遍历链接 | `for (const link of iterlinks()) { ... }` | `for (auto link : iterlinks()) { ... }` | `for link in iterlinks():` |
 | 多返回值解构 | `[x, y, found] = ulocate.ore(@copper);` | `auto [x, y, found] = ulocate.ore(@copper);` | `x, y, found = ulocate.ore(@copper)` |
 | 分支匹配 | `switch (v) { case 1: ... break; }` | `switch (v) { case 1: ... break; }` | `match v:` / `case 1:` |
+
+> **`iterlinks()`**：按 `@links` 索引 `0 .. @links - 1` 调用 `getlink` 遍历处理器链接；`null` 项会被跳过（`strictEqual null` 后 `continue`）。它是代码视图语法糖，脱糖为现有的 `forbegin` + `getlink` + 条件跳过卡片，因此重开代码/积木视图会显示等价的普通循环，且旧版 LogicSugar 也能读取。循环跨 tick 运行时若链接被拆除导致 `@links` 压缩，后续元素左移，循环可能跳过紧邻元素。
+>
+> **`.type` 比较**：`link.type` 返回方块内容对象（如 `@switch`），不是字符串；写 `link.type == "switch"` 在运行期恒为 `false`，代码视图会给出警告并建议改用 `@switch`。`type` 本身仍可作变量名（`type = link.type`），只有 `type <标识符> …` 才会按 TS 类型别名跳过。
 
 > 注意：**不要**把代码视图当成完整的 Node.js、GCC 或 CPython 解释器！这里没有类（`class`）、泛型、闭包、指针或标准库 `import`。你在代码视图里写的一切最终都要编译成 Mindustry 处理器指令，所以字段名、方法名、内置变量名（如 `@thisx`、`@poly`、`ucontrol.approach`、`draw.rect`）全都**严格沿用 Mindustry / LogicSugar 原版命名**。
 

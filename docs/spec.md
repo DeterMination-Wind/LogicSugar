@@ -74,6 +74,8 @@
 | `switchbegin[c] <val> <destIndex> [raw \| stride <n> <tmp> abs\|rel]` | 多分支分发；`case <val>` 与 `default`（至多一个）仅合法位于 `switch` 内 |
 | `break` / `continue` / `blockend` | `break` 跳出最近循环或 `switch`；`continue` 仅用于循环；`blockend` 闭合最近结构块 |
 
+**代码视图 `iterlinks()` 语法糖**（仅代码视图）：Python `for link in iterlinks():`、TS `for (const link of iterlinks())`、C++ `for (auto link : iterlinks())` 在解析/脱糖时改写为既有卡片组合：`forbegin __lsi_iterlinks_<n> 0 1 lessThan @links` + `getlink link <idx>` + `ifbegin link strictEqual null`（置 `continue` 跳过空项）。隐藏下标 `__lsi_iterlinks_<n>` 避开保留前缀 `__ls_` 并逐循环递增，嵌套/多个循环互不冲突；未新增卡片或载体格式，旧版可读。产物不保证跨 tick 快照：循环期间链接被拆除导致 `@links` 压缩时，后续元素左移，循环可能跳过紧邻元素；`strictEqual null` 仅防护空项/越界。重开时载体保存的是脱糖后的块语法，因此代码视图/积木视图显示等价的普通循环。
+
 **`SwitchStrategy` 策略**：
 - `auto`（默认）：对整数 `case` 且值域跨度 `<= 255` 的普通 `switch`，自动对比比较链与带 `1e-6` 整数守卫 `@counter` 跳转表的指令数并择优。
 - `chainOnly`：强制生成比较链。
@@ -148,7 +150,7 @@ LogicSugar **不提供通用 `foreach` 语句**；单位控制由四张专用语
 ### 4.4 成员访问、Sensor、单位分类与只读 Getter 糖
 
 - **Record 成员**：若基底已声明为 `record`，`p.f` 读/写均直接编译为 `set` 读写 `p_f`；访问未声明字段报错。
-- **Sensor 属性**：非 `record` 基底的 `obj.prop` 或 `obj.@prop`（大小写不敏感）查 `LAccess.senseable`（特权处理器额外含 `LAccess.senseablePrivileged`），编译为 `sensor <tmp> obj @<canonical>`。
+- **Sensor 属性**：非 `record` 基底的 `obj.prop` 或 `obj.@prop`（大小写不敏感）查 `LAccess.senseable`（特权处理器额外含 `LAccess.senseablePrivileged`），编译为 `sensor <tmp> obj @<canonical>`。`obj.type` 返回内容对象（如方块 `@switch`）而非字符串：`link.type == "switch"` 对对象与字符串比较恒为 `false`，代码视图给出 `ts.sem.type-string-compare` 警告并建议改用 `@switch` 等内容常量；`type` 本身可作为变量名（如 `type = link.type`），仅当语句以 `type <Ident> …` 开头时才按 TS 类型别名跳过。
 - **地图数据补丁**的物品、液体、方块、单位、天气由 `@dp-名称` 引用，状态效果使用游戏实际注册的逻辑名（160.7、160.8 为 `@status-dp-名称`，160.4 为 `@dp-名称`）。常量可用于比较、赋值和实参。只有地图加载了对应内容时，游戏才能解析出实际对象。原版 `lookup` 的数字 ID 表保持不变。
 - **补丁成员读取**使用当前地图的逻辑名，点后的 `@` 可省略。`vault1.dp-ore` 生成 `sensor <tmp> vault1 @dp-ore`。物品和液体可读库存，方块与单位可读载荷，`@unit.status-dp-frost` 读取状态剩余秒数。可读取的值取决于原版目标类型。天气交给世界处理器的 `weathersense` / `weatherset`。
 - 显式常量中的连字符始终属于名称。省略成员前的 `@` 时，优先识别已加载的完整名称。例如 `vault1.dp-ore-2` 优先读取名为 `dp-ore-2` 的物品。要减去 2，写成 `vault1.dp-ore - 2`。普通表达式 `dp-ore` 仍表示两个变量相减。
@@ -206,7 +208,7 @@ LogicSugar **不提供通用 `foreach` 语句**；单位控制由四张专用语
 1. **Entry Skip**：普通保存模式下主程序末尾追加 `set @counter 0`，跳过尾部的持久化载体行，防止处理器执行到 Base64 字符串赋值。
 2. **持久化载体与分片**：
    - `set __ls_sugar "<base64>"`（存储压缩后的 Sugar 源码）与 `set __ls_lib "<base64>"`（存储被调用的库源码快照）。
-   - 单片字符上限 `60000`（避开原版 `LParser` 65535 token 限制），超限时自动分片为 `__ls_sugar_1`, `__ls_sugar_2`, ...（`__ls_lib_N` 同理）。
+   - 单片字符上限 `60000`（避开原版 `LParser` 65535 token 限制），超限时自动分片为 `__ls_sugar_1`, `__ls_sugar_2`, ...（`__ls_lib_N` 同理）。分片行与 lowered 指令一起计入 1000 条指令上限；超限时拒绝保存，绝不丢弃载体静默丢失源码。
 3. **16KB 压缩存储上限**：Mindustry 处理器存档压缩字节上限为 `16384` bytes。当带注释标记的产物超限时，保存管线自动剥离冗余注释标记块（`stripMarkers`）仅保留载体再重试压缩；仍超限时报错并保留本地草稿。
 4. **反编译与载体校验门**：
    - 有载体时：`SugarCompiler.verifyRestore` 将载体恢复出的 Sugar 重新编译，经 `matchesStoredStream`（剥离载体与标记、`canonicalizeCopies` 归一 `set` 与旧版 `op add ... 0`、幂等无条件跳转穿线）比对可执行指令流；通过即打开 Sugar 视图，否则降级至纯原版反编译。
