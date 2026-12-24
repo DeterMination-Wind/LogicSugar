@@ -102,6 +102,10 @@ public final class PropertyRegressionTest{
         prop20UnitPoolOpPopupListSelector();
         prop21MobileFieldDialogBottomTapNeverCancels(rng);
         prop22UnitPoolSlotVarsVisibleAndFullRange(rng);
+        prop23LibraryExpressionCallGraph(rng);
+        prop24TypeKeywordAndTypeStringWarning(rng);
+        prop25IterLinksDesugarAndRuntime(rng);
+        prop26CarrierBudgetFailClosedOrVerified(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -159,7 +163,7 @@ public final class PropertyRegressionTest{
     private static void checkRestore(String compiled, String gen, int trial){
         String restored = SugarCompiler.restore(compiled);
         assertTrue(restored != null, gen + " trial " + trial + ": restore() returned null");
-        assertTrue(SugarCompiler.verifyRestore(restored, compiled),
+        assertTrue(SugarCompiler.verifyRestore(compiled, restored),
             gen + " trial " + trial + ": verifyRestore() failed! (carrier dropped to vanilla)");
         totalChecks++;
     }
@@ -1488,6 +1492,330 @@ public final class PropertyRegressionTest{
                     + "\nCODE:\n" + compiled);
             totalChecks++;
         }
+    }
+
+    /**
+     * Property 23: Library functions whose calls live only in return expressions (including
+     * nested calls in arguments) must enter the callee graph, hoist the reachable closure (plus
+     * injected builtins when an intrinsic is used), embed exactly the used subset in
+     * {@code __ls_lib}, exclude unreachable functions, and pass verifyRestore in both modes;
+     * malformed expression calls (undefined / arity / direct or mutual recursion) are rejected
+     * when the library is built.
+     */
+    private static void prop23LibraryExpressionCallGraph(Random rng){
+        DataModules.register(new logicsugar.assist.data.ContainerModule());
+        DataModules.registerParsers();
+        for(int trial = 0; trial < 24; trial++){
+            int depth = 2 + rng.nextInt(4);
+            StringBuilder lib = new StringBuilder();
+            int stmt = 0;
+            String base = "prop_fn_" + trial + "_0";
+            lib.append("funcdef ").append(base).append(" a ").append(stmt + 2).append('\n');
+            lib.append("return \"a\"\nblockend\n");
+            stmt += 3;
+            String prev = base;
+            for(int i = 1; i < depth; i++){
+                String name = "prop_fn_" + trial + "_" + i;
+                lib.append("funcdef ").append(name).append(" a ").append(stmt + 2).append('\n');
+                boolean nested = rng.nextBoolean();
+                String expr = nested ? prev + "(" + prev + "(a))" : prev + "(a)";
+                lib.append("return \"").append(expr).append("\"\nblockend\n");
+                stmt += 3;
+                prev = name;
+            }
+            String decoy = "prop_fn_" + trial + "_unused";
+            lib.append("funcdef ").append(decoy).append(" a ").append(stmt + 2).append('\n');
+            lib.append("return \"a\"\nblockend\n");
+
+            SugarFunctions.LibraryIndex library = SugarFunctions.buildLibrary(LAssembler.read(lib.toString(), true));
+            String call = "set x " + (1 + rng.nextInt(20)) + "\nfunccall " + prev + " \"x\" out\nend\n";
+            SugarCompiler.FuncMode mode = SugarCompiler.FuncMode.values()[rng.nextInt(2)];
+            String compiled = SugarCompiler.compile(call, mode, library, lib.toString());
+            String restored = SugarCompiler.restore(compiled);
+            assertTrue(SugarCompiler.verifyRestore(compiled, restored),
+                "prop23 trial " + trial + " (" + mode + "): verifyRestore failed");
+            String embedded = SugarCompiler.libraryFromCode(compiled);
+            assertTrue(embedded != null && embedded.contains("funcdef " + base) && embedded.contains("funcdef " + prev),
+                "prop23 trial " + trial + " (" + mode + "): embedded library missed reachable expression callees");
+            assertTrue(!embedded.contains("funcdef " + decoy),
+                "prop23 trial " + trial + " (" + mode + "): unreachable decoy leaked into embedded library");
+            String lowered = loweredPart(compiled);
+            if(mode == SugarCompiler.FuncMode.normal){
+                assertTrue(lowered.contains("__ls_func_" + base + "_entry:")
+                        && lowered.contains("__ls_func_" + prev + "_entry:"),
+                    "prop23 trial " + trial + ": reachable library expression callees were not hoisted");
+                assertTrue(!lowered.contains("__ls_func_" + decoy + "_entry"),
+                    "prop23 trial " + trial + ": unreachable decoy was hoisted");
+            }
+            totalChecks++;
+        }
+
+        // Intrinsic behind a library return expression must hoist its injected builtin.
+        String stackLib = "funcdef push v 2\nreturn \"stack_push(s, v)\"\nblockend\n";
+        SugarFunctions.LibraryIndex stackIndex = SugarFunctions.buildLibrary(LAssembler.read(stackLib, true));
+        String stackProgram = "stack s cell1 0 4\nfunccall push \"7\" out\nend\n";
+        for(SugarCompiler.FuncMode mode : SugarCompiler.FuncMode.values()){
+            String compiled = SugarCompiler.compile(stackProgram, mode, stackIndex, stackLib);
+            assertTrue(SugarCompiler.verifyRestore(compiled, SugarCompiler.restore(compiled)),
+                "prop23 builtin (" + mode + "): verifyRestore failed");
+            if(mode == SugarCompiler.FuncMode.normal){
+                assertTrue(loweredPart(compiled).contains("__ls_func___ls_builtin_stkpush_entry:"),
+                    "prop23: injected builtin behind library expression was not hoisted");
+            }
+            totalChecks++;
+        }
+
+        // Invalid expression calls are rejected at library build time.
+        for(int trial = 0; trial < 12; trial++){
+            String bad;
+            switch(trial % 4){
+                case 0 -> bad = "funcdef bad_" + trial + " a 2\nreturn \"missing_" + trial + "(a)\"\nblockend\n";
+                case 1 -> bad = "funcdef bad_" + trial + " a 2\nreturn \"helper_" + trial + "(a, a)\"\nblockend\n"
+                    + "funcdef helper_" + trial + " a 5\nreturn \"a\"\nblockend\n";
+                case 2 -> bad = "funcdef rec_" + trial + " a 2\nreturn \"rec_" + trial + "(a)\"\nblockend\n";
+                default -> bad = "funcdef r1_" + trial + " a 2\nreturn \"r2_" + trial + "(a)\"\nblockend\n"
+                    + "funcdef r2_" + trial + " a 5\nreturn \"r1_" + trial + "(a)\"\nblockend\n";
+            }
+            boolean threw = false;
+            try{
+                SugarFunctions.buildLibrary(LAssembler.read(bad, true));
+            }catch(IllegalArgumentException expected){
+                threw = true;
+            }
+            assertTrue(threw, "prop23 trial " + trial + ": invalid library expression call was accepted (" + (trial % 4) + ")");
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 24: {@code type} is a normal variable in TS/Python code view, type alias
+     * declarations still skip cleanly, and comparing {@code .type} with a string literal emits
+     * exactly the {@code ts.sem.type-string-compare} warning while content constants do not.
+     */
+    private static void prop24TypeKeywordAndTypeStringWarning(Random rng){
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        TsDiagnosticsEngine.AnalysisContext tsCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.AnalysisContext pyCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON);
+        String[] strings = {"switch", "router", "message", "door", "conveyor", ""};
+        String[] ops = {"==", "!=", "===", "!=="};
+
+        for(int trial = 0; trial < 24; trial++){
+            int value = rng.nextInt(80);
+            boolean python = (trial % 2) == 0;
+            String src = python
+                ? "type = link.type\n"
+                    + "if type is None:\n  print(" + value + ")\n"
+                    + "type = " + value + "\nprint(type)\n"
+                : "type = link.type;\n"
+                    + "if (type === null) { print(" + value + "); }\n"
+                    + "type = " + value + ";\nprint(type);\n";
+            TsToSugar.Result res = TsBridge.tsToSugar(src, python ? pyCtx : tsCtx);
+            for(TsDiagnostic d : res.diagnostics){
+                assertTrue(d.severity != TsDiagnostic.Severity.ERROR,
+                    "prop24 trial " + trial + ": type-variable error " + d);
+            }
+            assertTrue(res.sugarCode != null && res.sugarCode.contains("sensor type link @type"),
+                "prop24 trial " + trial + ": .type assignment was not lowered: " + res.diagnostics);
+            assertTrue(res.sugarCode.contains("ifbegin type strictEqual null"),
+                "prop24 trial " + trial + ": type null check missing: " + res.sugarCode);
+            assertTrue(res.sugarCode.contains("set type " + value),
+                "prop24 trial " + trial + ": type scalar assignment missing: " + res.sugarCode);
+            String compiled = SugarCompiler.compile(res.sugarCode);
+            assertTrue(SugarCompiler.verifyRestore(compiled, SugarCompiler.restore(compiled)),
+                "prop24 trial " + trial + ": type-variable program failed verifyRestore");
+            totalChecks++;
+        }
+
+        // Generic type aliases remain skipped and do not swallow the next statement.
+        for(int trial = 0; trial < 10; trial++){
+            int value = rng.nextInt(50);
+            String alias = "prop_Alias_" + trial;
+            String src = "type " + alias + "<T> = number;\nlet x = " + value + ";\n";
+            TsToSugar.Result res = TsBridge.tsToSugar(src, tsCtx);
+            for(TsDiagnostic d : res.diagnostics){
+                assertTrue(d.severity != TsDiagnostic.Severity.ERROR,
+                    "prop24 alias trial " + trial + ": unexpected error " + d);
+            }
+            assertTrue(res.sugarCode != null && res.sugarCode.contains("set x " + value),
+                "prop24 alias trial " + trial + ": alias swallowed following statement: " + res.sugarCode);
+            totalChecks++;
+        }
+
+        // `.type` compared with a string literal warns in both operand orders and all equality ops.
+        for(int trial = 0; trial < 24; trial++){
+            String op = ops[rng.nextInt(ops.length)];
+            String lit = strings[rng.nextInt(strings.length)];
+            boolean reversed = rng.nextBoolean();
+            String cmp = reversed ? "\"" + lit + "\" " + op + " link.type" : "link.type " + op + " \"" + lit + "\"";
+            String warnSrc = "if (" + cmp + ") { print(1); }\n";
+            TsDiagnosticsEngine.FastResult warn = TsDiagnosticsEngine.analyzeFast(warnSrc, 1L, tsCtx, null);
+            assertTrue(findCode(warn.diagnostics, "ts.sem.type-string-compare") != null,
+                "prop24 trial " + trial + ": missing .type string warning for " + cmp + ": " + warn.diagnostics);
+            assertTrue(warn.errorCount == 0,
+                "prop24 trial " + trial + ": .type warning must not produce errors: " + warn.diagnostics);
+            String positiveSrc = "if (link.type " + op + " @switch) { print(1); }\n";
+            TsDiagnosticsEngine.FastResult positive = TsDiagnosticsEngine.analyzeFast(positiveSrc, 1L, tsCtx, null);
+            assertTrue(findCode(positive.diagnostics, "ts.sem.type-string-compare") == null,
+                "prop24 trial " + trial + ": @switch comparison must not warn: " + positive.diagnostics);
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 25: {@code iterlinks()} in Python / TS / C++ lowers to the existing loop cards
+     * with a unique hidden index per loop, skips null entries via strictEqual/continue, compiles
+     * and verifies in both function modes, rejects arguments, and iterates exactly {@code @links}
+     * times on LExecutor while null link slots keep the user body from running.
+     */
+    private static void prop25IterLinksDesugarAndRuntime(Random rng){
+        String[] varNames = {"link", "bld", "target", "节点", "sensorUnit"};
+        for(int trial = 0; trial < 24; trial++){
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            String v = varNames[rng.nextInt(varNames.length)];
+            String stmt;
+            if(lang == CodeLanguage.PYTHON){
+                stmt = "print(" + v + ")";
+            }else{
+                stmt = "print(" + v + ");";
+            }
+            String src;
+            if(lang == CodeLanguage.PYTHON){
+                src = "for " + v + " in iterlinks():\n  " + stmt + "\n";
+            }else if(lang == CodeLanguage.TS){
+                src = "for (const " + v + " of iterlinks()) {\n  " + stmt + "\n}\n";
+            }else{
+                src = "for (auto " + v + " : iterlinks()) {\n  " + stmt + "\n}\n";
+            }
+            TsDiagnosticsEngine.AnalysisContext ctx =
+                TsDiagnosticsEngine.AnalysisContext.simple(false, lang);
+            TsToSugar.Result lowered = TsBridge.tsToSugar(src, ctx);
+            for(TsDiagnostic d : lowered.diagnostics){
+                assertTrue(d.severity != TsDiagnostic.Severity.ERROR,
+                    "prop25 trial " + trial + " (" + lang + "): iterlinks error " + d);
+            }
+            assertTrue(lowered.sugarCode != null
+                    && lowered.sugarCode.contains("forbegin __lsi_iterlinks_0 0 1 lessThan @links")
+                    && lowered.sugarCode.contains("getlink " + v + " __lsi_iterlinks_0")
+                    && lowered.sugarCode.contains("ifbegin " + v + " strictEqual null")
+                    && lowered.sugarCode.contains("continue"),
+                "prop25 trial " + trial + " (" + lang + "): malformed desugar:\n" + lowered.sugarCode);
+            SugarCompiler.FuncMode mode = SugarCompiler.FuncMode.values()[rng.nextInt(2)];
+            String compiled = SugarCompiler.compile(lowered.sugarCode, mode);
+            assertTrue(SugarCompiler.verifyRestore(compiled, SugarCompiler.restore(compiled)),
+                "prop25 trial " + trial + " (" + lang + "/" + mode + "): iterlinks failed verifyRestore");
+            totalChecks++;
+        }
+
+        // Nested and sequential loops get distinct indexes; break/continue remain compressible.
+        String nested = "for a in iterlinks():\n"
+            + "  for b in iterlinks():\n"
+            + "    if b is None:\n      continue\n    break\n"
+            + "for c in iterlinks():\n  print(c)\n";
+        TsToSugar.Result nestedRes = TsBridge.tsToSugar(nested,
+            TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON));
+        assertTrue(nestedRes.sugarCode.contains("__lsi_iterlinks_0")
+                && nestedRes.sugarCode.contains("__lsi_iterlinks_1")
+                && nestedRes.sugarCode.contains("__lsi_iterlinks_2"),
+            "prop25: nested/sequential iterlinks indexes were not unique:\n" + nestedRes.sugarCode);
+        totalChecks++;
+
+        // iterlinks(...) arguments are rejected.
+        for(int trial = 0; trial < 6; trial++){
+            String src = "for link in iterlinks(" + trial + "):\n  print(link)\n";
+            TsToSugar.Result bad = TsBridge.tsToSugar(src,
+                TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON));
+            assertTrue(findCode(bad.diagnostics, "ts.parse.iterlinks-args") != null,
+                "prop25: iterlinks with arguments was not rejected: " + bad.diagnostics);
+            totalChecks++;
+        }
+
+        // Runtime: @links = 0/1/2/5 with null link slots iterates the guard and skips the body.
+        String runtimeSource = "count = 0\nfor link in iterlinks():\n  count += 1\n";
+        TsToSugar.Result runtimeRes = TsBridge.tsToSugar(runtimeSource,
+            TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON));
+        String runtimeMlog = SugarCompiler.compile(runtimeRes.sugarCode);
+        GlobalVars previousVars = Vars.logicVars;
+        try{
+            Vars.logicVars = new GlobalVars();
+            Vars.logicVars.put("null", null, false, true);
+            Vars.logicVars.putEntry("false", 0);
+            Vars.logicVars.putEntry("true", 1);
+            for(int links : new int[]{0, 1, 2, 5}){
+                LExecutor executor = new LExecutor();
+                executor.load(LAssembler.assemble(runtimeMlog, true));
+                mindustry.logic.LVar linksVar = executor.optionalVar("@links");
+                assertTrue(linksVar != null, "prop25: @links missing");
+                linksVar.setnum(links);
+                executor.links = new mindustry.gen.Building[links];
+                for(int step = 0; step < 20000; step++){
+                    if(executor.counter.numval < 0 || executor.counter.numval >= executor.instructions.length) break;
+                    if(step > 0 && executor.counter.numval == 0) break;
+                    executor.runOnce();
+                }
+                mindustry.logic.LVar idx = executor.optionalVar("__lsi_iterlinks_0");
+                assertTrue(idx != null && Math.abs(idx.num() - links) < 1e-9,
+                    "prop25: @links=" + links + " ended with idx=" + (idx == null ? "missing" : idx.num()));
+                mindustry.logic.LVar count = executor.optionalVar("count");
+                assertTrue(count != null && Math.abs(count.num()) < 1e-9,
+                    "prop25: null links entered loop body, count=" + (count == null ? "missing" : count.num()));
+                totalChecks++;
+            }
+        }finally{
+            Vars.logicVars = previousVars;
+        }
+    }
+
+    /**
+     * Property 26: Near the 1000-instruction budget, sharded carriers must either compile into a
+     * fully recoverable program (restore + verifyRestore) or fail closed with an instruction
+     * budget error mentioning the source carrier — never silently drop the carrier.
+     */
+    private static void prop26CarrierBudgetFailClosedOrVerified(Random rng){
+        String alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        boolean sawSuccess = false, sawFailure = false, sawCarrierHint = false;
+        for(int trial = 0; trial < 10; trial++){
+            boolean heavy = (trial % 2) == 1;
+            int n = heavy ? 995 + rng.nextInt(2) : 984 + rng.nextInt(6);
+            int payloadLen = heavy ? 280 + rng.nextInt(50) : 30 + rng.nextInt(70);
+            StringBuilder src = new StringBuilder("comment \"seed\"\n");
+            for(int i = 0; i < n; i++){
+                src.append("set v").append(i).append(" \"");
+                for(int j = 0; j < payloadLen; j++){
+                    src.append(alphabet.charAt(rng.nextInt(alphabet.length())));
+                }
+                src.append("\"\n");
+            }
+            String source = src.toString();
+            try{
+                String compiled = SugarCompiler.compile(source);
+                sawSuccess = true;
+                String restored = SugarCompiler.restore(compiled);
+                assertTrue(source.equals(restored),
+                    "prop26 trial " + trial + ": successful compile lost/changed the sugar source");
+                assertTrue(SugarCompiler.verifyRestore(compiled, restored),
+                    "prop26 trial " + trial + ": successful compile failed verifyRestore");
+                totalChecks++;
+            }catch(IllegalArgumentException expected){
+                sawFailure = true;
+                String msg = String.valueOf(expected.getMessage());
+                assertTrue(msg.contains("instructions"),
+                    "prop26 trial " + trial + ": unexpected rejection message: " + msg);
+                if(msg.contains("carrier") || msg.contains("shard")) sawCarrierHint = true;
+                totalChecks++;
+            }
+        }
+        assertTrue(sawSuccess, "prop26: no trial succeeded near the budget");
+        assertTrue(sawFailure, "prop26: no oversize trial was refused");
+        assertTrue(sawCarrierHint, "prop26: oversize refusal did not explain the carrier/shard reason");
+    }
+
+    private static String loweredPart(String compiled){
+        StringBuilder out = new StringBuilder();
+        for(String line : compiled.replace("\r\n", "\n").split("\n", -1)){
+            if(SugarCompiler.isMarkerBeginLine(line)) break;
+            out.append(line).append('\n');
+        }
+        return out.toString();
     }
 
     private static void assertTrue(boolean cond, String msg){
