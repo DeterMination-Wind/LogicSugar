@@ -207,13 +207,14 @@ public final class TsParser{
     }
 
     /**
-     * Lowers {@code for link in iterlinks():} to the existing block statements
+     * Lowers {@code for link in iterlinks() [if condition]:} to the existing block statements
      * {@code for __lsi_iterlinks_N = 0; idx < @links; idx++ { link = getlink(idx);
-     * if (link === null) continue; body }}. Only existing cards are emitted, so the
-     * persistence carrier verifies/reopens on older versions too; the text editor shows
-     * the desugared loop after reopening from the carrier.
+     * if (link === null) continue; [if (condition) {] body [}] }}. Only existing cards are
+     * emitted, so the persistence carrier verifies/reopens on older versions too; the text
+     * editor shows the desugared loop after reopening from the carrier.
      */
-    private TsAst.Stmt iterLinksLoop(int line, int column, int endColumn, int varTok, String varName, TsAst.BlockStmt body){
+    private TsAst.Stmt iterLinksLoop(int line, int column, int endColumn, int varTok, String varName,
+                                     TsAst.Expr filter, TsAst.BlockStmt body){
         String idxName = nextIterLinksIndexName();
         int varEnd = Math.max(varTok, pos - 1);
         TsAst.Expr idxInit = new TsAst.NumberLit(line, column, column + 1, "0");
@@ -236,8 +237,25 @@ public final class TsParser{
         TsAst.BlockStmt loopBody = new TsAst.BlockStmt(line, column, endColumn);
         loopBody.statements.add(new TsAst.ExprStmt(line, column, endColumn, assign));
         loopBody.statements.add(new TsAst.IfStmt(line, column, endColumn, nullCond, guardBody));
-        if(body != null) loopBody.statements.addAll(body.statements);
+        if(filter != null){
+            TsAst.BlockStmt filteredBody = new TsAst.BlockStmt(filter.line, filter.column, filter.endColumn);
+            if(body != null) filteredBody.statements.addAll(body.statements);
+            loopBody.statements.add(new TsAst.IfStmt(filter.line, filter.column, filter.endColumn, filter, filteredBody));
+        }else if(body != null){
+            loopBody.statements.addAll(body.statements);
+        }
         return new TsAst.ForStmt(line, column, endColumn, init, cond, update, loopBody);
+    }
+
+    /** Parses the optional Python-only {@code if}/{@code where} filter after {@code iterlinks()}. */
+    private TsAst.Expr parseIterLinksFilter(){
+        if(isNewLineBefore(pos)) return null;
+        if((peekKind() == TsTokenBuffer.KEYWORD && peekText("if"))
+            || (peekKind() == TsTokenBuffer.IDENT && peekText("where"))){
+            advance();
+            return parseExpression();
+        }
+        return null;
     }
 
     /** Hidden index name ({@code __lsi_iterlinks_N} avoids the reserved {@code __ls_} prefix). */
@@ -493,7 +511,7 @@ public final class TsParser{
                     errorAt(kw, "ts.parse.iterlinks-args", "logicsugar.ts.diag.iterlinks_args",
                         "iterlinks() does not take arguments");
                 }
-                return iterLinksLoop(lineOf(kw), colOf(kw), endColOf(kw), varTok, varName, body);
+                return iterLinksLoop(lineOf(kw), colOf(kw), endColOf(kw), varTok, varName, null, body);
             }
             TsAst.Expr countExpr = new TsAst.NumberLit(lineOf(kw), colOf(kw), endColOf(kw), "1");
             TsAst.Expr typeExpr = new TsAst.AtIdentExpr(lineOf(kw), colOf(kw), endColOf(kw), "@poly");
@@ -1651,17 +1669,31 @@ public final class TsParser{
         }else{
             errorAtCurrent("ts.parse.expected-token", "logicsugar.ts.diag.expected_token", "Expected ''in'' in Python for loop");
         }
+
+        // for link in iterlinks() [if|where condition]:
+        // Handle the no-argument form directly so the optional filter is not consumed as a Python ternary.
+        if(peekKind() == TsTokenBuffer.IDENT && peekText("iterlinks")
+            && peekKindAt(1) == TsTokenBuffer.LPAREN && peekKindAt(2) == TsTokenBuffer.RPAREN){
+            advance(); // iterlinks
+            advance(); // (
+            advance(); // )
+            TsAst.Expr filter = parseIterLinksFilter();
+            expect(TsTokenBuffer.COLON, "ts.parse.expected-colon", "logicsugar.ts.diag.expected_token", "Expected '':'' after for header");
+            TsAst.BlockStmt iterBody = parsePythonSuite(headerIndent, headerLine);
+            return iterLinksLoop(headerLine, headerIndent, endColOf(kw), varTok, varName, filter, iterBody);
+        }
+
         TsAst.Expr iter = parseExpression();
         expect(TsTokenBuffer.COLON, "ts.parse.expected-colon", "logicsugar.ts.diag.expected_token", "Expected '':'' after for header");
         TsAst.BlockStmt body = parsePythonSuite(headerIndent, headerLine);
 
-        // for link in iterlinks():
+        // for link in iterlinks(args) -> reported here as an argument-count error.
         if(iter instanceof TsAst.CallExpr call && call.callee instanceof TsAst.IdentExpr id && "iterlinks".equals(id.name)){
             if(!call.args.isEmpty()){
                 errorAt(kw, "ts.parse.iterlinks-args", "logicsugar.ts.diag.iterlinks_args",
                     "iterlinks() does not take arguments");
             }
-            return iterLinksLoop(headerLine, headerIndent, endColOf(kw), varTok, varName, body);
+            return iterLinksLoop(headerLine, headerIndent, endColOf(kw), varTok, varName, null, body);
         }
 
         // for u in unitfor(count, @poly):

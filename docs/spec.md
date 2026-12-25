@@ -74,7 +74,7 @@
 | `switchbegin[c] <val> <destIndex> [raw \| stride <n> <tmp> abs\|rel]` | 多分支分发；`case <val>` 与 `default`（至多一个）仅合法位于 `switch` 内 |
 | `break` / `continue` / `blockend` | `break` 跳出最近循环或 `switch`；`continue` 仅用于循环；`blockend` 闭合最近结构块 |
 
-**代码视图 `iterlinks()` 语法糖**（仅代码视图）：Python `for link in iterlinks():`、TS `for (const link of iterlinks())`、C++ `for (auto link : iterlinks())` 在解析/脱糖时改写为既有卡片组合：`forbegin __lsi_iterlinks_<n> 0 1 lessThan @links` + `getlink link <idx>` + `ifbegin link strictEqual null`（置 `continue` 跳过空项）。隐藏下标 `__lsi_iterlinks_<n>` 避开保留前缀 `__ls_` 并逐循环递增，嵌套/多个循环互不冲突；未新增卡片或载体格式，旧版可读。产物不保证跨 tick 快照：循环期间链接被拆除导致 `@links` 压缩时，后续元素左移，循环可能跳过紧邻元素；`strictEqual null` 仅防护空项/越界。重开时载体保存的是脱糖后的块语法，因此代码视图/积木视图显示等价的普通循环。
+**代码视图 `iterlinks()` 语法糖**（仅代码视图）：Python `for link in iterlinks():`（可选同行过滤 `if <cond>:`，`where <cond>:` 为等价别名）、TS `for (const link of iterlinks())`、C++ `for (auto link : iterlinks())` 在解析/脱糖时改写为既有卡片组合：`forbegin __lsi_iterlinks_<n> 0 1 lessThan @links` + `getlink link <idx>` + `ifbegin link strictEqual null`（置 `continue` 跳过空项）；Python 过滤写法再把循环体包进 `ifbegin <cond>`，不满足条件时不执行循环体（TS/C++ 的 `for..of` 不支持该过滤子句）。隐藏下标 `__lsi_iterlinks_<n>` 避开保留前缀 `__ls_` 并逐循环递增，嵌套/多个循环互不冲突；未新增卡片或载体格式，旧版可读。产物不保证跨 tick 快照：循环期间链接被拆除导致 `@links` 压缩时，后续元素左移，循环可能跳过紧邻元素；`strictEqual null` 仅防护空项/越界。重开时载体保存的是脱糖后的块语法，因此代码视图/积木视图显示等价的普通循环。
 
 **`SwitchStrategy` 策略**：
 - `auto`（默认）：对整数 `case` 且值域跨度 `<= 255` 的普通 `switch`，自动对比比较链与带 `1e-6` 整数守卫 `@counter` 跳转表的指令数并择优。

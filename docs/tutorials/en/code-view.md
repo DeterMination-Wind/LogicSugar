@@ -97,10 +97,11 @@ ucontrol.approach(@thisx, @thisy, 8)
 | Logical ops | `&&` / `\|\|` / `!` | `&&` / `\|\|` / `!` | `and` / `or` / `not` |
 | Counting loop | `for (let i = 0; i < 5; i++) { ... }` | `for (int i = 0; i < 5; i++) { ... }` | `for i in range(0, 5):` |
 | Iterate links | `for (const link of iterlinks()) { ... }` | `for (auto link : iterlinks()) { ... }` | `for link in iterlinks():` |
+| Filtered links | — | — | `for link in iterlinks() if (link.type != @switch):` |
 | Multi-return unpack | `[x, y, found] = ulocate.ore(@copper);` | `auto [x, y, found] = ulocate.ore(@copper);` | `x, y, found = ulocate.ore(@copper)` |
 | Branch match | `switch (v) { case 1: ... break; }` | `switch (v) { case 1: ... break; }` | `match v:` / `case 1:` |
 
-> **`iterlinks()`** iterates the processor's links at indexes `0 .. @links - 1` through `getlink`; `null` entries are skipped with a `strictEqual null` guard and `continue`. It is Code View syntax sugar desugared into the existing `forbegin` + `getlink` + conditional-skip cards, so reopening either Code View or Blocks shows the equivalent plain loop, and older LogicSugar versions can read the save. Links removed across ticks compact `@links` and can shift following elements; the guard only skips null/out-of-range entries.
+> **`iterlinks()`** iterates the processor's links at indexes `0 .. @links - 1` through `getlink`; `null` entries are skipped with a `strictEqual null` guard and `continue`. Python also accepts an inline filter `if <cond>:` on the same line (`where <cond>:` is an equivalent alias, e.g. `for link in iterlinks() if (link.type != @switch):`); the loop body is wrapped in `ifbegin <cond>`, so it runs only when the filter holds. TS/C++ `for..of` does not support this filter clause. It is Code View syntax sugar desugared into the existing `forbegin` + `getlink` + conditional-skip cards, so reopening either Code View or Blocks shows the equivalent plain loop, and older LogicSugar versions can read the save. Links removed across ticks compact `@links` and can shift following elements; the guard only skips null/out-of-range entries.
 >
 > **`.type` comparisons**: `link.type` returns a content object (such as `@switch`), not a string. `link.type == "switch"` is always `false` at runtime; Code View warns and suggests comparing with `@switch` instead. `type` itself remains usable as a variable name (`type = link.type`); only `type <Identifier> …` is treated as a TS type-alias declaration.
 

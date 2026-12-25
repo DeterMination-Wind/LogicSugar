@@ -633,6 +633,29 @@ public final class TsEditorSelfTest{
             }
         }
 
+        // Python-only optional filter after iterlinks(): `if` and `where` both guard the body.
+        String[] filteredIterSources = {
+            "for link in iterlinks() if (link.type != @switch):\n  print(link)\n",
+            "for link in iterlinks() where (link.type != @switch):\n  print(link)\n"
+        };
+        for(int i = 0; i < filteredIterSources.length; i++){
+            TsDiagnosticsEngine.AnalysisContext fctx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON);
+            TsToSugar.Result fres = TsBridge.tsToSugar(filteredIterSources[i], fctx);
+            assertTrue(fres.diagnostics.isEmpty(), "filtered iterlinks[" + i + "] failed: " + fres.diagnostics);
+            assertTrue(fres.sugarCode != null
+                    && fres.sugarCode.contains("forbegin __lsi_iterlinks_0 0 1 lessThan @links")
+                    && fres.sugarCode.contains("getlink link __lsi_iterlinks_0")
+                    && fres.sugarCode.contains("ifbegin link strictEqual null")
+                    && fres.sugarCode.contains("notEqual @switch")
+                    && fres.sugarCode.contains("print link"),
+                "filtered iterlinks[" + i + "] malformed: " + fres.sugarCode);
+            for(SugarCompiler.FuncMode mode : SugarCompiler.FuncMode.values()){
+                String compiled = SugarCompiler.compile(fres.sugarCode, mode);
+                assertTrue(SugarCompiler.verifyRestore(compiled, SugarCompiler.restore(compiled)),
+                    "filtered iterlinks[" + i + "] " + mode + " failed verification");
+            }
+        }
+
         // Nested iterlinks get distinct hidden indexes; break/continue stay with the innermost loop.
         String nested = "for a in iterlinks():\n"
             + "  for b in iterlinks():\n"
@@ -678,8 +701,42 @@ public final class TsEditorSelfTest{
                 assertTrue(countVar != null && Math.abs(countVar.num()) < 1e-9,
                     "null links must not enter iterlinks body: count=" + (countVar == null ? "missing" : countVar.num()));
             }
+
+            // Runtime filter: non-null links enter the guarded body only when the filter is true.
+            String filteredRuntimeSource = "count = 0\nfor link in iterlinks() if (allow == 1):\n  count += 1\n";
+            TsToSugar.Result filteredRuntime = TsBridge.tsToSugar(filteredRuntimeSource, pyCtx);
+            assertTrue(filteredRuntime.diagnostics.isEmpty(),
+                "runtime filtered iterlinks source failed: " + filteredRuntime.diagnostics);
+            String filteredMlog = SugarCompiler.compile(filteredRuntime.sugarCode);
+            for(int allow : new int[]{0, 1}){
+                LExecutor executor = new LExecutor();
+                executor.load(LAssembler.assemble(filteredMlog, true));
+                LVar allowVar = executor.optionalVar("allow");
+                assertTrue(allowVar != null, "filter variable missing from lowered program");
+                allowVar.setnum(allow);
+                LVar linksVar = executor.optionalVar("@links");
+                assertTrue(linksVar != null, "@links variable missing from filtered program");
+                linksVar.setnum(3);
+                executor.links = new mindustry.gen.Building[]{new DummyBuilding(), new DummyBuilding(), new DummyBuilding()};
+                for(int step = 0; step < 20000; step++){
+                    if(executor.counter.numval < 0 || executor.counter.numval >= executor.instructions.length) break;
+                    if(step > 0 && executor.counter.numval == 0) break;
+                    executor.runOnce();
+                }
+                LVar countVar = executor.optionalVar("count");
+                int expected = allow == 1 ? 3 : 0;
+                assertTrue(countVar != null && Math.abs(countVar.num() - expected) < 1e-9,
+                    "filtered iterlinks allow=" + allow + " expected count=" + expected
+                        + " got=" + (countVar == null ? "missing" : countVar.num()));
+            }
         }finally{
             mindustry.Vars.logicVars = previousVars;
+        }
+    }
+
+    private static final class DummyBuilding extends mindustry.gen.Building{
+        DummyBuilding(){
+            super();
         }
     }
 
