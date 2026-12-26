@@ -532,36 +532,48 @@ public class LogicSugarMod extends Mod{
         if(registered) return;
         registered = true;
 
-        // Advanced flow control (ordered in 6x3 palette rows by frequency)
-        LogicIO.allStatements.add(SugarStatements.ForBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.IfBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.ElseIfStatement::new);
-
-        LogicIO.allStatements.add(SugarStatements.ElseStatement::new);
-        LogicIO.allStatements.add(SugarStatements.BreakStatement::new);
-        LogicIO.allStatements.add(SugarStatements.ContinueStatement::new);
-
-        LogicIO.allStatements.add(SugarStatements.SwitchBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.CaseStatement::new);
-        LogicIO.allStatements.add(SugarStatements.DefaultStatement::new);
-
-        LogicIO.allStatements.add(SugarStatements.WhileBeginStatement::new);
+        // Issue #42 default palette order: Advanced Flow Control is laid out as
+        //   Func Def / Func Call / Return
+        //   If Begin / For Begin / Switch Start
+        //   Elif / Continue / Case
+        //   Else / While Begin / Default
+        //   } / Break
+        // (SugarLogicDialog fills every category row-major, three cards per row.)
         LogicIO.allStatements.add(SugarStatements.FuncDefStatement::new);
         LogicIO.allStatements.add(SugarStatements.FuncCallStatement::new);
-
         LogicIO.allStatements.add(SugarStatements.ReturnStatement::new);
-        LogicIO.allStatements.add(SugarStatements.BlockEndStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitBindStatement::new);
 
-        LogicIO.allStatements.add(SugarStatements.UnitNextStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitForBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitFreeStatement::new);
-        LogicIO.allStatements.add(SugarStatements.ArrayStatement::new);
-        LogicIO.allStatements.add(SugarStatements.MatrixStatement::new);
-        LogicIO.allStatements.add(SugarStatements.SpanStatement::new);
+        LogicIO.allStatements.add(SugarStatements.IfBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.ForBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.SwitchBeginStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.ElseIfStatement::new);
+        LogicIO.allStatements.add(SugarStatements.ContinueStatement::new);
+        LogicIO.allStatements.add(SugarStatements.CaseStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.ElseStatement::new);
+        LogicIO.allStatements.add(SugarStatements.WhileBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.DefaultStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.BlockEndStatement::new);
+        LogicIO.allStatements.add(SugarStatements.BreakStatement::new);
+
+        // Unit Control additions follow the four vanilla unit cards in the palette:
+        //   UnitPool / PoolOp / FlagLayout
+        //   Control One Unit / Control Next Idle Unit / Control Units / Release Unit
+        // They all report LCategory.unit, so both the palette and the canvas blocks use
+        // the vanilla Unit Control colour instead of Advanced Flow Control's orange.
         LogicIO.allStatements.add(SugarStatements.UnitPoolStatement::new);
         LogicIO.allStatements.add(SugarStatements.UnitPoolOpStatement::new);
         LogicIO.allStatements.add(SugarStatements.FlagLayoutStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitBindStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitNextStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitForBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitFreeStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.ArrayStatement::new);
+        LogicIO.allStatements.add(SugarStatements.MatrixStatement::new);
+        LogicIO.allStatements.add(SugarStatements.SpanStatement::new);
         LogicIO.allStatements.add(SugarStatements.WorkersStatement::new);
         LogicIO.allStatements.add(SugarStatements.SharedStatement::new);
         LogicIO.allStatements.add(SugarStatements.WorkerBeginStatement::new);

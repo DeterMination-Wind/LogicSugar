@@ -3,6 +3,7 @@ package logicsugar.assist;
 import arc.Core;
 import logicsugar.assist.data.DataCallStatement;
 import mindustry.logic.LStatement;
+import mindustry.logic.SugarStatements;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,7 +22,10 @@ import java.util.Set;
  * so it has zero external serialization dependencies and works identically on desktop &amp; Android.</p>
  */
 public final class PaletteCustomization{
-    public static final String SETTING_KEY = "logicsugar.paletteCustom.v1";
+    public static final String SETTING_KEY = "logicsugar.paletteCustom.v2";
+    /** Pre-issue-#42 key: Advanced Flow Control still owned the four Sugar unit-control cards. */
+    static final String LEGACY_SETTING_KEY_V1 = "logicsugar.paletteCustom.v1";
+    private static final String ADV_CONTROL_CATEGORY = "advcontrol";
 
     public static final class CategoryConfig{
         public final List<String> order = new ArrayList<>();
@@ -50,9 +54,45 @@ public final class PaletteCustomization{
     public static void ensureLoaded(){
         if(loaded) return;
         loaded = true;
-        if(Core.settings != null){
-            String raw = Core.settings.getString(SETTING_KEY, "");
-            deserializeInto(raw, configs);
+        if(Core.settings == null) return;
+        if(Core.settings.has(SETTING_KEY)){
+            // An empty v2 string is a real v2 state (e.g. resetAll()); never fall back to v1.
+            deserializeInto(Core.settings.getString(SETTING_KEY, ""), configs);
+            Core.settings.remove(LEGACY_SETTING_KEY_V1);
+            return;
+        }
+        String legacy = Core.settings.getString(LEGACY_SETTING_KEY_V1, "");
+        if(!legacy.isEmpty()){
+            deserializeInto(legacy, configs);
+            migrateLegacyAdvControl(configs);
+            Core.settings.put(SETTING_KEY, serialize(configs));
+            Core.settings.remove(LEGACY_SETTING_KEY_V1);
+        }
+    }
+
+    /**
+     * Issue #42 moved {@code UnitBind} / {@code UnitNext} / {@code UnitForBegin} /
+     * {@code UnitFree} from Advanced Flow Control to Unit Control. A v1 snapshot may still list
+     * those keys in {@code advcontrol}'s order/hidden sets; strip them once so upgraded users
+     * neither see the cards duplicated between the old and new category nor lose them to a stale
+     * hide under the wrong category. Deliberate cross-category entries in other categories stay
+     * untouched, and later explicit edits are stored under v2 so they survive reloads.
+     */
+    private static void migrateLegacyAdvControl(Map<String, CategoryConfig> target){
+        CategoryConfig cfg = target.get(ADV_CONTROL_CATEGORY);
+        if(cfg == null) return;
+        String[] movedKeys = {
+            statementKey(new SugarStatements.UnitBindStatement()),
+            statementKey(new SugarStatements.UnitNextStatement()),
+            statementKey(new SugarStatements.UnitForBeginStatement()),
+            statementKey(new SugarStatements.UnitFreeStatement())
+        };
+        for(String key : movedKeys){
+            cfg.order.remove(key);
+            cfg.hidden.remove(key);
+        }
+        if(cfg.isEmpty()){
+            target.remove(ADV_CONTROL_CATEGORY);
         }
     }
 

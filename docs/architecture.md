@@ -306,10 +306,13 @@ Sugar 卡片不再全部挤在原版 Flow Control 里：
 
 | 分类 id | 文案 | 卡片 |
 | --- | --- | --- |
-| `advcontrol` | Advanced Flow Control | For / While / Switch / If / Case / Default / Elif / Else / Break / Continue / BlockEnd / FuncDef / FuncCall / Return |
+| `advcontrol` | Advanced Flow Control | FuncDef / FuncCall / Return / If / For / Switch / Elif / Continue / Case / Else / While / Default / BlockEnd / Break（默认按 3 列逐行排成 `Func Def·Func Call·Return` / `If Begin·For Begin·Switch Start` / `Elif·Continue·Case` / `Else·While Begin·Default` / `}·Break`） |
+| 原版 `unit` | Unit Control | 原版 Unit Bind / Unit Control / Unit Radar / Unit Locate，随后是 UnitPool / PoolOp / FlagLayout / Control One Unit / Control Next Idle Unit / Control Units / Release Unit（七张糖卡都返回 `LCategory.unit`，调色板与画布积木同用单位控制配色） |
 | `datastruct` | Data Structures | record / stack / queue / deque / bitset / map / uset / list / heap / chain |
 | `arrayalgo` | Array Algorithms | array / matrix，以及**一张**批量运算卡（卡内按钮切换求和、平均值、最小值、最大值等 14 个运算）；旧 `arrayinit` 仅兼容读取 |
 | 原版 `control` / `operation` | Flow Control / Operations | 原版 jump/end 与 `ExprStatement` |
+
+**默认顺序与配色（issue #42）**：`SugarLogicDialog.showAddDialog` 按 3 列逐行铺开，分类内顺序就是 `LogicSugarMod.registerStatements()` 的注册顺序（原版单位卡由游戏先行注册，糖卡追加在后）。画布积木颜色取 `st.category().color`（`SugarCanvas.applyStructure`），所以把额外单位控制卡归入单位控制分类必须改它们的 `category()`；只改 `PaletteCustomization` 的跨分类归类只影响调色板，不会改变积木视图颜色。旧版 `logicsugar.paletteCustom.v1` 自定义快照在首次读取时一次性迁移到 `logicsugar.paletteCustom.v2`：从 `advcontrol` 的 `order`/`hidden` 中剔除四张已划归 Unit Control 的旧默认键（保留其余自定义与其他分类），避免升级后同一张卡同时出现在两栏或继续被旧分类隐藏。
 
 **栏位 ≠ 分组**（`DataModules.paletteColumn`）：分组键（`DataModules.groupKey`，即各族 `LCategory` 的名字 `stackops` / `mapops` / …）只用来回答「哪几个运算属于同一结构」，它本身**不是选板栏**，只作分组标签与悬停标题；运算卡该进哪一栏由**该结构的声明卡在哪一栏**决定。规则表 `DataModules.GROUP_COLUMNS` 目前只登记数组组（`arrayAlgo`），未登记的结构一律落在 `dataStructures`——因为数组/矩阵是三处例外，它们的声明卡在「数组算法」栏，若不登记就会把声明卡与运算卡拆到两栏、跳转行滚动条配色也跟着错。**新结构若不在数据结构栏，必须在这张表里补一行**（`DataCallStatement.category()` 取用该查询）。
 

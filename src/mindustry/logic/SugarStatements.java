@@ -1558,6 +1558,7 @@ public final class SugarStatements{
 
         @Override public String name(){ return cardText("unit.bind", "Control One Unit"); }
         @Override public String typeName(){ return "UnitBind"; }
+        @Override public LCategory category(){ return LCategory.unit; }
         @Override public String searchTerms(){ return "ubind flag unit poly"; }
         @Override public void write(StringBuilder out){
             out.append("unitbind ").append(type).append(' ').append(variable);
@@ -1608,6 +1609,7 @@ public final class SugarStatements{
 
         @Override public String name(){ return cardText("unit.next", "Control Next Idle Unit"); }
         @Override public String typeName(){ return "UnitNext"; }
+        @Override public LCategory category(){ return LCategory.unit; }
         @Override public String searchTerms(){ return "ubind flag idle unit"; }
         @Override public void write(StringBuilder out){
             out.append("unitnext ").append(type).append(' ').append(variable);
@@ -1669,6 +1671,7 @@ public final class SugarStatements{
 
         @Override public String name(){ return cardText("unit.for", "Control Units"); }
         @Override public String typeName(){ return "UnitFor"; }
+        @Override public LCategory category(){ return LCategory.unit; }
         @Override public String searchTerms(){ return "ubind flag for unit"; }
         @Override public void write(StringBuilder out){
             out.append(collapsed ? "unitforc " : "unitfor ").append(count).append(' ')
@@ -1690,6 +1693,7 @@ public final class SugarStatements{
 
         @Override public String name(){ return cardText("unit.free", "Release Unit"); }
         @Override public String typeName(){ return "UnitFree"; }
+        @Override public LCategory category(){ return LCategory.unit; }
         @Override public String searchTerms(){ return "flag unbind unit"; }
         @Override public void write(StringBuilder out){
             out.append("unitfree ").append(variable);

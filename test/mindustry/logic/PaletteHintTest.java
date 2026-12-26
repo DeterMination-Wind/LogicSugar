@@ -5,6 +5,7 @@ import arc.func.Prov;
 import arc.struct.ObjectMap;
 import logicsugar.LogicSugarMod;
 import logicsugar.SourceNails;
+import logicsugar.assist.PaletteCustomization;
 import logicsugar.assist.expr.ExprHook;
 import logicsugar.assist.expr.ExprStatement;
 import mindustry.gen.LogicIO;
@@ -44,7 +45,7 @@ public final class PaletteHintTest{
         keyRule();
         realPalette();
         paletteWiring();
-        advancedControlOrderAndColors();
+        paletteOrderAndColors();
 
         System.out.println("LogicSugar palette hint self-test passed.");
     }
@@ -174,38 +175,107 @@ public final class PaletteHintTest{
             "丢掉 \"lst.\" 前缀的 statementBundleKey() 必须保持删除");
     }
 
-    private static void advancedControlOrderAndColors(){
+    /**
+     * Issue #42：默认调色板里两个分类的卡片顺序与颜色。
+     * 顺序即 {@code SugarLogicDialog} 按 3 列逐行铺开的注册顺序（原版单位卡由游戏先行注册）；
+     * 颜色断言 {@code category()}：画布积木颜色取 {@code st.category().color}，所以只有真正把
+     * 四张额外单位控制卡归到 {@link LCategory#unit}，积木视图才会和调色板同色。
+     */
+    private static void paletteOrderAndColors(){
         LogicSugarMod.registerStatements();
-        java.util.List<Class<?>> actualOrder = new java.util.ArrayList<>();
+
+        java.util.List<Class<?>> actualAdvanced = new java.util.ArrayList<>();
+        java.util.List<Class<?>> actualUnit = new java.util.ArrayList<>();
         for(Prov<LStatement> prov : LogicIO.allStatements){
             LStatement st = prov.get();
-            if(st.category() == SugarStatements.advancedControl && !st.hidden()){
-                actualOrder.add(st.getClass());
+            if(st.hidden()) continue;
+            if(st.category() == SugarStatements.advancedControl){
+                actualAdvanced.add(st.getClass());
+            }else if(st.category() == LCategory.unit){
+                actualUnit.add(st.getClass());
             }
         }
-        java.util.List<Class<?>> expectedOrder = java.util.Arrays.asList(
-            SugarStatements.ForBeginStatement.class,
-            SugarStatements.IfBeginStatement.class,
-            SugarStatements.ElseIfStatement.class,
-            SugarStatements.ElseStatement.class,
-            SugarStatements.BreakStatement.class,
-            SugarStatements.ContinueStatement.class,
-            SugarStatements.SwitchBeginStatement.class,
-            SugarStatements.CaseStatement.class,
-            SugarStatements.DefaultStatement.class,
-            SugarStatements.WhileBeginStatement.class,
+
+        java.util.List<Class<?>> expectedAdvanced = java.util.Arrays.asList(
             SugarStatements.FuncDefStatement.class,
             SugarStatements.FuncCallStatement.class,
             SugarStatements.ReturnStatement.class,
+            SugarStatements.IfBeginStatement.class,
+            SugarStatements.ForBeginStatement.class,
+            SugarStatements.SwitchBeginStatement.class,
+            SugarStatements.ElseIfStatement.class,
+            SugarStatements.ContinueStatement.class,
+            SugarStatements.CaseStatement.class,
+            SugarStatements.ElseStatement.class,
+            SugarStatements.WhileBeginStatement.class,
+            SugarStatements.DefaultStatement.class,
             SugarStatements.BlockEndStatement.class,
+            SugarStatements.BreakStatement.class
+        );
+        check(expectedAdvanced.equals(actualAdvanced),
+            "高级流程控制默认顺序不符: expected=" + expectedAdvanced + " actual=" + actualAdvanced);
+
+        java.util.List<Class<?>> expectedUnit = java.util.Arrays.asList(
+            LStatements.UnitBindStatement.class,
+            LStatements.UnitControlStatement.class,
+            LStatements.UnitRadarStatement.class,
+            LStatements.UnitLocateStatement.class,
+            SugarStatements.UnitPoolStatement.class,
+            SugarStatements.UnitPoolOpStatement.class,
+            SugarStatements.FlagLayoutStatement.class,
             SugarStatements.UnitBindStatement.class,
             SugarStatements.UnitNextStatement.class,
             SugarStatements.UnitForBeginStatement.class,
             SugarStatements.UnitFreeStatement.class
         );
-        check(expectedOrder.equals(actualOrder),
-            "高级流程控制面板顺序不符: expected=" + expectedOrder + " actual=" + actualOrder);
+        check(expectedUnit.equals(actualUnit),
+            "单位控制默认顺序不符: expected=" + expectedUnit + " actual=" + actualUnit);
 
+        // The add dialog resolves defaults through PaletteCustomization; verify the effective
+        // order on that path too, not only raw LogicIO registration order.
+        PaletteCustomization.resetAll();
+        java.util.Map<String, Class<?>> classByKey = new java.util.LinkedHashMap<>();
+        java.util.List<String> advDefaultKeys = new java.util.ArrayList<>();
+        java.util.List<String> unitDefaultKeys = new java.util.ArrayList<>();
+        for(Prov<LStatement> prov : LogicIO.allStatements){
+            LStatement st = prov.get();
+            if(st.hidden() || st.category() == null) continue;
+            String key = PaletteCustomization.statementKey(st);
+            if(!classByKey.containsKey(key)) classByKey.put(key, st.getClass());
+            if(st.category() == SugarStatements.advancedControl && !advDefaultKeys.contains(key)){
+                advDefaultKeys.add(key);
+            }else if(st.category() == LCategory.unit && !unitDefaultKeys.contains(key)){
+                unitDefaultKeys.add(key);
+            }
+        }
+        java.util.List<Class<?>> resolvedAdvanced = new java.util.ArrayList<>();
+        for(String key : PaletteCustomization.resolveKeys("advcontrol", advDefaultKeys, classByKey.keySet())){
+            resolvedAdvanced.add(classByKey.get(key));
+        }
+        check(expectedAdvanced.equals(resolvedAdvanced),
+            "高级流程控制默认顺序经 PaletteCustomization 解析后不符: " + resolvedAdvanced);
+        java.util.List<Class<?>> resolvedUnit = new java.util.ArrayList<>();
+        for(String key : PaletteCustomization.resolveKeys("unit", unitDefaultKeys, classByKey.keySet())){
+            resolvedUnit.add(classByKey.get(key));
+        }
+        check(expectedUnit.equals(resolvedUnit),
+            "单位控制默认顺序经 PaletteCustomization 解析后不符: " + resolvedUnit);
+
+        // The four extra unit cards must render with the Unit Control colour in the block view,
+        // not Advanced Flow Control's orange (SugarCanvas applies st.category().color).
+        java.util.List<LStatement> extraUnitCards = java.util.Arrays.asList(
+            new SugarStatements.UnitBindStatement(),
+            new SugarStatements.UnitNextStatement(),
+            new SugarStatements.UnitForBeginStatement(),
+            new SugarStatements.UnitFreeStatement()
+        );
+        for(LStatement card : extraUnitCards){
+            check(card.category() == LCategory.unit,
+                card.getClass().getSimpleName() + " must belong to Unit Control, was " + card.category().name);
+            check(card.category().color.rgba() == LCategory.unit.color.rgba()
+                    && card.category().color.rgba() != SugarStatements.advancedControl.color.rgba(),
+                card.getClass().getSimpleName() + " must use the Unit Control colour, not Advanced Flow Control's orange");
+        }
     }
 
     // ===== 工具 =====
