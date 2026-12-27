@@ -6,16 +6,21 @@ import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Properties;
+import java.util.TimeZone;
 
 /**
- * PostHog reporting contract: the event/property names the dashboard already queries, JSON escaping
- * for free-form feedback, the minute accumulator, and the dual-form feedback entry.
+ * PostHog reporting contract: the event/property names the dashboards query, JSON escaping for
+ * free-form feedback, the wall-clock minute math, per-day pending-state persistence, and the
+ * bundled/unbundled reporting policy.
  *
  * <p>No HTTP request is made here. The wire shape is pinned as text so a rename cannot silently
- * break the existing LogicSugar dashboard ({@code logicsugar_session_end} with
- * {@code usage_minutes}, {@code game_version}, {@code mod_version}); country is enriched by PostHog
- * from the request IP and therefore must never appear in our payload.</p>
+ * break the automation queries; country is enriched by PostHog from the request IP and therefore
+ * must never appear in our payload.</p>
  */
 public final class PostHogReporterTest{
     private PostHogReporterTest(){}
@@ -24,8 +29,10 @@ public final class PostHogReporterTest{
         escaping();
         idHashing();
         sessionPayloadContract();
+        dailyActivePayloadContract();
         feedbackPayloadContract();
-        minuteAccumulator();
+        timeAndPendingState();
+        sourceContract();
         bundleContract();
         dualFormEntry();
         System.out.println("PostHogReporterTest: all checks passed");
@@ -63,7 +70,7 @@ public final class PostHogReporterTest{
 
     private static void sessionPayloadContract(){
         String json = PostHogReporter.sessionPayload("player-1", "name", "160.1", "5.9.2",
-            17, "2026-11-02T12:00:00Z", true, "zh_CN", "desktop");
+            17L, "2026-11-02T12:00:00Z", true, "zh_CN", "desktop", "2026-11-02");
         require(json, "\"event\":\"logicsugar_session_end\"", "session event name");
         require(json, "\"distinct_id\":\"player-1\"", "distinct id");
         require(json, "\"timestamp\":\"2026-11-02T12:00:00Z\"", "timestamp");
@@ -72,11 +79,31 @@ public final class PostHogReporterTest{
         require(json, "\"game_version\":\"160.1\"", "game version property");
         require(json, "\"mod_version\":\"5.9.2\"", "mod version property");
         require(json, "\"usage_minutes\":17", "usage minutes must be a JSON number");
+        require(json, "\"active_date\":\"2026-11-02\"", "active day bucket");
+        require(json, "\"telemetry_version\":2", "telemetry version marker");
         require(json, "\"bundled\":true", "bundled flag");
         require(json, "\"locale\":\"zh_CN\"", "locale property");
         require(json, "\"platform\":\"desktop\"", "platform property");
         check(!json.contains("$geoip"), "country must be left to PostHog ingestion, not sent by the mod");
         check(!json.contains("usage_minutes\":\"17\""), "usage_minutes must not be quoted");
+    }
+
+    private static void dailyActivePayloadContract(){
+        String json = PostHogReporter.dailyActivePayload("player-1", "name", "160.1", "5.9.2",
+            "2026-11-02T12:00:00Z", false, "en_US", "android", "2026-11-02");
+        require(json, "\"event\":\"logicsugar_daily_active\"", "daily active event name");
+        require(json, "\"distinct_id\":\"player-1\"", "distinct id");
+        require(json, "\"timestamp\":\"2026-11-02T12:00:00Z\"", "timestamp");
+        require(json, "\"player_id\":\"player-1\"", "player id property");
+        require(json, "\"game_version\":\"160.1\"", "game version property");
+        require(json, "\"mod_version\":\"5.9.2\"", "mod version property");
+        require(json, "\"active_date\":\"2026-11-02\"", "active day bucket");
+        require(json, "\"telemetry_version\":2", "telemetry version marker");
+        require(json, "\"bundled\":false", "bundled flag");
+        require(json, "\"locale\":\"en_US\"", "locale property");
+        require(json, "\"platform\":\"android\"", "platform property");
+        check(!json.contains("\"usage_minutes\""), "daily active is a presence event, not a duration event");
+        check(!json.contains("$geoip"), "country must be left to PostHog ingestion, not sent by the mod");
     }
 
     private static void feedbackPayloadContract(){
@@ -92,21 +119,75 @@ public final class PostHogReporterTest{
         check(!json.contains("\"usage_minutes\""), "feedback is not a usage event");
     }
 
-    private static void minuteAccumulator(){
-        check(PostHogReporter.sessionMinutes(0) == 0, "zero seconds is zero minutes");
-        check(PostHogReporter.sessionMinutes(59.9) == 0, "partial minutes are carried over");
-        check(PostHogReporter.sessionMinutes(60) == 1, "sixty seconds is one minute");
-        check(PostHogReporter.sessionMinutes(119.9) == 1, "whole minutes only");
-        check(PostHogReporter.sessionMinutes(120) == 2, "two minutes reach the upload threshold");
-        check(PostHogReporter.sessionMinutes(-5) == 0, "negative time is clamped");
-        check(PostHogReporter.sessionMinutes(Double.NaN) == 0, "NaN is clamped");
-        check(PostHogReporter.sessionMinutes(Double.POSITIVE_INFINITY) == 0, "infinity is clamped");
+    private static void timeAndPendingState(){
+        check(PostHogReporter.countableDeltaNanos(0L, PostHogReporter.maxTickGapNanos) == 0L,
+            "zero wall-clock delta counts nothing");
+        check(PostHogReporter.countableDeltaNanos(1_000_000_000L, PostHogReporter.maxTickGapNanos) == 1_000_000_000L,
+            "one second of wall-clock time counts");
+        check(PostHogReporter.countableDeltaNanos(PostHogReporter.maxTickGapNanos + 1L,
+            PostHogReporter.maxTickGapNanos) == 0L, "long stall/suspend gaps must not count as play time");
+        check(PostHogReporter.countableDeltaNanos(-5L, PostHogReporter.maxTickGapNanos) == 0L,
+            "negative deltas must not count");
 
-        check(PostHogReporter.nextPending(0, 1) == 1, "short session accumulates");
-        check(PostHogReporter.nextPending(1, 1) == 2, "pending rolls into the next launch");
-        check(PostHogReporter.nextPending(-3, 2) == 2, "negative pending is clamped");
-        check(PostHogReporter.nextPending(2, -5) == 2, "negative session is clamped");
-        check(PostHogReporter.minFlushMinutes == 2, "dashboard expectations assume roughly 2-minute uploads");
+        long epochMillis = Instant.parse("2026-12-27T16:30:00Z").toEpochMilli();
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        TimeZone cst = TimeZone.getTimeZone("GMT+8");
+        check("2026-12-27T16:30:00Z".equals(PostHogReporter.utcTimestamp(epochMillis)),
+            "UTC timestamps must stay canonical");
+        check("2026-12-27".equals(PostHogReporter.localDate(epochMillis, utc)),
+            "UTC local date");
+        check("2026-12-28".equals(PostHogReporter.localDate(epochMillis, cst)),
+            "local date must follow the device timezone across midnight");
+
+        Map<String, String> active = new LinkedHashMap<>();
+        active.put("2026-12-27", "2026-12-27T01:02:03Z");
+        active.put("2026-12-28", "2026-12-28T04:05:06Z");
+        String encodedActive = PostHogReporter.encodePendingActive(active);
+        check("2026-12-27,2026-12-27T01:02:03Z;2026-12-28,2026-12-28T04:05:06Z".equals(encodedActive),
+            "pending daily-active entries must round-trip compactly");
+        LinkedHashMap<String, String> decodedActive =
+            PostHogReporter.decodePendingActive(encodedActive + ";garbage;2026-12-29");
+        check(decodedActive.size() == 2
+                && "2026-12-28T04:05:06Z".equals(decodedActive.get("2026-12-28")),
+            "malformed pending daily-active entries must be ignored");
+
+        Map<String, PostHogReporter.UsageEntry> usage = new LinkedHashMap<>();
+        usage.put("2026-12-27", new PostHogReporter.UsageEntry("2026-12-27T01:02:03Z", 3661L));
+        usage.put("2026-12-28", new PostHogReporter.UsageEntry("2026-12-28T04:05:06Z", 0L));
+        String encodedUsage = PostHogReporter.encodePendingUsage(usage);
+        check("2026-12-27,2026-12-27T01:02:03Z,3661".equals(encodedUsage),
+            "pending usage buckets must round-trip compactly");
+        LinkedHashMap<String, PostHogReporter.UsageEntry> decodedUsage = PostHogReporter.decodePendingUsage(
+            encodedUsage + ";bad,entry;2026-12-29,2026-12-29T00:00:00Z,-5;2026-12-30,2026-12-30T00:00:00Z,nan");
+        check(decodedUsage.size() == 1
+                && decodedUsage.get("2026-12-27").seconds == 3661L
+                && decodedUsage.get("2026-12-27").inFlightSeconds == 0L,
+            "malformed/negative pending usage entries must be ignored");
+
+        LinkedHashSet<String> dates = PostHogReporter.decodeReportedDates("2026-12-27;2026-12-28;bad;2026-12-27");
+        check(dates.size() == 2 && dates.contains("2026-12-27") && dates.contains("2026-12-28"),
+            "reported daily-active dates must be deduplicated and validated");
+        check("2026-12-27;2026-12-28".equals(PostHogReporter.encodeReportedDates(dates)),
+            "reported daily-active dates must round-trip");
+    }
+
+    private static void sourceContract() throws IOException{
+        String reporter = SourceNails.readSource("src/logicsugar/PostHogReporter.java");
+        check(!reporter.contains("Time.delta"),
+            "usage must not depend on frame-tick delta; wall-clock timing is required");
+        check(reporter.contains("System.nanoTime()"),
+            "usage accumulation must use wall-clock nanoTime");
+        check(reporter.contains("isPlaying() && !Vars.state.isEditor()"),
+            "only unpaused gameplay must count as usage/presence");
+        check(reporter.contains("logicsugar_daily_active") && reporter.contains("usage_minutes"),
+            "presence and usage streams must stay separate");
+        check(reporter.contains("Core.app.addListener"),
+            "app pause/resume must be handled for mobile background kills");
+        check(reporter.contains("telemetry_version"),
+            "wire payloads must carry the telemetry version marker");
+        check(!reporter.contains("skipping standalone session telemetry")
+                && !reporter.contains("if(flushed || LogicSugarMod.bekBundled"),
+            "bundled mode must keep reporting into the same LogicSugar dashboard");
     }
 
     private static void bundleContract() throws IOException{
