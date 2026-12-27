@@ -589,6 +589,87 @@ public final class TsEditorSelfTest{
         assertEquals("(flags & bit) != 0", TsExprBridge.fromSugarExpr("flags&bit!=0"), "bit-and vs != precedence");
         assertEquals("(a ^ b) == c", TsExprBridge.fromSugarExpr("a xor b == c"), "xor vs == precedence");
         assertEquals("a == (b & c)", TsExprBridge.fromSugarExpr("a == b & c"), "== vs bit-and precedence");
+        // % (mod) must stay a TS/C operator, not the Sugar word "mod" (which is an identifier in TS).
+        assertEquals("a % b", logicsugar.assist.expr.ExprCompiler.formatCodeExpression("a % b"), "mod formatting");
+        assertEquals("a * (b % c)", logicsugar.assist.expr.ExprCompiler.formatCodeExpression("a * (b % c)"), "mod precedence");
+        SugarToTs.EmitResult modIf = SugarToTs.emit("ifbegin expr \"i % 2 == 0\" 2\nprint 1\nblockend\n", false);
+        assertTrue(modIf.tsCode.contains("if (i % 2 == 0) {"), "mod expr must render with % in Code View:\n" + modIf.tsCode);
+        assertTrue(sameMlog("if (i % 2 == 0) { print(1); }", modIf.tsCode), "mod condition round-trip changed mlog");
+        ViewRoundTrip modRt = roundTripThroughBlocks("x = (a % b) + c;\n", tsCtx, cCtx);
+        assertTrue(!modRt.backCode.contains(" mod ") && modRt.backCode.contains("%"), "assignment mod must not leak 'mod':\n" + modRt.backCode);
+        assertTrue(modRt.mlogSame, "mod assignment round-trip changed mlog:\n" + modRt.mlog1 + "\n---\n" + modRt.mlog2);
+
+        // pow associativity and unary base: (a^b)^c / (-a)^b / a^(b^c) / a^-b must keep their grouping.
+        assertEquals("(a ** b) ** c", logicsugar.assist.expr.ExprCompiler.formatCodeExpression("(a ^ b) ^ c"), "pow left grouping");
+        assertEquals("(-a) ** b", logicsugar.assist.expr.ExprCompiler.formatCodeExpression("(-a) ^ b"), "neg pow base");
+        assertEquals("(!a) ** b", logicsugar.assist.expr.ExprCompiler.formatCodeExpression("(!a) ^ b"), "lnot pow base");
+        assertEquals("a ** b ** c", logicsugar.assist.expr.ExprCompiler.formatCodeExpression("a ^ (b ^ c)"), "pow right assoc");
+        for(String powSrc : new String[]{"x = (a ** b) ** c;\n", "x = (-a) ** b;\n", "x = a ** (b ** c);\n", "x = a ** -b;\n"}){
+            ViewRoundTrip powRt = roundTripThroughBlocks(powSrc, tsCtx, cCtx);
+            assertTrue(!powRt.backCode.contains("_tmp") && !powRt.backCode.contains("_t0"),
+                "pow expression leaked temp:\n" + powRt.backCode);
+            assertTrue(powRt.mlogSame, "pow round-trip changed mlog for " + powSrc.trim() + ":\n"
+                + powRt.mlog1 + "\n---\n" + powRt.mlog2);
+        }
+        logicsugar.assist.expr.ExprStatement powCard = new logicsugar.assist.expr.ExprStatement();
+        powCard.dest = "x"; powCard.expr = "(-a) ^ b";
+        String powCardSource = logicsugar.assist.expr.ExprHook.sourceText(java.util.Collections.singletonList(powCard));
+        String powCardCode = TsBridge.sugarToTs(powCardSource, false).tsCode;
+        assertTrue(powCardCode.contains("(-a) ** b"), "unary pow base lost in Code View:\n" + powCardCode);
+        assertTrue(sameMlog("x = (-a) ** b;", powCardCode), "unary pow base round-trip changed mlog");
+
+        // Commands that return a value (read/getlink/...) are not expression functions: If Begin
+        // must hoist them into native read/getlink statements instead of emitting an expr that fails.
+        for(String cmdSrc : new String[]{
+            "if (read(cell1, 0) > 0) { print(1); }\n",
+            "if (read(cell1, 0)) { print(1); }\n",
+            "if (getlink(0) == null) { print(1); }\n"
+        }){
+            TsToSugar.Result cmdSugar = TsBridge.tsToSugar(cmdSrc, tsCtx);
+            assertTrue(cmdSugar.sugarCode != null && !cmdSugar.sugarCode.contains("ifbegin expr \"read(")
+                    && !cmdSugar.sugarCode.contains("ifbegin expr \"getlink("),
+                "command call must not be emitted as expr condition:\n" + cmdSugar.sugarCode);
+            TsDiagnosticsEngine.DeepResult cmdCompiled = TsBridge.compile(cmdSrc, tsCtx, cCtx);
+            assertTrue(cmdCompiled.canSave(), "command condition must compile:\n" + cmdCompiled.allDiagnostics + "\n" + cmdSugar.sugarCode);
+        }
+
+        // Array/matrix Expr cards depend on declaration context: sourceText must emit the compiled
+        // physical read/write lines (cell1), not an inline alias that TsToSugar would misread as memory.
+        List<mindustry.logic.LStatement> arrayCards = parseExpressionCards("array buf cell1 0 8\nx = buf[3]");
+        String arraySource = logicsugar.assist.expr.ExprHook.sourceText(arrayCards);
+        assertTrue(!arraySource.contains("x = buf[3]") && arraySource.contains("read x cell1 3"),
+            "array card source must resolve physical memory:\n" + arraySource);
+        String arrayCode = TsBridge.sugarToTs(arraySource, false).tsCode;
+        assertTrue(!arrayCode.contains("read(buf"), "array card code must not read alias memory:\n" + arrayCode);
+        assertTrue(sameMlog("let buf = array<cell1>(0, 8);\nlet x = read(cell1, 3);\n", arrayCode),
+            "array card code round-trip changed mlog:\n" + arrayCode);
+
+        List<mindustry.logic.LStatement> matrixCards = parseExpressionCards("matrix m cell1 0 4 4\nx = m[1][2]");
+        String matrixSource = logicsugar.assist.expr.ExprHook.sourceText(matrixCards);
+        assertTrue(!matrixSource.contains("x = m[1][2]") && matrixSource.contains("read x cell1 6"),
+            "matrix card source must resolve physical memory:\n" + matrixSource);
+        String matrixCode = TsBridge.sugarToTs(matrixSource, false).tsCode;
+        assertTrue(sameMlog("let m = matrix<cell1>(0, 4, 4);\nlet x = read(cell1, 6);\n", matrixCode),
+            "matrix card code round-trip changed mlog:\n" + matrixCode);
+
+        // Complex ternary chains fold generically even without a chain marker (reopen from a saved carrier).
+        String ternaryChain = chainText("x", "a > 0 ? b + 1 : c - 1");
+        String ternaryFolded = logicsugar.assist.expr.ExprFoldHarness.bodyOf(ternaryChain);
+        assertTrue(ternaryFolded.equals("x = a>0 ? b+1 : c-1"),
+            "complex ternary must fold without marker, got: " + ternaryFolded);
+        String nestedTernary = logicsugar.assist.expr.ExprFoldHarness.bodyOf(chainText("x", "a > 10 ? 3 : a > 5 ? 2 : 1"));
+        assertTrue(nestedTernary.equals("x = a>10 ? 3 : a>5 ? 2 : 1"),
+            "nested ternary must fold without marker, got: " + nestedTernary);
+
+        // Compile-time @__ constants keep their identifier in Code View and recompile without scientific notation.
+        SugarToTs.EmitResult epsIf = SugarToTs.emit("ifbegin expr \"@__EPS__ * a > 0\" 2\nprint 1\nblockend\n", false);
+        assertTrue(epsIf.tsCode.contains("@__EPS__ * a > 0") && !epsIf.tsCode.contains("E-6"),
+            "@__EPS__ condition must keep its constant name:\n" + epsIf.tsCode);
+        assertTrue(sameMlog("if (@__EPS__ * a > 0) { print(1); }", epsIf.tsCode), "constant condition round-trip changed mlog");
+        assertEquals("0.000001 * a", logicsugar.assist.expr.ExprCompiler.formatCodeExpression("0.000001 * a"), "plain decimal");
+        ViewRoundTrip epsAssign = roundTripThroughBlocks("x = @__EPS__ * a;\n", tsCtx, cCtx);
+        assertTrue(epsAssign.backCode.contains("@__EPS__ * a") && epsAssign.mlogSame,
+            "compile constant assignment round-trip failed:\n" + epsAssign.backCode);
 
         // Card-preserving source text: multi-line Expr card is one `dest = expr` line, not an op chain.
         logicsugar.assist.expr.ExprStatement card = new logicsugar.assist.expr.ExprStatement();
@@ -596,6 +677,32 @@ public final class TsEditorSelfTest{
         card.expr = "(flags & bit) != 0";
         String cardSource = logicsugar.assist.expr.ExprHook.sourceText(java.util.Collections.singletonList(card));
         assertTrue(cardSource.equals("enable = (flags & bit) != 0\n"), "sourceText must keep Expr card as source: " + cardSource);
+    }
+
+    private static boolean sameMlog(String tsA, String tsB){
+        TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        TsDiagnosticsEngine.DeepResult a = TsBridge.compile(tsA, aCtx, cCtx);
+        TsDiagnosticsEngine.DeepResult b = TsBridge.compile(tsB, aCtx, cCtx);
+        return a.canSave() && b.canSave() && a.compiledMlog != null && a.compiledMlog.equals(b.compiledMlog);
+    }
+
+    private static String chainText(String dest, String expr){
+        StringBuilder sb = new StringBuilder();
+        for(logicsugar.assist.expr.ExprCompiler.Line line : logicsugar.assist.expr.ExprCompiler.compile(dest, expr)){
+            if(sb.length() > 0) sb.append('\n');
+            sb.append(line.toText());
+        }
+        return sb.toString();
+    }
+
+    private static List<mindustry.logic.LStatement> parseExpressionCards(String sugar){
+        logicsugar.assist.expr.ExprTextImport.Plan plan = logicsugar.assist.expr.ExprTextImport.plan(sugar);
+        arc.struct.Seq<mindustry.logic.LStatement> seq = LAssembler.read(plan.text(), true);
+        logicsugar.assist.expr.ExprTextImport.applyToStatements(seq, plan);
+        List<mindustry.logic.LStatement> out = new ArrayList<>();
+        for(int i = 0; i < seq.size; i++) out.add(seq.get(i));
+        return out;
     }
 
     private static ViewRoundTrip roundTripThroughBlocks(String ts, TsDiagnosticsEngine.AnalysisContext aCtx,

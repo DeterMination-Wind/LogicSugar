@@ -2643,18 +2643,38 @@ public class SugarLogicDialog extends LogicDialog{
             tsTopBar.updateLanguage(next);
             if(mobileCodeDialog != null) mobileCodeDialog.updateLanguage(next);
             SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, next, tsLabelNames.get(tsDraftKey()));
+            lastCodeSourceMap = emitted.sourceMap;
             tsCodeView.loadCode(emitted.tsCode, false);
             return;
         }
         TsDiagnosticsEngine.DeepResult res = tsCodeView.compileNow();
         if(res.errorCount == 0 && res.sugarCode != null){
+            // Apply the compiled program to the canvas first so expression chains covered by
+            // # @ls-expr-card-chain hints fold back into Expr cards; converting res.sugarCode
+            // directly would render the flat op/select chains as _tmp0 temporaries.
+            try{
+                canvas.load(res.sugarCode);
+            }catch(Exception ex){
+                showCompileError(ex instanceof IllegalArgumentException ? (IllegalArgumentException)ex
+                    : new IllegalArgumentException(ex.getMessage() == null ? ex.toString() : ex.getMessage()), false);
+                return;
+            }
+            tsCodeView.setDirty(false);
+            clearTsDraft();
+            if(res.labelNamesByIndex != null && !res.labelNamesByIndex.isEmpty()){ tsLabelNames.put(tsDraftKey(), res.labelNamesByIndex); }else{ tsLabelNames.remove(tsDraftKey()); }
+            originalCode = null;
+            recoveredSugar = null;
+            showingOriginal = false;
+            resetEditHistory();
+            refreshInstructionBudget();
+            String sugar = canvas instanceof SugarCanvas sc ? sc.saveSourceText() : canvas.save();
             LogicSugarSettings.setCodeStyle(next);
             tsCodeView.setLanguage(next);
             tsTopBar.updateLanguage(next);
             if(mobileCodeDialog != null) mobileCodeDialog.updateLanguage(next);
-            if(res.labelNamesByIndex != null && !res.labelNamesByIndex.isEmpty()){ tsLabelNames.put(tsDraftKey(), res.labelNamesByIndex); }else{ tsLabelNames.remove(tsDraftKey()); }
-            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(res.sugarCode, editingPrivileged, next, tsLabelNames.get(tsDraftKey()));
-            tsCodeView.loadCode(emitted.tsCode, true);
+            SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, next, tsLabelNames.get(tsDraftKey()));
+            lastCodeSourceMap = emitted.sourceMap;
+            tsCodeView.loadCode(emitted.tsCode, false);
         }else{
             tsCodeView.jumpToFirstError(res.allDiagnostics);
             if(Vars.ui != null){

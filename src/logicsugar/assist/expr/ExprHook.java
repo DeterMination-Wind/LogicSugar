@@ -107,10 +107,14 @@ public class ExprHook{
         List<ExprTextImport.Hint> ordered = new ArrayList<>(hints);
         ordered.sort((a, b) -> Integer.compare(b.endStatement(), a.endStatement()));
         int applied = 0;
+        int appliedStart = Integer.MAX_VALUE;
         for(ExprTextImport.Hint hint : ordered){
+            int end = hint.endStatement();
+            // Overlapping hints are not produced by TsToSugar; a corrupted/hand-edited text must
+            // not delete statements twice against the stale statement snapshot.
+            if(end >= appliedStart) continue;
             int len = matchedHintLength(statements, hint);
             if(len < 0) continue;
-            int end = hint.endStatement();
             int start = end - len + 1;
             if(hasJumpInRange(canvas, start + 1, end)) continue;
 
@@ -128,6 +132,7 @@ public class ExprHook{
                 ((StatementElem)children.get(start)).remove();
             }
             canvas.addAt(start, card);
+            appliedStart = start;
             applied++;
         }
         if(applied > 0){
@@ -572,20 +577,49 @@ public class ExprHook{
         return sourceText(statements);
     }
 
-    /** 语句列表口径的卡片形态源码文本（无头测试与 {@link #sourceText(LCanvas)} 共用）。 */
+    /**
+     * 语句列表口径的卡片形态源码文本（无头测试与 {@link #sourceText(LCanvas)} 共用）。
+     * 与 {@link #unfoldedText(LCanvas)} 一样进入声明上下文（数组/span/常量/数据结构的宽松注册表），
+     * 因为依赖声明上下文的表达式卡会退回 {@link ExprStatement#write} 编译成物理 read/write 行；
+     * 上下文只来自这份语句列表本身，finally 恢复，不泄漏给下一次调用。
+     */
     public static String sourceText(List<LStatement> statements){
         if(statements == null || statements.isEmpty()) return "";
-        StringBuilder out = new StringBuilder();
+        Seq<LStatement> seq = new Seq<>();
         for(LStatement statement : statements){
-            if(statement == null) continue;
-            if(statement instanceof ExprStatement card){
-                card.writeSource(out);
-            }else{
-                statement.write(out);
-            }
-            out.append('\n');
+            if(statement != null) seq.add(statement);
         }
-        return out.toString();
+        ArrayRegistry arrays = ArrayRegistry.lenientRegistry(seq);
+        ArrayRegistry previousArrays = ArrayRegistry.enter(arrays);
+        ConstRegistry consts = ConstRegistry.lenientRegistry(seq);
+        ConstRegistry previousConsts = ConstRegistry.enter(consts);
+        Map<String, String> previousKinds = ExprIntrinsics.enterDeclaredKinds(
+            logicsugar.assist.data.DataModules.declaredKinds(statements));
+        boolean modulesEntered = false;
+        try{
+            try{
+                logicsugar.assist.data.DataModules.collectAll(statements, Collections.emptySet());
+                modulesEntered = true;
+            }catch(Exception ignored){
+                // Invalid declaration in code-view serialization; keep partial context safely.
+            }
+            StringBuilder out = new StringBuilder();
+            for(LStatement statement : statements){
+                if(statement == null) continue;
+                if(statement instanceof ExprStatement card){
+                    card.writeSource(out);
+                }else{
+                    statement.write(out);
+                }
+                out.append('\n');
+            }
+            return out.toString();
+        }finally{
+            if(modulesEntered) logicsugar.assist.data.DataModules.restore();
+            ExprIntrinsics.restoreDeclaredKinds(previousKinds);
+            ConstRegistry.restore(previousConsts);
+            ArrayRegistry.restore(previousArrays);
+        }
     }
 
     /** 越界检查只属于 emit 调试构建（单机）：strip 模式与联机（{@code currentAssertEmit()}

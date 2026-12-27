@@ -504,16 +504,23 @@ public class ExprCompiler{
         final List<Token> tokens;
         final FunctionChecker checker;
         boolean forceRootCall;
+        /** 代码视图格式化：常量保留原标识符（{@code @__...} / const 名），不替换成字面量。 */
+        final boolean preserveConstants;
         int pos = 0;
 
         Parser(List<Token> tokens, FunctionChecker checker){
-            this(tokens, checker, false);
+            this(tokens, checker, false, false);
         }
 
         Parser(List<Token> tokens, FunctionChecker checker, boolean forceRootCall){
+            this(tokens, checker, forceRootCall, false);
+        }
+
+        Parser(List<Token> tokens, FunctionChecker checker, boolean forceRootCall, boolean preserveConstants){
             this.tokens = tokens;
             this.checker = checker;
             this.forceRootCall = forceRootCall;
+            this.preserveConstants = preserveConstants;
         }
 
         Token peek(){ return tokens.get(pos); }
@@ -698,6 +705,9 @@ public class ExprCompiler{
                             base = new Call(name, args);
                         }
                     }
+                }else if(preserveConstants){
+                    // Code View formatting: keep @__ constants and declared const names verbatim.
+                    base = new Var(name);
                 }else{
                     // Reserved compile-time constants: substitute before the literal leaves the
                     // expression compiler. A name in the @__ namespace that is not registered is
@@ -1737,7 +1747,9 @@ public class ExprCompiler{
         }
 
         Node folded = foldLogicalOr(expr);
-        if(root instanceof SelectLine && folded instanceof Ternary) return null;
+        // A single vanilla select block stays vanilla (foldableChain's >= 2 threshold also guards
+        // this); multi-statement select chains (compiler-lowered || / ternary) rebuild to Ternary.
+        if(root instanceof SelectLine && folded instanceof Ternary && ops.size() < 2) return null;
         return nodeToString(folded);
     }
 
@@ -2316,7 +2328,7 @@ public class ExprCompiler{
         ArrayFold fold = folds == null ? null : folds.get(op);
         if(fold != null && fold != ArrayFold.CONSUMED) return foldNode(fold);
         if(op instanceof SelectLine sel && !SpanAccess.BUILDING.equals(sel.result)
-            && ("1".equals(sel.a) || "0".equals(sel.b))){
+            && !"always".equals(sel.op)){
             Node cond = new Binary(sel.op, operandToNode(sel.comp0), operandToNode(sel.comp1));
             return new Ternary(cond, operandToNode(sel.a), operandToNode(sel.b));
         }
@@ -2617,11 +2629,18 @@ public class ExprCompiler{
         String s = expr.trim();
         if(s.isEmpty()) return null;
         try{
-            Node node = new Parser(tokenize(s), null).parse();
+            Node node = new Parser(tokenize(s), null, false, true).parse();
             return codeNodeToString(node);
         }catch(RuntimeException e){
             return null;
         }
+    }
+
+    /** Code View number literal: plain decimal, never scientific notation (Sugar/Expr tokenizer has no E syntax). */
+    private static String formatCodeNum(double val){
+        if(Double.isNaN(val) || Double.isInfinite(val)) return formatNum(val);
+        String plain = java.math.BigDecimal.valueOf(val).stripTrailingZeros().toPlainString();
+        return plain.isEmpty() ? "0" : plain;
     }
 
     // TS / C / Python 运算符优先级（数值越大绑定越紧）
@@ -2640,7 +2659,7 @@ public class ExprCompiler{
             case "lessThan": case "greaterThan": case "lessThanEq": case "greaterThanEq": return CODE_PREC_REL;
             case "shl": case "shr": case "ushr": return CODE_PREC_SHIFT;
             case "add": case "sub": return CODE_PREC_ADD;
-            case "mul": case "div": return CODE_PREC_MUL;
+            case "mul": case "div": case "mod": return CODE_PREC_MUL;
             case "pow": return CODE_PREC_POW;
             default: return CODE_PREC_ATOM; // idiv/emod/FUNC_BINARY_OPS 输出为函数调用，是原子表达式
         }
@@ -2666,6 +2685,7 @@ public class ExprCompiler{
             case "sub": return "-";
             case "mul": return "*";
             case "div": return "/";
+            case "mod": return "%";
             case "pow": return "**";
             default: return op;
         }
@@ -2674,21 +2694,22 @@ public class ExprCompiler{
     private static String codeOperand(Node node, int parentPrec, boolean rightChild, String parentOp){
         String text = codeNodeToString(node);
         if(node instanceof Ternary) return "(" + text + ")";
+        if("pow".equals(parentOp)){
+            // JS 右结合，且左侧一元表达式（-a ** b）是语法错误；左子节点为幂时必须加括号保留
+            //  ((a ** b) ** c) 的结合关系，右子节点为幂则自然右结合。
+            if(node instanceof Unary) return "(" + text + ")";
+            if(!(node instanceof Binary binary)) return text;
+            if(!rightChild) return "(" + text + ")";
+            return "pow".equals(binary.op) || codePrecedence(binary.op) >= CODE_PREC_POW ? text : "(" + text + ")";
+        }
         if(!(node instanceof Binary binary)) return text;
         int childPrec = codePrecedence(binary.op);
-        boolean parens;
-        if("pow".equals(parentOp)){
-            // JS 右结合；左侧一元负号必须加括号（-a ** b 在 JS 里是语法错误）
-            parens = rightChild ? (childPrec < CODE_PREC_POW && !"pow".equals(binary.op))
-                : (childPrec < CODE_PREC_POW || binary.l instanceof Unary);
-        }else{
-            parens = childPrec < parentPrec || (childPrec == parentPrec && rightChild);
-        }
+        boolean parens = childPrec < parentPrec || (childPrec == parentPrec && rightChild);
         return parens ? "(" + text + ")" : text;
     }
 
     private static String codeNodeToString(Node node){
-        if(node instanceof Num) return formatNum(((Num)node).val);
+        if(node instanceof Num) return formatCodeNum(((Num)node).val);
         if(node instanceof Str) return ((Str)node).text;
         if(node instanceof Var) return ((Var)node).name;
 
@@ -2710,7 +2731,11 @@ public class ExprCompiler{
         }
 
         if(node instanceof Method m){
-            StringBuilder out = new StringBuilder(codeNodeToString(m.base)).append('.').append(m.name).append('(');
+            String base = codeNodeToString(m.base);
+            if(m.base instanceof Binary || m.base instanceof Unary || m.base instanceof Ternary){
+                base = "(" + base + ")";
+            }
+            StringBuilder out = new StringBuilder(base).append('.').append(m.name).append('(');
             for(int i = 0; i < m.args.size(); i++){
                 if(i > 0) out.append(", ");
                 out.append(codeNodeToString(m.args.get(i)));

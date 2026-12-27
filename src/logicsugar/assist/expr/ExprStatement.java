@@ -80,16 +80,46 @@ public class ExprStatement extends LStatement{
      * 代码视图用的源码形态：一张表达式卡就是一行 {@code dest = expr}，不展开成 op 链。
      * 只供积木 → 代码视图的显示文本（{@code SugarCanvas.saveSourceText()}）使用，不是处理器
      * 产物格式；{@link #write(StringBuilder)} 仍保持展开后的原版 mlog 形态。
-     * 目标或表达式含换行/空格等一行写不下的内容时退回 {@link #write(StringBuilder)}。
+     *
+     * <p>依赖声明上下文的表达式（数组/矩阵/span 名、{@code const} 名、record/容器等结构变量）
+     * 不写成内联源码：代码视图的 TS 脱糖没有这些声明上下文，写成
+     * {@code x = buf[3]} 再切回积木会把 memory 错写成别名 {@code buf}。这类卡退回
+     * {@link #write(StringBuilder)} 的展开形态（由 {@code ExprHook.sourceText} 进入声明注册表后
+     * 编译成正确的物理 {@code read}/{@code write} 行）。其余情况一行写不下的才退回展开形态。</p>
      */
     public void writeSource(StringBuilder out){
         String d = dest == null ? "" : dest.trim();
         String e = expr == null ? "" : expr;
-        if(!d.isEmpty() && !e.isEmpty() && d.indexOf(' ') < 0 && d.indexOf('\t') < 0
-            && e.indexOf('\n') < 0 && e.indexOf('\r') < 0){
+        boolean hasNewline = d.indexOf('\n') >= 0 || d.indexOf('\r') >= 0
+            || e.indexOf('\n') >= 0 || e.indexOf('\r') >= 0;
+        boolean topLevelSpaceInTarget = (d.indexOf(' ') >= 0 || d.indexOf('\t') >= 0) && d.indexOf('[') < 0;
+        if(!d.isEmpty() && !e.isEmpty() && !hasNewline && !topLevelSpaceInTarget
+            && !usesDeclarationContext(d) && !usesDeclarationContext(e)){
             out.append(d).append(" = ").append(e);
         }else{
             write(out);
+        }
+    }
+
+    /** True when an identifier in {@code text} depends on compile-time declaration context. */
+    private static boolean usesDeclarationContext(String text){
+        if(text == null || text.isEmpty()) return false;
+        try{
+            for(ExprCompiler.Token tok : ExprCompiler.tokenize(text)){
+                if(tok.type != ExprCompiler.TokType.IDENT) continue;
+                String name = tok.text;
+                if(name == null || name.isEmpty()) continue;
+                ArrayRegistry arrays = ArrayRegistry.active();
+                if(arrays != null && (arrays.get(name) != null || arrays.getMatrix(name) != null
+                    || arrays.span(name) != null)) return true;
+                ConstRegistry consts = ConstRegistry.active();
+                if(consts != null && consts.contains(name)) return true;
+                if(ExprIntrinsics.hasDeclaredKind(name)) return true;
+            }
+            return false;
+        }catch(Exception ignored){
+            // Unknown token shape: stay conservative and use the expanded form.
+            return true;
         }
     }
 

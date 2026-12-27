@@ -35,6 +35,11 @@ public final class TsExprBridge{
         if(expr instanceof TsAst.BinaryExpr b){
             String l = wrapIfNeeded(b.left);
             String r = wrapIfNeeded(b.right);
+            // Sugar parses unary minus looser than ^ (same caveat as JS `-a ** b`): wrap a unary
+            // base so `(-a) ** b` lowers to pow(neg(a), b), not neg(pow(a, b)).
+            if(b.opKind == TsTokenBuffer.POW && b.left instanceof TsAst.UnaryExpr){
+                l = "(" + l + ")";
+            }
             if(b.opKind == TsTokenBuffer.STRICT_NEQ){
                 return "!(" + l + " === " + r + ")";
             }

@@ -373,6 +373,11 @@ public final class ExprIntrinsics{
         return result;
     }
 
+    /** 该变量名是否是当前声明种类表里的结构变量（record/stack/queue/...）。 */
+    public static boolean hasDeclaredKind(String name){
+        return name != null && declaredKinds.containsKey(name);
+    }
+
     /** 安装 analyze 阶段的声明种类表（名字→结构种类），返回先前的表供恢复。 */
     public static Map<String, String> enterDeclaredKinds(Map<String, String> kinds){
         Map<String, String> previous = declaredKinds;

@@ -76,6 +76,9 @@ public final class CanvasSourceTest{
             "cycleCodeLanguage() must also use the card-preserving source text when unchanged");
         check(!cycle.contains("String sugar = canvas.save()"),
             "cycleCodeLanguage() must not use canvas.save()");
+        check(cycle.contains("canvas.load(res.sugarCode)") && !cycle.contains("TsBridge.sugarToCode(res.sugarCode"),
+            "dirty cycleCodeLanguage() must load compiled sugar into the canvas (folding chain hints) "
+                + "before rendering the new language, not render raw res.sugarCode with _tmp0 chains");
     }
 
     /**
