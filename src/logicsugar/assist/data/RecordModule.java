@@ -74,6 +74,14 @@ public class RecordModule extends DataModule{
     }
 
     @Override
+    public Map<String, String> declaredKinds(LStatement statement){
+        if(statement instanceof RecordStatement card && card.name != null && !card.name.trim().isEmpty()){
+            return Collections.singletonMap(card.name.trim(), ID);
+        }
+        return Collections.emptyMap();
+    }
+
+    @Override
     public void collect(List<LStatement> statements, Set<String> functionNames){
         // 先整表严格校验，全部通过后才进入上下文：校验失败不留下任何静态状态
         previousStack.add(enter(compileRegistry(statements, functionNames)));

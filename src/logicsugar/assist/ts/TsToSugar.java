@@ -192,6 +192,14 @@ public final class TsToSugar{
 
     /** Ensures expr is a simple mlog operand; if complex, hoists it into a temp assignment. */
     private String operand(TsAst.Expr expr, int tsLine){
+        // @__ compile-time constants are not valid raw mlog operands in set/op/jump/command
+        // positions: evaluate them through ExprCompiler first, keeping the source expression on
+        // an Expr card so Code View can still show it.
+        if(mentionsCompileConstant(expr)){
+            String tmp = nextTemp();
+            emitCompiledExpressionAssign(tmp, expr, tsLine);
+            return tmp;
+        }
         String simple = TsExprBridge.toMlogOperand(expr);
         if(simple != null) return simple;
         String tmp = nextTemp();
@@ -241,7 +249,11 @@ public final class TsToSugar{
             return;
         }
         if(st instanceof TsAst.VarDeclStmt decl){
-            if(decl.isConst && decl.init != null && isCompileConstInit(decl.init) && isValidSugarConstName(decl.name)){
+            // `const K = @__TILESIZE__` cannot write the @__ token into a `const` line (const only
+            // accepts a literal); lower it as a normal expression assignment whose Expr card keeps
+            // the source expression, and let the compiler fold the constant.
+            if(decl.isConst && decl.init != null && isCompileConstInit(decl.init)
+                && !mentionsCompileConstant(decl.init) && isValidSugarConstName(decl.name)){
                 emitLine(decl.line, "const " + decl.name + " " + TsExprBridge.toMlogOperand(decl.init));
                 return;
             }
@@ -576,6 +588,9 @@ public final class TsToSugar{
     }
 
     private String formatForCondition(String varName, TsAst.Expr cond){
+        if(mentionsCompileConstant(cond)){
+            return "expr " + TsExprBridge.quoteMlog(TsExprBridge.toSugarExpr(cond));
+        }
         if(cond instanceof TsAst.BinaryExpr b && b.left instanceof TsAst.IdentExpr id && varName.equals(id.name)){
             String cop = TsExprBridge.toConditionOp(b.opKind);
             String rhs = TsExprBridge.toMlogOperand(b.right);
@@ -589,6 +604,10 @@ public final class TsToSugar{
     private String formatIfCondition(TsAst.Expr cond){
         if(cond == null || cond instanceof TsAst.MissingExpr){
             return "true notEqual false";
+        }
+        // Compile-time @__ constants are only legal in expression fields/expr conditions.
+        if(mentionsCompileConstant(cond)){
+            return "expr " + TsExprBridge.quoteMlog(TsExprBridge.toSugarExpr(cond));
         }
         // Keep the If card in expression mode whenever the condition is a valid Sugar expression
         // (sensor/member/call comparisons, calls, methods): hoisting into a `_t0` temp + vanilla
@@ -715,6 +734,9 @@ public final class TsToSugar{
         if(cond == null || cond instanceof TsAst.MissingExpr){
             return "x always false";
         }
+        if(mentionsCompileConstant(cond)){
+            return "expr " + TsExprBridge.quoteMlog(TsExprBridge.toSugarExpr(cond));
+        }
         if(cond instanceof TsAst.BoolLit b){
             return b.value ? "x always false" : "false notEqual false";
         }
@@ -755,6 +777,10 @@ public final class TsToSugar{
             if(ae.target instanceof TsAst.IdentExpr id){
                 if(ae.opKind == TsTokenBuffer.ASSIGN){
                     emitAssignToVar(id.name, ae.value, tsLine);
+                }else if(mentionsCompileConstant(ae.value)){
+                    String exprText = id.name + " " + compoundBinarySymbol(ae.opKind)
+                        + " (" + TsExprBridge.toSugarExpr(ae.value) + ")";
+                    emitCompiledExpressionText(id.name, exprText, tsLine, ae.column, ae.endColumn);
                 }else{
                     String opName = compoundOpName(ae.opKind);
                     String rhs = operand(ae.value, tsLine);
@@ -764,6 +790,14 @@ public final class TsToSugar{
             }
             if(ae.target instanceof TsAst.AtIdentExpr at){
                 String atName = TsExprBridge.normalizeAt(at.name);
+                if(mentionsCompileConstant(ae.value)){
+                    String exprText = ae.opKind == TsTokenBuffer.ASSIGN
+                        ? TsExprBridge.toSugarExpr(ae.value)
+                        : atName + " " + compoundBinarySymbol(ae.opKind)
+                            + " (" + TsExprBridge.toSugarExpr(ae.value) + ")";
+                    emitCompiledExpressionText(atName, exprText, tsLine, ae.column, ae.endColumn);
+                    return;
+                }
                 String rhs = operand(ae.value, tsLine);
                 if(ae.opKind == TsTokenBuffer.ASSIGN){
                     emitLine(tsLine, "set " + atName + " " + rhs);
@@ -945,6 +979,13 @@ public final class TsToSugar{
             if(emitDirectMathAssign(targetVar, call, tsLine)){
                 return;
             }
+            // Flat expression functions/intrinsics (sin, max, unit_family, local funcdef, ...)
+            // must go through ExprCompiler, not emitCall's default funccall path: funccall is for
+            // user/library functions only and SugarCompiler rejects sin/max/unit_family there.
+            if(call.callee instanceof TsAst.IdentExpr && compilesAsExpr(call)){
+                emitCompiledExpressionAssign(targetVar, call, tsLine);
+                return;
+            }
             if(emitCall(targetVar, call, tsLine)){
                 return;
             }
@@ -963,11 +1004,26 @@ public final class TsToSugar{
         emitCompiledExpressionAssign(targetVar, rhs, tsLine);
     }
 
+    private static String compoundBinarySymbol(int opKind){
+        switch(opKind){
+            case TsTokenBuffer.MINUS_ASSIGN: return "-";
+            case TsTokenBuffer.STAR_ASSIGN: return "*";
+            case TsTokenBuffer.SLASH_ASSIGN: return "/";
+            case TsTokenBuffer.PERCENT_ASSIGN: return "%";
+            case TsTokenBuffer.PLUS_ASSIGN: return "+";
+            default: return "+";
+        }
+    }
+
     /** Lowers an expression through ExprCompiler and appends the card/chain marker that lets
      *  SugarCanvas.load fold the exact source expression back into an Expr card. */
     private void emitCompiledExpressionAssign(String targetVar, TsAst.Expr rhs, int tsLine){
         TsAst.Expr loweredRhs = hoistForExprCompiler(rhs, tsLine);
         String exprText = TsExprBridge.toSugarExpr(loweredRhs);
+        emitCompiledExpressionText(targetVar, exprText, tsLine, rhs.column, rhs.endColumn);
+    }
+
+    private void emitCompiledExpressionText(String targetVar, String exprText, int tsLine, int col, int endCol){
         try{
             List<ExprCompiler.Line> compiled = ExprCompiler.compile(targetVar, exprText, fnName -> knownFunctions.contains(fnName) || TsCatalog.FUNCTIONS.containsKey(fnName));
             for(ExprCompiler.Line line : compiled){
@@ -984,7 +1040,7 @@ public final class TsToSugar{
                 emitLine(tsLine, ExprTextImport.chainMarker(targetVar, exprText));
             }
         }catch(RuntimeException ex){
-            diagnostics.add(TsDiagnostic.error(tsLine, rhs.column, rhs.endColumn,
+            diagnostics.add(TsDiagnostic.error(tsLine, col, endCol,
                 "ts.expr.compile-error", "logicsugar.ts.diag.compile_error",
                 "{0}", ex.getMessage() == null ? "Invalid expression" : ex.getMessage()));
         }
@@ -1834,12 +1890,30 @@ public final class TsToSugar{
                 }
                 return false;
             case "span":
-            case "record":
                 if(!args.isEmpty()){
                     emitLine(tsLine, name + " " + target + " " + TsExprBridge.quoteMlog(extractStringOrRaw(args.get(0))));
                     return true;
                 }
                 return false;
+            case "record": {
+                // Sugar record wire format is fixed 10 tokens: record <name> <f1>..<f8> (~ pads).
+                if(!args.isEmpty()){
+                    String raw = extractStringOrRaw(args.get(0));
+                    StringBuilder line = new StringBuilder("record ").append(target);
+                    int count = 0;
+                    for(String part : raw.split(",")){
+                        String f = part.trim();
+                        if(f.isEmpty()) continue;
+                        if(count >= 8) break;
+                        line.append(' ').append(f);
+                        count++;
+                    }
+                    for(int k = count; k < 8; k++) line.append(" ~");
+                    emitLine(tsLine, line.toString());
+                    return true;
+                }
+                return false;
+            }
             case "workers":
                 if(!args.isEmpty()){
                     String expr = TsExprBridge.quoteMlog(extractStringOrRaw(args.get(0)));

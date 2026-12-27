@@ -36,6 +36,8 @@ public class RecordTest{
         declarationCardFormat();
         memberRead();
         memberWrite();
+        codeViewSourceUsesExpandedRecordForms();
+        sourceTextInvalidDeclarationDoesNotLeakContext();
         sensorMembersUnaffected();
         unknownFieldErrors();
         nameAndFieldValidation();
@@ -50,6 +52,51 @@ public class RecordTest{
 
         DataModules.clearModules();
         System.out.println("LogicSugar Record self-test passed.");
+    }
+
+    /**
+     * Issue #44 review: record member read/write Expr cards depend on the record declaration
+     * context (declaredKinds must include records). 积木→代码视图 must fall back to expanded
+     * physical sensor/op lines instead of inline `p.hp = 5` / `x = p.hp`, which SugarToTs/TsToSugar
+     * cannot round-trip (let p.hp = 5 is invalid TS; x = p.hp loses the record registry).
+     */
+    private static void codeViewSourceUsesExpandedRecordForms(){
+        String sugar = "record p hp x\np.hp = 5\nx = p.hp";
+        logicsugar.assist.expr.ExprTextImport.Plan plan = logicsugar.assist.expr.ExprTextImport.plan(sugar);
+        check(!plan.isEmpty(), "record member assignments were not imported as Expr cards");
+        Seq<LStatement> parsed = LAssembler.read(plan.text(), true);
+        logicsugar.assist.expr.ExprTextImport.applyToStatements(parsed, plan);
+        List<LStatement> list = new ArrayList<>();
+        for(int i = 0; i < parsed.size; i++) list.add(parsed.get(i));
+        check(list.size() == 3, "expected record decl + two Expr cards, got " + list.size());
+        String source = logicsugar.assist.expr.ExprHook.sourceText(list);
+        check(!source.contains("p.hp = 5") && !source.contains("x = p.hp"),
+            "record member Expr cards must use expanded code-view forms:\n" + source);
+        logicsugar.assist.ts.SugarToTs.EmitResult code = logicsugar.assist.ts.TsBridge.sugarToTs(source, false);
+        logicsugar.assist.ts.TsDiagnosticsEngine.DeepResult res = logicsugar.assist.ts.TsBridge.compile(
+            code.tsCode, logicsugar.assist.ts.TsDiagnosticsEngine.AnalysisContext.simple(false),
+            logicsugar.assist.ts.TsDiagnosticsEngine.CompileContext.defaults(false, false));
+        check(res.canSave(), "record code-view code must compile:\n" + code.tsCode + "\n"
+            + res.allDiagnostics + "\nSRC:\n" + source);
+    }
+
+    /** Issue #44 review blocker: sourceText's DataModules pairing flag must be set before
+     *  collectAll so a throwing invalid declaration still restores the collect context. */
+    private static void sourceTextInvalidDeclarationDoesNotLeakContext(){
+        check(!DataModules.isCollecting(), "precondition: no active data-module collection");
+        RecordModule.RecordStatement a = new RecordModule.RecordStatement();
+        a.name = "p";
+        a.fields.set(0, "a");
+        RecordModule.RecordStatement b = new RecordModule.RecordStatement();
+        b.name = "p";
+        b.fields.set(0, "b");
+        try{
+            logicsugar.assist.expr.ExprHook.sourceText(Arrays.asList(a, b));
+        }catch(RuntimeException ignored){
+            // Either swallowed inside sourceText or surfaced: the context must be restored.
+        }
+        check(!DataModules.isCollecting() && DataModules.activeModules().isEmpty(),
+            "DataModules collection context leaked after invalid declaration in sourceText");
     }
 
     // ===== 声明卡 =====

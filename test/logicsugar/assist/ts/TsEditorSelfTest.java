@@ -671,6 +671,62 @@ public final class TsEditorSelfTest{
         assertTrue(epsAssign.backCode.contains("@__EPS__ * a") && epsAssign.mlogSame,
             "compile constant assignment round-trip failed:\n" + epsAssign.backCode);
 
+        // @__ constants in simple if/elif/while conditions, compound assignment, @counter target,
+        // index target and const initializer must never leak raw @__ tokens into set/op/jump/const.
+        for(String constCond : new String[]{
+            "if (@__EPS__ > 0) { print(1); }\n",
+            "if (@__TILESIZE__ == 8) { print(1); }\n",
+            "while (@__TILESIZE__ > 0) { print(1); }\n"
+        }){
+            TsToSugar.Result constSugar = TsBridge.tsToSugar(constCond, tsCtx);
+            assertTrue(constSugar.sugarCode != null
+                    && (constSugar.sugarCode.contains("ifbegin expr \"@__") || constSugar.sugarCode.contains("whilebegin expr \"@__")),
+                "constant condition must use expr mode:\n" + constSugar.sugarCode);
+            TsDiagnosticsEngine.DeepResult constCompiled = TsBridge.compile(constCond, tsCtx, cCtx);
+            assertTrue(constCompiled.canSave(), "constant condition must compile:\n" + constSugar.sugarCode + "\n" + constCompiled.allDiagnostics);
+            ViewRoundTrip constRt = roundTripThroughBlocks(constCond, tsCtx, cCtx);
+            assertTrue(constRt.backCode.contains("@__") && sameExecutableMlog(constRt.mlog1, constRt.mlog2),
+                "constant condition round-trip failed:\n" + constRt.backCode + "\n" + constRt.mlog1 + "\n---\n" + constRt.mlog2);
+        }
+        for(String constAssign : new String[]{
+            "x += @__EPS__;\n",
+            "arr[i] += @__EPS__;\n",
+            "if (x) { x += @__EPS__; }\n",
+            "@counter = @__TILESIZE__;\n",
+            "@counter += @__TILESIZE__;\n",
+            "const K = @__TILESIZE__;\n"
+        }){
+            TsToSugar.Result constSugar = TsBridge.tsToSugar(constAssign, tsCtx);
+            assertTrue(constSugar.sugarCode != null && !constSugar.sugarCode.matches("(?s).*\\b(?:set|op|jump|const)\\b[^\\n]*@__.*"),
+                "raw @__ constant leaked into non-expression line for " + constAssign.trim() + ":\n" + constSugar.sugarCode);
+            TsDiagnosticsEngine.DeepResult constCompiled = TsBridge.compile(constAssign, tsCtx, cCtx);
+            assertTrue(constCompiled.canSave(), "constant assignment must compile for " + constAssign.trim() + ":\n"
+                + constSugar.sugarCode + "\n" + constCompiled.allDiagnostics);
+        }
+        ViewRoundTrip constCounterRt = roundTripThroughBlocks("@counter = @__TILESIZE__;\n", tsCtx, cCtx);
+        assertTrue(constCounterRt.backCode.contains("@counter = 8") && sameExecutableMlog(constCounterRt.mlog1, constCounterRt.mlog2),
+            "@counter constant round-trip failed:\n" + constCounterRt.backCode);
+        ViewRoundTrip constDeclRt = roundTripThroughBlocks("const K = @__TILESIZE__;\n", tsCtx, cCtx);
+        assertTrue(constDeclRt.backCode.contains("@__TILESIZE__") && sameExecutableMlog(constDeclRt.mlog1, constDeclRt.mlog2),
+            "const initializer constant round-trip failed:\n" + constDeclRt.backCode);
+
+        // Flat expression functions/intrinsics as top-level assignment calls must go through
+        // ExprCompiler (not emitCall's funccall default): sin/abs/max/unit_family.
+        logicsugar.assist.expr.ExprIntrinsics.register(new logicsugar.assist.expr.UnitIntrinsics());
+        for(String flatSrc : new String[]{"x = sin(a);\n", "x = abs(a);\n", "x = max(a, b);\n", "x = unit_family(u);\n"}){
+            TsDiagnosticsEngine.DeepResult flatCompiled = TsBridge.compile(flatSrc, tsCtx, cCtx);
+            assertTrue(flatCompiled.canSave(), "flat expression function must compile " + flatSrc.trim() + ":\n"
+                + flatCompiled.sugarCode + "\n" + flatCompiled.allDiagnostics);
+            assertTrue(!flatCompiled.sugarCode.contains("funccall sin") && !flatCompiled.sugarCode.contains("funccall max")
+                    && !flatCompiled.sugarCode.contains("funccall abs") && !flatCompiled.sugarCode.contains("funccall unit_family"),
+                "flat expression function degraded to funccall " + flatSrc.trim() + ":\n" + flatCompiled.sugarCode);
+            ViewRoundTrip flatRt = roundTripThroughBlocks(flatSrc, tsCtx, cCtx);
+            String call = flatSrc.substring(flatSrc.indexOf('=') + 2, flatSrc.length() - 2);
+            assertTrue(flatRt.backCode.contains(call) && flatRt.mlogSame,
+                "flat expression function round-trip failed for " + call + ":\n" + flatRt.backCode + "\n"
+                    + flatRt.mlog1 + "\n---\n" + flatRt.mlog2);
+        }
+
         // Card-preserving source text: multi-line Expr card is one `dest = expr` line, not an op chain.
         logicsugar.assist.expr.ExprStatement card = new logicsugar.assist.expr.ExprStatement();
         card.dest = "enable";
@@ -685,6 +741,22 @@ public final class TsEditorSelfTest{
         TsDiagnosticsEngine.DeepResult a = TsBridge.compile(tsA, aCtx, cCtx);
         TsDiagnosticsEngine.DeepResult b = TsBridge.compile(tsB, aCtx, cCtx);
         return a.canSave() && b.canSave() && a.compiledMlog != null && a.compiledMlog.equals(b.compiledMlog);
+    }
+
+    /** Executable stream only (drops carrier/comment lines whose source text may normalize differently). */
+    private static String executableMlog(String mlog){
+        if(mlog == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for(String line : mlog.split("\n")){
+            String t = line.trim();
+            if(t.startsWith("#") || t.startsWith("set __ls_sugar") || t.startsWith("set __ls_lib")) continue;
+            sb.append(line).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static boolean sameExecutableMlog(String mlogA, String mlogB){
+        return mlogA != null && mlogB != null && executableMlog(mlogA).equals(executableMlog(mlogB));
     }
 
     private static String chainText(String dest, String expr){

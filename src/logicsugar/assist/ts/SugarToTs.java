@@ -702,9 +702,14 @@ public final class SugarToTs{
             }
             case "record": {
                 String dname = get(tok, 1, "rec");
-                String fields = get(tok, 2, "\"x, y\"");
-                if(!fields.startsWith("\"")) fields = TsExprBridge.quoteMlog(fields);
-                writeLine(assignPrefix(dname) + "record(" + fields + ");", sugarIdx);
+                StringBuilder fields = new StringBuilder();
+                for(int k = 2; k < tok.size(); k++){
+                    String f = tok.get(k);
+                    if(f == null || f.isEmpty() || "~".equals(f)) continue;
+                    if(fields.length() > 0) fields.append(", ");
+                    fields.append(f);
+                }
+                writeLine(assignPrefix(dname) + "record(" + TsExprBridge.quoteMlog(fields.toString()) + ");", sugarIdx);
                 return;
             }
             case "arrayinit": {

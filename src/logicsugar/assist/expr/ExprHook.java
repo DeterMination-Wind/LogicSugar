@@ -593,13 +593,22 @@ public class ExprHook{
         ArrayRegistry previousArrays = ArrayRegistry.enter(arrays);
         ConstRegistry consts = ConstRegistry.lenientRegistry(seq);
         ConstRegistry previousConsts = ConstRegistry.enter(consts);
-        Map<String, String> previousKinds = ExprIntrinsics.enterDeclaredKinds(
-            logicsugar.assist.data.DataModules.declaredKinds(statements));
+        Map<String, String> previousKinds = null;
+        boolean kindsEntered = false;
         boolean modulesEntered = false;
         try{
             try{
-                logicsugar.assist.data.DataModules.collectAll(statements, Collections.emptySet());
+                previousKinds = ExprIntrinsics.enterDeclaredKinds(
+                    logicsugar.assist.data.DataModules.declaredKinds(statements));
+                kindsEntered = true;
+            }catch(Exception ignored){
+                // Invalid declaration in code-view serialization; keep partial context safely.
+            }
+            try{
+                // Pairing flag MUST be set before collectAll(): collectAll pushes its context
+                // stack and may throw in a module collect(), and restore() must still run.
                 modulesEntered = true;
+                logicsugar.assist.data.DataModules.collectAll(statements, Collections.emptySet());
             }catch(Exception ignored){
                 // Invalid declaration in code-view serialization; keep partial context safely.
             }
@@ -616,7 +625,7 @@ public class ExprHook{
             return out.toString();
         }finally{
             if(modulesEntered) logicsugar.assist.data.DataModules.restore();
-            ExprIntrinsics.restoreDeclaredKinds(previousKinds);
+            if(kindsEntered) ExprIntrinsics.restoreDeclaredKinds(previousKinds);
             ConstRegistry.restore(previousConsts);
             ArrayRegistry.restore(previousArrays);
         }
