@@ -589,9 +589,11 @@ public class ExprHook{
         for(LStatement statement : statements){
             if(statement != null) seq.add(statement);
         }
+        // Build both lenient tables before entering either context: if a table constructor throws,
+        // no enter() has happened yet and no finally-restore can be skipped.
         ArrayRegistry arrays = ArrayRegistry.lenientRegistry(seq);
-        ArrayRegistry previousArrays = ArrayRegistry.enter(arrays);
         ConstRegistry consts = ConstRegistry.lenientRegistry(seq);
+        ArrayRegistry previousArrays = ArrayRegistry.enter(arrays);
         ConstRegistry previousConsts = ConstRegistry.enter(consts);
         Map<String, String> previousKinds = null;
         boolean kindsEntered = false;
