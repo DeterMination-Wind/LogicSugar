@@ -53,6 +53,7 @@ public class ExprTextImportSelfTest{
         invalidExpressionStaysCard();
         vanillaTextPassesThrough();
         markerAttachmentUsesTheTextsOwnDeclarations();
+        chainMarkerHints();
 
         System.out.println("LogicSugar expression text-import self-test passed.");
     }
@@ -303,6 +304,34 @@ public class ExprTextImportSelfTest{
         // 剪贴板内联形态仍拒 @ 目标（载荷可能被旧版读到，见 canWriteInline 注释）。
         check(!ExprTextImport.canWriteInline("@counter", "0"),
             "the inline clipboard form must keep refusing @-prefixed destinations");
+    }
+
+    /**
+     * Issue #44: {@code # @ls-expr-card-chain} markers never rewrite the text (statement indices stay
+     * 1:1) and become Hints whose chain is accepted only when the preceding statements match the
+     * recompiled expression line-for-line. Stale/mismatched hints are rejected (keep vanilla blocks).
+     */
+    private static void chainMarkerHints(){
+        String chain = "op notEqual _0 a 0\nselect x notEqual b 0 1 _0";
+        String text = "set y 1\n" + chain + "\n" + ExprTextImport.chainMarker("x", "a || b") + "\nprint x\n";
+        ExprTextImport.Plan plan = ExprTextImport.plan(text);
+        check(plan.text().equals(text), "chain marker must leave the text untouched:\n" + plan.text());
+        check(plan.isEmpty(), "chain marker must not create a sentinel assignment");
+        check(plan.hints().size() == 1, "expected one chain hint, got " + plan.hints().size());
+        ExprTextImport.Hint hint = plan.hints().get(0);
+        check(hint.endStatement() == 2 && "x".equals(hint.dest()) && "a || b".equals(hint.expr()),
+            "chain hint fields drifted: end=" + hint.endStatement() + " dest=" + hint.dest() + " expr=" + hint.expr());
+        Seq<LStatement> parsed = LAssembler.read(plan.text(), true);
+        java.util.List<LStatement> statements = new java.util.ArrayList<>();
+        for(int i = 0; i < parsed.size; i++) statements.add(parsed.get(i));
+        check(ExprHook.matchedHintLength(statements, hint) == 2,
+            "matching op+select chain should be accepted (2 statements)");
+        check(ExprHook.matchedHintLength(statements, new ExprTextImport.Hint(2, "x", "a + b")) == -1,
+            "mismatched hint must be rejected instead of folding the wrong chain");
+        check(ExprHook.matchedHintLength(statements, new ExprTextImport.Hint(0, "y", "1")) == -1,
+            "single-statement target is not a multi-line chain hint");
+        ExprTextImport.Plan noCodeAbove = ExprTextImport.plan(ExprTextImport.chainMarker("x", "a || b") + "\nset y 1\n");
+        check(noCodeAbove.hints().isEmpty(), "a chain marker without a statement above must be ignored");
     }
 
     private static Seq<LStatement> imported(String text){

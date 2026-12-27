@@ -59,6 +59,11 @@ public class ExprHook{
     // ===== 折叠：op 链 → ExprStatement =====
 
     public static void foldAll(LCanvas canvas){
+        foldAll(canvas, Collections.emptyList());
+    }
+
+    /** {@link #foldAll(LCanvas)} + 文本导入层给出的多行表达式链折回提示（chain marker）。 */
+    public static void foldAll(LCanvas canvas, List<ExprTextImport.Hint> hints){
         if(canvas == null || canvas.statements == null) return;
 
         Seq<Element> children = canvas.statements.getChildren();
@@ -75,11 +80,91 @@ public class ExprHook{
         ConstRegistry constSnapshot = ConstRegistry.canvasRegistry(canvas);
         ConstRegistry previousConsts = ConstRegistry.enter(constSnapshot == null ? ConstRegistry.empty() : constSnapshot);
         try{
+            // 先把带 chain marker 的多行展开链折回原始表达式卡（select 链等普通折叠认不出的形状），
+            // 再走通用 op 链折叠。hints 下标以解析后的语句列表为准。
+            boolean hinted = applyHints(canvas, children, hints);
+            if(hinted){
+                saveUIAll(canvas);
+                setupUIAll(canvas);
+                SugarCanvas.markJumpHeightsDirty(canvas);
+            }
             foldAllInContext(canvas, children);
         }finally{
             ConstRegistry.restore(previousConsts);
             ArrayRegistry.restore(previousArrays);
         }
+    }
+
+    /**
+     * 按 chain marker 提示把 {@code [end - ops.size() + 1, end]} 的语句链折回一张 Expression 卡。
+     * 逐行文本必须与表达式重新编译出的指令完全一致，且链内不能被 jump 指向中间（与通用折叠
+     * 同一安全方向：不匹配就什么都不做，保留原版积木）。提示按倒序处理，替换高下标链不会让
+     * 低下标提示失效。
+     */
+    private static boolean applyHints(LCanvas canvas, Seq<Element> children, List<ExprTextImport.Hint> hints){
+        if(hints == null || hints.isEmpty()) return false;
+        List<LStatement> statements = statementList(children);
+        List<ExprTextImport.Hint> ordered = new ArrayList<>(hints);
+        ordered.sort((a, b) -> Integer.compare(b.endStatement(), a.endStatement()));
+        int applied = 0;
+        for(ExprTextImport.Hint hint : ordered){
+            int len = matchedHintLength(statements, hint);
+            if(len < 0) continue;
+            int end = hint.endStatement();
+            int start = end - len + 1;
+            if(hasJumpInRange(canvas, start + 1, end)) continue;
+
+            List<ExprCompiler.Line> ops;
+            try{
+                ops = ExprCompiler.compile(hint.dest(), hint.expr(), ExprStatement.functionChecker());
+            }catch(Exception ignored){
+                continue;
+            }
+            ExprStatement card = new ExprStatement();
+            card.dest = hint.dest() == null ? "result" : hint.dest();
+            card.expr = hint.expr();
+            card.lastOps = ops;
+            for(int k = 0; k < len; k++){
+                ((StatementElem)children.get(start)).remove();
+            }
+            canvas.addAt(start, card);
+            applied++;
+        }
+        if(applied > 0){
+            Log.debug("[LogicAssist] @ expression chain(s) folded from card hints", applied);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 验证一条 chain-marker 提示：语句列表里 {@code [end - N + 1, end]} 这 N 条语句必须与
+     * {@code dest = expr} 重新编译出的 N 行指令逐字一致（单行卡走 card marker 哨兵，不在此列）。
+     * 匹配则返回 N（>= 2），否则返回 -1（调用方保持原版积木；失败方向永远是“多显示原版”）。
+     * 画布折叠与无头测试共用这一处判定。
+     */
+    public static int matchedHintLength(List<LStatement> statements, ExprTextImport.Hint hint){
+        if(statements == null || hint == null) return -1;
+        int end = hint.endStatement();
+        if(end < 0 || end >= statements.size()) return -1;
+        List<ExprCompiler.Line> ops;
+        try{
+            ops = ExprCompiler.compile(hint.dest(), hint.expr(), ExprStatement.functionChecker());
+        }catch(Exception ignored){
+            return -1;
+        }
+        // 单行卡走 card marker 哨兵路径；这里只处理真正展开成多条语句的链
+        if(ops.size() < 2) return -1;
+        int start = end - ops.size() + 1;
+        if(start < 0) return -1;
+        for(int k = 0; k < ops.size(); k++){
+            LStatement st = statements.get(start + k);
+            if(st == null) return -1;
+            StringBuilder sb = new StringBuilder();
+            st.write(sb);
+            if(!sb.toString().trim().equals(ops.get(k).toText().trim())) return -1;
+        }
+        return ops.size();
     }
 
     /** 折叠主体（调用方已进入数组注册表上下文）。 */
@@ -182,6 +267,13 @@ public class ExprHook{
             if(expr == null) return null;
             dest = ExprCompiler.lineDest(last);
         }
+        // select 链（布尔 || / 复杂三元）必须逐行重编译比对（rebuild 会把 select 折成 ||
+        // 或重排三元，只有指令流逐字一致才能确认无损）。
+        boolean hasSelect = false;
+        for(ExprCompiler.Line line : ops){
+            if(line instanceof ExprCompiler.SelectLine){ hasSelect = true; break; }
+        }
+        if(hasSelect && !ExprCompiler.verifyCompiledStream(ops, dest, expr, ExprStatement.functionChecker())) return null;
         // 数组、容器 getter 或数据补丁引用的折回结果重编译后必须与原链逐行一致。
         if(!ExprCompiler.verifyArrayFold(ops, dest, expr, ExprStatement.functionChecker())) return null;
         return new Plan(dest, expr);
@@ -283,12 +375,14 @@ public class ExprHook{
             return ExprCompiler.isTemp(read.output) ? ChainStep.MORE : ChainStep.TAIL;
         }
         if(st instanceof SelectStatement sel){
-            // span 展开的前导行（select building slot）：不是积木，但必须留在链里。
-            // 它永远不结束链：这些 scratch 不是用户表达式的一部分，折叠时由
-            // ExprCompiler 作为 consumed 行消费掉。
-            if(!foldsSpanPrologue(sel)) return ChainStep.NONE;
+            // select 也是表达式 lowering 的产物（布尔 ||：op notEqual _0 a 0 + select x ... 1 _0；
+            // 复杂三元：op ... + select x ... _0 _1）。单条 select 仍被 foldableChain 的 >= 2 门槛
+            // 挡住（原版 select 积木不会被猜成表达式卡），只有前面带 temp 行的链才参与折叠，
+            // 并在 foldPlan 里逐行重编译比对。span 前导段（select building slot）继续作为
+            // consumed 行留在链里。
+            boolean spanPrologue = foldsSpanPrologue(sel);
             ops.add(new ExprCompiler.SelectLine(sel.result, sel.op.name(), sel.comp0, sel.comp1, sel.a, sel.b));
-            return ChainStep.MORE;
+            return spanPrologue || ExprCompiler.isTemp(sel.result) ? ChainStep.MORE : ChainStep.TAIL;
         }
         if(st instanceof WriteStatement write){
             // 注册表命中的 write 行：下标赋值的终结行（没有 dest），链到此为止。
@@ -321,9 +415,9 @@ public class ExprHook{
         // read/write 行只有在注册表把 memory 解析到已声明数组时才入链：
         // 用户手写的普通 read/write 与纯原版 mlog（无声明卡）不受影响
         if(st instanceof ReadStatement || st instanceof WriteStatement) return foldsMemoryLine(st);
-        // span 展开的前导行（select building slot）：不是积木，但必须参与折叠，
-        // 否则 `x = buf[i]` 保存一次就永久退化成前导段 + 一条原版 read 积木
-        if(st instanceof SelectStatement sel) return foldsSpanPrologue(sel);
+        // select 行：span 前导段（select building slot）必须参与折叠；编译器展开的布尔 || / 复杂
+        // 三元表达式也以 select 结尾。单条 select 折不成卡（foldableChain 的 >= 2 门槛）。
+        if(st instanceof SelectStatement) return true;
         return false;
     }
 
@@ -460,6 +554,38 @@ public class ExprHook{
             ConstRegistry.restore(previousConsts);
             ArrayRegistry.restore(previousArrays);
         }
+    }
+
+    /**
+     * 卡片形态源码文本：与 {@link #unfoldedText(LCanvas)}（处理器产物用的展开态）不同，
+     * 表达式卡保留为一行 {@code dest = expr} 源码，不展开成 op 链，也不改动画布。
+     * 每条画布语句对应一条文本语句（语句下标 1:1），专供积木 → 代码视图的显示转换；
+     * 写回积木时由 {@code ExprTextImport} 原位还原成同一张表达式卡。
+     */
+    public static String sourceText(LCanvas canvas){
+        if(canvas == null || canvas.statements == null) return "";
+        saveUIAll(canvas);
+        List<LStatement> statements = new ArrayList<>();
+        for(Element child : canvas.statements.getChildren()){
+            if(child instanceof StatementElem elem && elem.st != null) statements.add(elem.st);
+        }
+        return sourceText(statements);
+    }
+
+    /** 语句列表口径的卡片形态源码文本（无头测试与 {@link #sourceText(LCanvas)} 共用）。 */
+    public static String sourceText(List<LStatement> statements){
+        if(statements == null || statements.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for(LStatement statement : statements){
+            if(statement == null) continue;
+            if(statement instanceof ExprStatement card){
+                card.writeSource(out);
+            }else{
+                statement.write(out);
+            }
+            out.append('\n');
+        }
+        return out.toString();
     }
 
     /** 越界检查只属于 emit 调试构建（单机）：strip 模式与联机（{@code currentAssertEmit()}

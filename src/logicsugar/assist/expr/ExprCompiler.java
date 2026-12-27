@@ -2216,6 +2216,16 @@ public class ExprCompiler{
             || expr.contains("@status-dp-") || expr.contains(".status-dp-");
     }
 
+    /** 把 {@code dest = expr} 重新编译成指令链，要求与 {@code ops} 逐行一致（select 链折叠门）。 */
+    public static boolean verifyCompiledStream(List<Line> ops, String dest, String expr, FunctionChecker checker){
+        if(dest == null) return false;
+        try{
+            return sameStream(compile(dest, expr, checker), ops);
+        }catch(RuntimeException e){
+            return false;
+        }
+    }
+
     /** 数组等折叠与含数据补丁名称的链必须逐行通过重编译比对，避免连字符和减号混淆。 */
     public static boolean verifyArrayFold(List<Line> ops, String dest, String expr, FunctionChecker checker){
         if(resolveArrayFolds(ops) == null && !hasDataPatchReference(expr)) return true;
@@ -2592,6 +2602,183 @@ public class ExprCompiler{
         }
 
         throw new ParseException(msg("la.err.unknown_node"));
+    }
+
+    /**
+     * Code View 用：把 Sugar 表达式按 TypeScript / C / Python 的运算符优先级重新输出
+     * （该加括号的地方补括号），并把 {@code ^}/{@code xor}/{@code //}/{@code %%}/{@code .@prop}
+     * 转成代码视图写法。{@code nodeToString} 是 Sugar 表达式语法自身的口径（{@code &} 比比较运算
+     * 绑定更紧），直接把它当 TS/C 表达式写回去会改变语义（{@code flags&bit!=0} 在 TS 里是
+     * {@code flags & (bit != 0)}），所以这里用独立的优先级表重写；无法解析时返回 null，
+     * 调用方退回旧的文本替换。
+     */
+    public static String formatCodeExpression(String expr){
+        if(expr == null) return null;
+        String s = expr.trim();
+        if(s.isEmpty()) return null;
+        try{
+            Node node = new Parser(tokenize(s), null).parse();
+            return codeNodeToString(node);
+        }catch(RuntimeException e){
+            return null;
+        }
+    }
+
+    // TS / C / Python 运算符优先级（数值越大绑定越紧）
+    private static final int CODE_PREC_TERNARY = 2, CODE_PREC_OR = 3, CODE_PREC_AND = 4,
+        CODE_PREC_BIT_XOR = 6, CODE_PREC_BIT_AND = 7, CODE_PREC_EQ = 8, CODE_PREC_REL = 9,
+        CODE_PREC_SHIFT = 10, CODE_PREC_ADD = 11, CODE_PREC_MUL = 12, CODE_PREC_POW = 13,
+        CODE_PREC_UNARY = 14, CODE_PREC_ATOM = 15;
+
+    private static int codePrecedence(String op){
+        switch(op){
+            case "lor": case "or": return CODE_PREC_OR;
+            case "land": return CODE_PREC_AND;
+            case "xor": return CODE_PREC_BIT_XOR;
+            case "and": return CODE_PREC_BIT_AND;
+            case "equal": case "notEqual": case "strictEqual": return CODE_PREC_EQ;
+            case "lessThan": case "greaterThan": case "lessThanEq": case "greaterThanEq": return CODE_PREC_REL;
+            case "shl": case "shr": case "ushr": return CODE_PREC_SHIFT;
+            case "add": case "sub": return CODE_PREC_ADD;
+            case "mul": case "div": return CODE_PREC_MUL;
+            case "pow": return CODE_PREC_POW;
+            default: return CODE_PREC_ATOM; // idiv/emod/FUNC_BINARY_OPS 输出为函数调用，是原子表达式
+        }
+    }
+
+    private static String codeBinarySymbol(String op){
+        switch(op){
+            case "lor": case "or": return "||";
+            case "land": return "&&";
+            case "xor": return "^";
+            case "and": return "&";
+            case "equal": return "==";
+            case "notEqual": return "!=";
+            case "strictEqual": return "===";
+            case "lessThan": return "<";
+            case "greaterThan": return ">";
+            case "lessThanEq": return "<=";
+            case "greaterThanEq": return ">=";
+            case "shl": return "<<";
+            case "shr": return ">>";
+            case "ushr": return ">>>";
+            case "add": return "+";
+            case "sub": return "-";
+            case "mul": return "*";
+            case "div": return "/";
+            case "pow": return "**";
+            default: return op;
+        }
+    }
+
+    private static String codeOperand(Node node, int parentPrec, boolean rightChild, String parentOp){
+        String text = codeNodeToString(node);
+        if(node instanceof Ternary) return "(" + text + ")";
+        if(!(node instanceof Binary binary)) return text;
+        int childPrec = codePrecedence(binary.op);
+        boolean parens;
+        if("pow".equals(parentOp)){
+            // JS 右结合；左侧一元负号必须加括号（-a ** b 在 JS 里是语法错误）
+            parens = rightChild ? (childPrec < CODE_PREC_POW && !"pow".equals(binary.op))
+                : (childPrec < CODE_PREC_POW || binary.l instanceof Unary);
+        }else{
+            parens = childPrec < parentPrec || (childPrec == parentPrec && rightChild);
+        }
+        return parens ? "(" + text + ")" : text;
+    }
+
+    private static String codeNodeToString(Node node){
+        if(node instanceof Num) return formatNum(((Num)node).val);
+        if(node instanceof Str) return ((Str)node).text;
+        if(node instanceof Var) return ((Var)node).name;
+
+        if(node instanceof Call c){
+            StringBuilder out = new StringBuilder(c.name).append('(');
+            for(int i = 0; i < c.args.size(); i++){
+                if(i > 0) out.append(", ");
+                out.append(codeNodeToString(c.args.get(i)));
+            }
+            return out.append(')').toString();
+        }
+
+        if(node instanceof Index ix){
+            String base = codeNodeToString(ix.base);
+            if(ix.base instanceof Binary || ix.base instanceof Unary || ix.base instanceof Ternary){
+                base = "(" + base + ")";
+            }
+            return base + "[" + codeNodeToString(ix.index) + "]";
+        }
+
+        if(node instanceof Method m){
+            StringBuilder out = new StringBuilder(codeNodeToString(m.base)).append('.').append(m.name).append('(');
+            for(int i = 0; i < m.args.size(); i++){
+                if(i > 0) out.append(", ");
+                out.append(codeNodeToString(m.args.get(i)));
+            }
+            return out.append(')').toString();
+        }
+
+        if(node instanceof ArrayLen) return "len(" + codeNodeToString(((ArrayLen)node).arg) + ")";
+
+        if(node instanceof Member m){
+            String base = codeNodeToString(m.base);
+            if(m.base instanceof Binary || m.base instanceof Unary || m.base instanceof Ternary){
+                base = "(" + base + ")";
+            }
+            String prop = m.prop != null && m.prop.startsWith("@") ? m.prop.substring(1) : m.prop;
+            return base + "." + prop;
+        }
+
+        if(node instanceof Unary u){
+            String inner = codeNodeToString(u.operand);
+            if("neg".equals(u.op)){
+                if(u.operand instanceof Binary || u.operand instanceof Ternary
+                    || (u.operand instanceof Unary innerUnary && "neg".equals(innerUnary.op))){
+                    return "-(" + inner + ")";
+                }
+                return "-" + inner;
+            }
+            if("lnot".equals(u.op)){
+                if(u.operand instanceof Binary || u.operand instanceof Ternary) return "!(" + inner + ")";
+                return "!" + inner;
+            }
+            if("not".equals(u.op)){
+                if(u.operand instanceof Binary || u.operand instanceof Ternary || u.operand instanceof Unary){
+                    return "~(" + inner + ")";
+                }
+                return "~" + inner;
+            }
+            return u.op + "(" + inner + ")";
+        }
+
+        if(node instanceof Binary b){
+            if("idiv".equals(b.op)){
+                String left = codeNodeToString(b.l), right = codeNodeToString(b.r);
+                if(b.l instanceof Binary || b.l instanceof Ternary) left = "(" + left + ")";
+                if(b.r instanceof Binary || b.r instanceof Ternary) right = "(" + right + ")";
+                return "Math.floor(" + left + " / " + right + ")";
+            }
+            if("emod".equals(b.op)){
+                return "Math.emod(" + codeNodeToString(b.l) + ", " + codeNodeToString(b.r) + ")";
+            }
+            if(FUNC_BINARY_OPS.contains(b.op)){
+                return b.op + "(" + codeNodeToString(b.l) + ", " + codeNodeToString(b.r) + ")";
+            }
+            int prec = codePrecedence(b.op);
+            String left = codeOperand(b.l, prec, false, b.op);
+            String right = codeOperand(b.r, prec, true, b.op);
+            return left + " " + codeBinarySymbol(b.op) + " " + right;
+        }
+
+        if(node instanceof Ternary t){
+            String c = codeNodeToString(t.cond);
+            if(t.cond instanceof Ternary) c = "(" + c + ")";
+            String thenText = codeNodeToString(t.thenExpr);
+            if(t.thenExpr instanceof Ternary) thenText = "(" + thenText + ")";
+            return c + " ? " + thenText + " : " + codeNodeToString(t.elseExpr);
+        }
+
+        return null;
     }
 
     // ===== 工具方法 =====

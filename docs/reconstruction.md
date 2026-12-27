@@ -270,13 +270,27 @@ read/write/matrix 三种形态。
 持久化靠自描述标记 `# @ls-expr-card <dest> "<expr>"`（`ExprStatement.cardMarkerPrefix`）。它是注释：
 可执行流、语句数、所有 `destIndex` 都不变；`ExprTextImport` 在载入时把它变回卡片。
 
+多行链（代码视图脱糖产生的 op/select 展开）另带链标记 `# @ls-expr-card-chain <dest> "<expr>"`
+（`ExprStatement.chainMarkerPrefix`，由 `TsToSugar` 写在链尾）：它**不改写文本**，`ExprTextImport.plan`
+只把链尾语句下标与源码表达式收成 `Hint`，`SugarCanvas.load` 把 `hints` 交给 `ExprHook.foldAll`；
+`ExprHook.matchedHintLength` 要求链上每条语句与 `dest = expr` 重新编译出的指令逐行一致，且链内无 jump
+指向中间，通过后才把整条链换成带原始表达式的 `ExprStatement`（失败方向仍是保留原版积木）。
+`foldPlan` 对以 `select` 结尾的链（布尔 `||`、复杂三元/嵌套 `select`）同样强制
+`ExprCompiler.verifyCompiledStream` 逐行重编译比对，因此即使没有链标记（保存产物已按展开文本重新载入），
+这些链也能折叠回等价表达式（`a || b`、`a > 0 ? b + 1 : c - 1`）；单条 `select` 仍被
+`foldableChain` 的 `>= 2` 门槛挡住，不会被猜成表达式卡。
+
 - **每个被保留的卡都写它，包括单行数组 `read`/`write` 卡**（`x = buf[3]`、`buf[i] = 5`）：声明表只说哪些
   cell 属于数组，从不说某行是下标访问，所以标记是唯一的身份证据；没有它，卡片会静默重开成原版
   read/write 块（≤5.7.1 写的存档接受这一降级：产物逐字节相同，新建一张 Expr 卡就能带回下标）。
-- 多行卡继续靠 `>= 2` 的折叠阈值，保存文本里**故意不带标记**（在那里合并 N 行会移动下标）；**剪贴板
-  payload** 是唯一把多行卡内联写出的地方（`dest = expr`，经 `ExprTextImport.canWriteInline`），因为片段由
-  我们自己的粘贴路径重新解析——每卡一行保持片段的跳转偏移有效，并原样恢复卡片（`statementClipboardTest`）。
-  保存格式改变时给 `reconstructionMatrixTest` 补 fixture。
+- 多行卡在 `ExprStatement.write()` / `save()` 的处理器产物展开文本里继续靠 `>= 2` 的折叠阈值，不写
+  单行标记（单行标记只认领上一行，合并 N 行会移动下标）；代码视图脱糖文本里的多行链使用独立的
+  `# @ls-expr-card-chain` 链标记 + `Hint` 路径（见上），不改写行数、不移动下标。**剪贴板 payload** 是把
+  多行卡内联写成 `dest = expr` 的例外（经 `ExprTextImport.canWriteInline`），因为片段由我们自己的粘贴路径
+  重新解析——每卡一行保持片段的跳转偏移有效，并原样恢复卡片（`statementClipboardTest`）。
+  积木 → 代码视图的显示文本（`SugarCanvas.saveSourceText()` / `ExprHook.sourceText()`）同样把每张
+  `ExprStatement` 写成一行 `dest = expr`（`ExprStatement.writeSource`），与处理器产物/载体格式分开，
+  避免视图切换时多行表达式被展开成 `_tmp0` 临时变量。保存格式改变时给 `reconstructionMatrixTest` 补 fixture。
 - **标记是证据，必须活过每次文本重写。** 单行卡展开后的行与普通 `set`/`op` 块逐字节相同，标记是唯一区别；
   两条会重新序列化语句的路径过去会连同注释一起丢掉它：
   - `SugarCompiler.rewriteStaleBlockDests`（存储载体里的过期 `destIndex` 注释）现在**原位**重新序列化

@@ -131,7 +131,7 @@ public class SugarCanvas extends LCanvas{
             // 随之被移除；installGuideLayer 只在 rebuild() 里调用（重开才触发），所以
             // 这里必须重装，否则粘贴导入后所有结构竖线消失且新增/删除语句都无法恢复。
             installGuideLayer();
-            ExprHook.foldAll(this);
+            ExprHook.foldAll(this, importPlan.hints());
         }finally{
             suppressHistory = previous;
         }
@@ -161,6 +161,15 @@ public class SugarCanvas extends LCanvas{
     public String save(){
         structure.refresh();
         return ExprHook.unfoldedText(this);
+    }
+
+    /**
+     * 卡片形态源码文本（纯读取）：表达式卡保留为 {@code dest = expr} 一行源码，不展开成 op 链，
+     * 其余语句原样写出、下标 1:1。只用于积木 → 代码视图的显示转换；处理器产物仍走 {@link #save()}。
+     */
+    public String saveSourceText(){
+        structure.refresh();
+        return ExprHook.sourceText(this);
     }
 
     /** Reads {@code LCanvas.privileged} via reflection: it is package-private and the mod class

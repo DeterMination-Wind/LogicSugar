@@ -23,6 +23,7 @@
 - 编译器保留注释标记：
   - 源标记块：`# @logic-sugar-v2 begin` / `# @logic-sugar-line <src>` / `# @logic-sugar-v2 end`（向后兼容读取 v1）。
   - 单行 Expr 卡自描述标记：`# @ls-expr-card <dest> "<escaped-expr>"`（紧跟在展开行之后）。
+  - 多行 Expr 链标记：`# @ls-expr-card-chain <dest> "<escaped-expr>"`（紧跟在展开链尾之后；不替换任何行，载入时由折叠器在链逐行重编译一致后把整条链还原成同一张 Expr 卡，用于布尔 `||` / 三元等 select 链保留源码表达式）。
   - 跨处理器剪贴板片段头：`# @ls-fragment`。
 
 ### 2.2 标识符与保留命名空间

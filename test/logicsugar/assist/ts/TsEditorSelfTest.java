@@ -39,6 +39,7 @@ public final class TsEditorSelfTest{
         testCppAndPythonStyles();
         testReleaseAuditRegressions();
         testDualJavaSourceAndLogicSyntax();
+        testIssue44ExpressionPreservation();
         testMobileImeBridgeDecisions();
 
 
@@ -501,6 +502,139 @@ public final class TsEditorSelfTest{
         assertTrue(!imeNone.consume && !imeNone.fire, "IME_ACTION_NONE without KeyEvent must not consume or fire");
     }
 
+    private static final class ViewRoundTrip{
+        String sugar;
+        String source;
+        String backCode;
+        String mlog1;
+        String mlog2;
+        boolean mlogSame;
+    }
+
+    /**
+     * Issue #44: expressions that need compiler temporaries must survive Code View -> Blocks -> Code View
+     * without leaving _0/_t0/_tmp0 temporaries in the visible code. Assignment expressions (including
+     * select-based || / ternary chains), If Begin conditions (expr mode instead of op mode + temp), and
+     * Return expressions stay as source expressions. Also covers the Sugar/TS precedence fix so
+     * {@code (flags & bit) != 0} is never emitted as {@code flags&bit!=0} (which TS reads differently).
+     */
+    private static void testIssue44ExpressionPreservation(){
+        TsDiagnosticsEngine.AnalysisContext tsCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+
+        String basic = "bit = 1 << i;\nenable = (flags & bit) != 0;\n";
+        ViewRoundTrip r = roundTripThroughBlocks(basic, tsCtx, cCtx);
+        assertTrue(r.sugar.contains(logicsugar.assist.expr.ExprStatement.chainMarkerPrefix),
+            "multi-line expression assignment should carry a chain marker:\n" + r.sugar);
+        assertTrue(r.source.contains("enable = (flags & bit) != 0"),
+            "card-preserving source text must keep the expression, got:\n" + r.source);
+        assertTrue(r.backCode.contains("enable = (flags & bit) != 0;"),
+            "expression must survive Blocks -> Code View, got:\n" + r.backCode);
+        assertTrue(!r.backCode.contains("_tmp0") && !r.backCode.contains("_t0"),
+            "Code View must not show temporary variables:\n" + r.backCode);
+        assertTrue(r.mlogSame, "round-trip changed compiled mlog:\n" + r.mlog1 + "\n---\n" + r.mlog2);
+        String carrierProduct = SugarCompiler.compile(r.sugar);
+        assertTrue(SugarCompiler.verifyRestore(carrierProduct, SugarCompiler.restore(carrierProduct)),
+            "chain marker sugar must still pass carrier verifyRestore");
+
+        for(String selSrc : new String[]{"x = a || b;\n", "x = a > 0 ? b + 1 : c - 1;\n"}){
+            ViewRoundTrip t = roundTripThroughBlocks(selSrc, tsCtx, cCtx);
+            assertTrue(t.backCode.contains(selSrc.substring(0, selSrc.length() - 2)),
+                "select-based expression lost across views:\n" + t.backCode);
+            assertTrue(!t.backCode.contains("_tmp") && !t.backCode.contains("_t0"),
+                "select-based expression leaked temp into Code View:\n" + t.backCode);
+            assertTrue(t.mlogSame, "select-based expression round-trip changed mlog:\n" + t.mlog1 + "\n---\n" + t.mlog2);
+        }
+        // Even without the chain marker (e.g. reopened from a saved carrier), the op+select chain folds.
+        String foldedOr = logicsugar.assist.expr.ExprFoldHarness.bodyOf(
+            "op notEqual _0 a 0\nselect x notEqual b 0 1 _0\n");
+        assertTrue(foldedOr.equals("x = a||b"), "generic fold should rebuild || chain, got: " + foldedOr);
+
+        // If Begin: sensor/member/call conditions stay in expression mode instead of op mode + _t0.
+        String ifSrc = "if (u.health > 0) {\n  print(\"on\");\n}\n";
+        TsToSugar.Result ifSugar = TsBridge.tsToSugar(ifSrc, tsCtx);
+        assertTrue(ifSugar.sugarCode != null && ifSugar.sugarCode.contains("ifbegin expr \"u.@health > 0\""),
+            "If Begin must keep expr mode for sensor comparison:\n" + ifSugar.sugarCode);
+        assertTrue(!ifSugar.sugarCode.contains("_t0"), "If Begin must not hoist sensor into _t0:\n" + ifSugar.sugarCode);
+        ViewRoundTrip ifRt = roundTripThroughBlocks(ifSrc, tsCtx, cCtx);
+        assertTrue(ifRt.backCode.contains("if (u.health > 0) {"), "If condition lost across views:\n" + ifRt.backCode);
+        assertTrue(ifRt.mlogSame, "If condition round-trip changed mlog:\n" + ifRt.mlog1 + "\n---\n" + ifRt.mlog2);
+
+        for(String callSrc : new String[]{"if (u.isFlying()) {\n  print(1);\n}\n", "if (!u.isFlying()) {\n  print(1);\n}\n"}){
+            TsToSugar.Result callSugar = TsBridge.tsToSugar(callSrc, tsCtx);
+            assertTrue(callSugar.sugarCode != null && callSugar.sugarCode.contains("ifbegin expr"),
+                "If Begin call condition must keep expr mode:\n" + callSugar.sugarCode);
+            assertTrue(!callSugar.sugarCode.contains("_t0"), "If Begin call condition leaked temp:\n" + callSugar.sugarCode);
+            ViewRoundTrip callRt = roundTripThroughBlocks(callSrc, tsCtx, cCtx);
+            assertTrue(!callRt.backCode.contains("_t0") && callRt.mlogSame,
+                "If Begin call round-trip failed:\n" + callRt.backCode + "\n" + callRt.mlog1 + "\n---\n" + callRt.mlog2);
+        }
+
+        // Return: expression-capable returns stay verbatim (no _t0 hoist).
+        String retSrc = "function f(): any {\n  return (flags & bit) != 0;\n}\n";
+        TsToSugar.Result retSugar = TsBridge.tsToSugar(retSrc, tsCtx);
+        assertTrue(retSugar.sugarCode != null && retSugar.sugarCode.contains("return \"(flags & bit) != 0\"")
+                && !retSugar.sugarCode.contains("_t0"),
+            "Return expression must not be hoisted:\n" + retSugar.sugarCode);
+        ViewRoundTrip retRt = roundTripThroughBlocks(retSrc, tsCtx, cCtx);
+        assertTrue(retRt.backCode.contains("return (flags & bit) != 0;"), "Return expression lost across views:\n" + retRt.backCode);
+        assertTrue(retRt.mlogSame, "Return round-trip changed mlog:\n" + retRt.mlog1 + "\n---\n" + retRt.mlog2);
+        // Java-source methods the expression language cannot express still fall back to a temp (and compile).
+        TsToSugar.Result withinSugar = TsBridge.tsToSugar("function f(): any { return u.within(1, 2, 3); }\n", tsCtx);
+        assertTrue(withinSugar.sugarCode != null && withinSugar.sugarCode.contains("return \"_t0\"")
+                && withinSugar.sugarCode.contains("ucontrol within 1 2 3 _t0 0"),
+            "unsupported expression-language method should still hoist and compile:\n" + withinSugar.sugarCode);
+
+        // Sugar -> TS precedence: & binds tighter than != in Sugar but looser in TS/C, so parens must stay.
+        assertEquals("(flags & bit) != 0", TsExprBridge.fromSugarExpr("flags&bit!=0"), "bit-and vs != precedence");
+        assertEquals("(a ^ b) == c", TsExprBridge.fromSugarExpr("a xor b == c"), "xor vs == precedence");
+        assertEquals("a == (b & c)", TsExprBridge.fromSugarExpr("a == b & c"), "== vs bit-and precedence");
+
+        // Card-preserving source text: multi-line Expr card is one `dest = expr` line, not an op chain.
+        logicsugar.assist.expr.ExprStatement card = new logicsugar.assist.expr.ExprStatement();
+        card.dest = "enable";
+        card.expr = "(flags & bit) != 0";
+        String cardSource = logicsugar.assist.expr.ExprHook.sourceText(java.util.Collections.singletonList(card));
+        assertTrue(cardSource.equals("enable = (flags & bit) != 0\n"), "sourceText must keep Expr card as source: " + cardSource);
+    }
+
+    private static ViewRoundTrip roundTripThroughBlocks(String ts, TsDiagnosticsEngine.AnalysisContext aCtx,
+                                                       TsDiagnosticsEngine.CompileContext cCtx){
+        ViewRoundTrip rt = new ViewRoundTrip();
+        TsToSugar.Result lowered = TsBridge.tsToSugar(ts, aCtx);
+        rt.sugar = lowered.sugarCode;
+        if(rt.sugar == null) throw new AssertionError("TS lowering failed: " + lowered.diagnostics + "\n" + ts);
+
+        // Simulate SugarCanvas.load: ExprTextImport plan/apply + chain-marker hints (production
+        // ExprHook.matchedHintLength check) + generic ExprHook fold, then read card-preserving source.
+        logicsugar.assist.expr.ExprTextImport.Plan plan = logicsugar.assist.expr.ExprTextImport.plan(rt.sugar);
+        arc.struct.Seq<mindustry.logic.LStatement> seq = LAssembler.read(plan.text(), true);
+        logicsugar.assist.expr.ExprTextImport.applyToStatements(seq, plan);
+        List<mindustry.logic.LStatement> statements = new ArrayList<>();
+        for(int i = 0; i < seq.size; i++) statements.add(seq.get(i));
+        List<logicsugar.assist.expr.ExprTextImport.Hint> hints = new ArrayList<>(plan.hints());
+        hints.sort((a, b) -> Integer.compare(b.endStatement(), a.endStatement()));
+        for(logicsugar.assist.expr.ExprTextImport.Hint hint : hints){
+            int len = logicsugar.assist.expr.ExprHook.matchedHintLength(statements, hint);
+            if(len < 0) continue;
+            int start = hint.endStatement() - len + 1;
+            logicsugar.assist.expr.ExprStatement card = new logicsugar.assist.expr.ExprStatement();
+            card.dest = hint.dest();
+            card.expr = hint.expr();
+            for(int k = 0; k < len; k++) statements.remove(start);
+            statements.add(start, card);
+        }
+        List<mindustry.logic.LStatement> folded = logicsugar.assist.expr.ExprFoldHarness.fold(statements);
+        rt.source = logicsugar.assist.expr.ExprHook.sourceText(folded);
+        rt.backCode = TsBridge.sugarToCode(rt.source, false, CodeLanguage.TS).tsCode;
+        TsDiagnosticsEngine.DeepResult orig = TsBridge.compile(ts, aCtx, cCtx);
+        TsDiagnosticsEngine.DeepResult back = TsBridge.compile(rt.backCode, aCtx, cCtx);
+        rt.mlog1 = orig.compiledMlog;
+        rt.mlog2 = back.compiledMlog;
+        rt.mlogSame = rt.mlog1 != null && rt.mlog1.equals(rt.mlog2);
+        return rt;
+    }
+
     private static void assertTrue(boolean cond, String msg){
         if(!cond) throw new AssertionError(msg);
     }
@@ -646,7 +780,8 @@ public final class TsEditorSelfTest{
                     && fres.sugarCode.contains("forbegin __lsi_iterlinks_0 0 1 lessThan @links")
                     && fres.sugarCode.contains("getlink link __lsi_iterlinks_0")
                     && fres.sugarCode.contains("ifbegin link strictEqual null")
-                    && fres.sugarCode.contains("notEqual @switch")
+                    && fres.sugarCode.contains("expr \"link.@type != @switch\"")
+                    && !fres.sugarCode.contains("_t0")
                     && fres.sugarCode.contains("print link"),
                 "filtered iterlinks[" + i + "] malformed: " + fres.sugarCode);
             for(SugarCompiler.FuncMode mode : SugarCompiler.FuncMode.values()){
@@ -1540,13 +1675,16 @@ public final class TsEditorSelfTest{
         assertTrue("铍".equals(TsZhGloss.lookup(new TsCompletionItem("@beryllium", "@beryllium", "", "", "", TsCompletionItem.Kind.CONSTANT, 0, 0, 0))),
             "@beryllium must resolve to '铍'");
 
-        // 5. Math.abs(a-b) must not emit cardMarker on multi-line ExprCompiler output (no duplicate _tmp0 = a - b)
+        // 5. Math.abs(a-b) is a multi-line chain: it takes the chain marker (never the single-line
+        // card marker) and the op lines stay unique (no duplicate _tmp0 = a - b).
         {
             TsToSugar.Result mathSubRes = TsBridge.tsToSugar("a = Math.abs(a-b)\n", aCtx);
             assertTrue(mathSubRes.sugarCode.contains("op sub _0 a b"), "Expected op sub _0 a b, got:\n" + mathSubRes.sugarCode);
             assertTrue(mathSubRes.sugarCode.contains("op abs a _0 0"), "Expected op abs a _0 0, got:\n" + mathSubRes.sugarCode);
-            assertTrue(!mathSubRes.sugarCode.contains("# @ls-expr-card"),
-                "Multi-line Math.abs(a-b) must not emit # @ls-expr-card marker, got:\n" + mathSubRes.sugarCode);
+            assertTrue(!mathSubRes.sugarCode.contains("# @ls-expr-card "),
+                "Multi-line Math.abs(a-b) must not emit the single-line card marker, got:\n" + mathSubRes.sugarCode);
+            assertTrue(mathSubRes.sugarCode.contains(logicsugar.assist.expr.ExprStatement.chainMarkerPrefix + "a \"abs(a - b)\""),
+                "Multi-line Math.abs(a-b) must emit the chain marker, got:\n" + mathSubRes.sugarCode);
             int subCount = 0;
             for(String ln : mathSubRes.sugarCode.split("\n")){
                 if(ln.trim().equals("op sub _0 a b")) subCount++;

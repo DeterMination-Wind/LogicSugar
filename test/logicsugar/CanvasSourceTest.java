@@ -62,6 +62,20 @@ public final class CanvasSourceTest{
             "cardLines() must validate function names exactly like the editor and the save pre-check");
         int uses = haystack.split("cardLines\\(exprStmt", -1).length - 1;
         check(uses >= 1, "unfoldAll() must keep using the shared cardLines() decision");
+
+        // Blocks -> Code View must read the card-preserving source text, never the unfolded processor
+        // product text (which would turn multi-line Expr cards into _tmp0 temporary variables).
+        String dialog = SourceNails.readSource("src/mindustry/logic/SugarLogicDialog.java");
+        String switchCode = withoutComments(SourceNails.methodBody(dialog, "public void switchToCodeMode(){"));
+        check(switchCode.contains("saveSourceText()"),
+            "switchToCodeMode() must feed SugarToTs from the card-preserving source text");
+        check(!switchCode.contains("String sugar = canvas.save()"),
+            "switchToCodeMode() must not use canvas.save(): that unfolds expression cards into raw op chains");
+        String cycle = withoutComments(SourceNails.methodBody(dialog, "public void cycleCodeLanguage(){"));
+        check(cycle.contains("saveSourceText()"),
+            "cycleCodeLanguage() must also use the card-preserving source text when unchanged");
+        check(!cycle.contains("String sugar = canvas.save()"),
+            "cycleCodeLanguage() must not use canvas.save()");
     }
 
     /**

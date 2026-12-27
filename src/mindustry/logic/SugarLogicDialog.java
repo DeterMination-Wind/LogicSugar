@@ -2426,7 +2426,7 @@ public class SugarLogicDialog extends LogicDialog{
                 showingOriginal = false;
                 loadCanvasPreservingLabels(recoveredSugar);
             }
-            String sugar = canvas.save();
+            String sugar = canvas instanceof SugarCanvas sc ? sc.saveSourceText() : canvas.save();
             CodeLanguage lang = LogicSugarSettings.codeStyle();
             SugarToTs.EmitResult emitted = TsBridge.sugarToCode(sugar, editingPrivileged, lang, tsLabelNames.get(tsDraftKey()));
             lastCodeSourceMap = emitted.sourceMap;
@@ -2637,7 +2637,7 @@ public class SugarLogicDialog extends LogicDialog{
         tsCodeView.hidePopup();
         // Convert current code via Sugar IR to the new language style if valid
         if(!tsCodeView.isDirty()){
-            String sugar = canvas.save();
+            String sugar = canvas instanceof SugarCanvas sc ? sc.saveSourceText() : canvas.save();
             LogicSugarSettings.setCodeStyle(next);
             tsCodeView.setLanguage(next);
             tsTopBar.updateLanguage(next);

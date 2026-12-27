@@ -157,6 +157,13 @@ public final class TsExprBridge{
         if(sugarExpr == null) return "0";
         String s = sugarExpr.trim();
         if(s.isEmpty()) return "0";
+        // AST path: re-emit with TS/C operator precedence so Sugar's tighter `&`/`xor` never lose
+        // parentheses (`(flags & bit) != 0` must not become `flags&bit!=0`, which TS reads as
+        // `flags & (bit != 0)`). Also converts ^ -> **, xor -> ^, // -> Math.floor(...),
+        // %% -> Math.emod(...), .@prop -> .prop and strips backtick-quoted hyphenated identifiers.
+        String code = logicsugar.assist.expr.ExprCompiler.formatCodeExpression(s);
+        if(code != null) return code;
+        // Fallback for expressions the ExprCompiler parser does not accept: textual conversion.
         // Convert LogicSugar '//' (integer division) -> Math.floor(a / b) or leave readable,
         // '^' (power in ExprCompiler) -> '**', 'xor' -> '^', '.@prop' -> '.prop'
         StringBuilder out = new StringBuilder(s.length() + 8);

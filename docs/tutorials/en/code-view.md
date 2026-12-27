@@ -19,6 +19,8 @@ Open any logic processor and look at the top-left segmented toggle (`[Blocks | C
 
 > Tip: For anything over 20 lines or heavy formula editing, **prefer** Code View; when learning an unfamiliar declaration card, drop it in Blocks Mode first and flip to Code View to see its exact textual shape.
 
+> **Expressions and temporary variables**: Multi-instruction expressions written in Code View—such as `enable = (flags & bit) != 0`, `x = a || b`, a complex ternary `x = a > 0 ? b + 1 : c - 1`, an `if (u.health > 0)` condition, or `return (flags & bit) != 0`—round-trip as Expr expression cards, `expr`-mode conditions, or Return expressions. Switching to Blocks and back keeps the original expression instead of expanding it into `_tmp0` / `_t0` temporaries, and `if` conditions are no longer lowered into a `_t0` temp with a vanilla op comparison. Temporaries only appear where the expression language has no direct form (for example a `print(a + b)` argument, `u.within(...)`, or `items.get(...)`). When Blocks are rendered back to Code View, Sugar expressions are re-emitted with TS/C/Python operator precedence and parentheses where needed (so the card text `flags&bit!=0` displays as `(flags & bit) != 0`), preventing the `&` vs `!=` precedence difference from changing semantics.
+
 ## Side-by-Side: TypeScript, C++, and Python
 
 Here is the same runnable program—featuring a `const`, a helper function, a `for` loop, a ternary `?:` check, `printfmt`, unit control, and drawing—in all three styles.

@@ -81,14 +81,50 @@ public final class ExprTextImport{
 
     private ExprTextImport(){}
 
+    /** 多行链折回提示：{@code endStatement} 是链尾语句在解析后语句列表里的 0 基下标。 */
+    public static final class Hint{
+        private final int endStatement;
+        private final String dest;
+        private final String expr;
+
+        Hint(int endStatement, String dest, String expr){
+            this.endStatement = endStatement;
+            this.dest = dest;
+            this.expr = expr;
+        }
+
+        public int endStatement(){
+            return endStatement;
+        }
+
+        public String dest(){
+            return dest;
+        }
+
+        public String expr(){
+            return expr;
+        }
+    }
+
     /** 一次文本导入的解析结果：替换后的文本（或原文本）＋ 哨兵到 (dest, expr) 的映射。 */
     public static final class Plan{
         private final String text;
         private final Map<String, Assignment> assignments;
+        private final List<Hint> hints;
 
         private Plan(String text, Map<String, Assignment> assignments){
+            this(text, assignments, Collections.emptyList());
+        }
+
+        private Plan(String text, Map<String, Assignment> assignments, List<Hint> hints){
             this.text = text;
             this.assignments = assignments;
+            this.hints = hints;
+        }
+
+        /** {@code # @ls-expr-card-chain} 标记给出的多行链折回提示（按文本顺序）。 */
+        public java.util.List<Hint> hints(){
+            return Collections.unmodifiableList(hints);
         }
 
         /** 交给 {@code LCanvas.load} 的文本；没有任何匹配时与输入逐字节相同。 */
@@ -150,7 +186,8 @@ public final class ExprTextImport{
      * 注释，一对一替换，语句条数依旧不变。</p>
      */
     public static Plan plan(String asm){
-        boolean marked = asm != null && asm.contains(ExprStatement.cardMarkerPrefix);
+        boolean marked = asm != null && (asm.contains(ExprStatement.cardMarkerPrefix)
+            || asm.contains(ExprStatement.chainMarkerPrefix));
         if(asm == null || asm.isEmpty() || (!marked && asm.indexOf('=') < 0) || asm.contains(sentinelPrefix)){
             return new Plan(asm == null ? "" : asm, Collections.emptyMap());
         }
@@ -158,9 +195,22 @@ public final class ExprTextImport{
         String text = asm.replace("\r\n", "\n");
         String[] lines = text.split("\n", -1);
         Map<String, Assignment> found = new LinkedHashMap<>();
+        List<Hint> hints = new ArrayList<>();
         // 最近一条「代码行」的下标：标记写在卡片展开行的下一行，据此认领属于它的那一行
         int lastCodeLine = -1;
+        // 到目前为止的语句条数（与 LParser 口径一致：非空、非注释、非裸标签）
+        int statementCount = 0;
         for(int i = 0; i < lines.length; i++){
+            Assignment chain = parseMarker(lines[i], ExprStatement.chainMarkerPrefix);
+            if(chain != null){
+                // 多行链标记：不改写文本（链的每一行都还是独立语句），只记下链尾语句下标，
+                // 由 foldAll 在逐行匹配通过后把整条链折回同一张 ExprStatement。
+                if(lastCodeLine >= 0 && statementCount > 0 && !lines[lastCodeLine].trim().endsWith(":")){
+                    hints.add(new Hint(statementCount - 1, chain.dest(), chain.expr()));
+                }
+                lastCodeLine = -1;
+                continue;
+            }
             Assignment marker = parseCardMarker(lines[i]);
             if(marker != null){
                 // 认领紧邻上面的那一行；标签行（`foo:`）绝不认领——标记只跟在卡片展开行之后，
@@ -175,6 +225,7 @@ public final class ExprTextImport{
             }
             String trimmed = lines[i].trim();
             if(trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+            if(isStatementLine(trimmed)) statementCount++;
 
             Assignment assignment = parseAssignment(lines[i]);
             if(assignment == null){
@@ -188,8 +239,20 @@ public final class ExprTextImport{
         }
 
         // 没有匹配时返回原文本（不做 \r\n 归一化），保证既有路径零差异。
-        if(found.isEmpty()) return new Plan(asm, Collections.emptyMap());
-        return new Plan(String.join("\n", lines), found);
+        if(found.isEmpty()) return new Plan(asm, Collections.emptyMap(), hints);
+        return new Plan(String.join("\n", lines), found, hints);
+    }
+
+    /** 与 LParser 同口径：非空、非注释、非裸标签行才是一条语句。 */
+    private static boolean isStatementLine(String trimmed){
+        if(trimmed.isEmpty() || trimmed.startsWith("#")) return false;
+        return !(trimmed.endsWith(":") && trimmed.indexOf(' ') < 0 && trimmed.indexOf('\t') < 0);
+    }
+
+    /** {@code # @ls-expr-card-chain <dest> "<expr>"} 多行链提示标记。 */
+    public static String chainMarker(String dest, String expr){
+        return ExprStatement.chainMarkerPrefix + (dest == null ? "" : dest) + " \""
+            + SugarStatements.escapeQuoted(expr == null ? "" : expr) + "\"";
     }
 
     /**
@@ -197,9 +260,13 @@ public final class ExprTextImport{
      * 格式：{@code # @ls-expr-card <dest> "<转义后的表达式>"}（dest 为空时直接以引号开头）。
      */
     private static Assignment parseCardMarker(String line){
+        return parseMarker(line, ExprStatement.cardMarkerPrefix);
+    }
+
+    private static Assignment parseMarker(String line, String prefix){
         String code = line.trim();
-        if(!code.startsWith(ExprStatement.cardMarkerPrefix)) return null;
-        String rest = code.substring(ExprStatement.cardMarkerPrefix.length()).trim();
+        if(!code.startsWith(prefix)) return null;
+        String rest = code.substring(prefix.length()).trim();
         if(rest.isEmpty()) return null;
 
         String dest = "";

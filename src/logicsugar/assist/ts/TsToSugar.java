@@ -421,9 +421,15 @@ public final class TsToSugar{
             if(ret.value == null){
                 emitLine(ret.line, "return \"\"");
             }else{
-                TsAst.Expr hoisted = hoistForExprCompiler(ret.value, ret.line);
-                String exprText = TsExprBridge.toSugarExpr(hoisted);
-                emitLine(ret.line, "return " + TsExprBridge.quoteMlog(exprText));
+                // The Return card stores a full expression; keep it verbatim whenever ExprCompiler
+                // can parse it, and only hoist what the expression language cannot express (e.g.
+                // Java-source methods such as u.within(...) / items.get(...)).
+                String directExpr = compilesAsExpr(ret.value) ? TsExprBridge.toSugarExpr(ret.value) : null;
+                if(directExpr == null){
+                    TsAst.Expr hoisted = hoistForExprCompiler(ret.value, ret.line);
+                    directExpr = TsExprBridge.toSugarExpr(hoisted);
+                }
+                emitLine(ret.line, "return " + TsExprBridge.quoteMlog(directExpr));
             }
             return;
         }
@@ -584,12 +590,21 @@ public final class TsToSugar{
         if(cond == null || cond instanceof TsAst.MissingExpr){
             return "true notEqual false";
         }
+        // Keep the If card in expression mode whenever the condition is a valid Sugar expression
+        // (sensor/member/call comparisons, calls, methods): hoisting into a `_t0` temp + vanilla
+        // op comparison loses the source expression and makes Code View show a temporary variable.
         if(cond instanceof TsAst.UnaryExpr ue && ue.opKind == TsTokenBuffer.BANG
             && (ue.operand instanceof TsAst.CallExpr || ue.operand instanceof TsAst.MemberExpr)){
+            if(compilesAsExpr(cond)){
+                return "expr " + TsExprBridge.quoteMlog(TsExprBridge.toSugarExpr(cond));
+            }
             String v = operand(ue.operand, cond.line);
             return v + " equal 0";
         }
         if(cond instanceof TsAst.CallExpr || cond instanceof TsAst.MemberExpr){
+            if(compilesAsExpr(cond)){
+                return "expr " + TsExprBridge.quoteMlog(TsExprBridge.toSugarExpr(cond));
+            }
             String v = operand(cond, cond.line);
             return v + " notEqual 0";
         }
@@ -603,6 +618,9 @@ public final class TsToSugar{
                 }
                 if((b.left instanceof TsAst.CallExpr || b.left instanceof TsAst.MemberExpr)
                     || (b.right instanceof TsAst.CallExpr || b.right instanceof TsAst.MemberExpr)){
+                    if(compilesAsExpr(cond)){
+                        return "expr " + TsExprBridge.quoteMlog(TsExprBridge.toSugarExpr(cond));
+                    }
                     String l = operand(b.left, cond.line);
                     String r = operand(b.right, cond.line);
                     return l + " " + cop + " " + r;
@@ -613,6 +631,17 @@ public final class TsToSugar{
             return formatCondition(cond);
         }
         return formatCondition(hoistForExprCompiler(cond, cond.line));
+    }
+
+    /** True when TsExprBridge's Sugar rendering of this AST compiles with ExprCompiler as-is. */
+    private boolean compilesAsExpr(TsAst.Expr expr){
+        if(expr == null) return false;
+        try{
+            ExprCompiler.compile("_", TsExprBridge.toSugarExpr(expr), name -> true);
+            return true;
+        }catch(RuntimeException ex){
+            return false;
+        }
     }
 
     private static boolean containsContinue(TsAst.Stmt st){
@@ -882,10 +911,15 @@ public final class TsToSugar{
             for(ExprCompiler.Line line : compiled){
                 emitLine(tsLine, line.toText());
             }
-            // Only single-line compiled expressions take a self-describing card marker;
-            // multi-line expressions are folded back by ExprHook.foldAll (>= 2 lines).
-            if(compiled.size() == 1 && ExprTextImport.canWriteInline(targetVar, exprText)){
-                emitLine(tsLine, ExprTextImport.cardMarker(targetVar, exprText));
+            // Single-line cards take the self-describing card marker; multi-line chains take the
+            // chain marker so SugarCanvas.load can fold the exact source expression back into an
+            // Expr card (foldAll also handles plain op chains, but select chains need the hint).
+            if(compiled.size() == 1){
+                if(ExprTextImport.canWriteInline(targetVar, exprText)){
+                    emitLine(tsLine, ExprTextImport.cardMarker(targetVar, exprText));
+                }
+            }else if(compiled.size() > 1){
+                emitLine(tsLine, ExprTextImport.chainMarker(targetVar, exprText));
             }
         }catch(RuntimeException ex){
             diagnostics.add(TsDiagnostic.error(tsLine, rhs.column, rhs.endColumn,
