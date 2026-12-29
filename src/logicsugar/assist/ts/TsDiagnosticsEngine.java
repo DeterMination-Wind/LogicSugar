@@ -280,19 +280,23 @@ public final class TsDiagnosticsEngine{
     private static int extractTsLineFromCompilerError(String msg, TsSourceMap map){
         if(msg == null || map == null) return 1;
         String lower = msg.toLowerCase();
-        // SugarFunctions.error formats errors as "<block> at statement <0-based-index> <detail>."
-        int stmtIdx = lower.indexOf("at statement ");
-        if(stmtIdx >= 0){
-            int p = stmtIdx + 13;
-            int val = 0;
-            boolean any = false;
-            while(p < msg.length() && Character.isDigit(msg.charAt(p))){
-                val = val * 10 + (msg.charAt(p) - '0');
-                any = true;
-                p++;
-            }
-            if(any && val >= 0){
-                return map.tsLineForSugarIndex(val);
+        // SugarFunctions / SugarMultiThread format 0-based statement indices as:
+        // "at statement <idx>", "(outer statement <idx>)", or "(statement <idx>)".
+        String[] stmtMarkers = {"at statement ", "(outer statement ", "(statement "};
+        for(String marker : stmtMarkers){
+            int stmtIdx = lower.indexOf(marker);
+            if(stmtIdx >= 0){
+                int p = stmtIdx + marker.length();
+                int val = 0;
+                boolean any = false;
+                while(p < msg.length() && Character.isDigit(msg.charAt(p))){
+                    val = val * 10 + (msg.charAt(p) - '0');
+                    any = true;
+                    p++;
+                }
+                if(any && val >= 0){
+                    return map.tsLineForSugarIndex(val);
+                }
             }
         }
         // SugarCompiler often prefixes errors with "Line N:" or "line N" (1-based)

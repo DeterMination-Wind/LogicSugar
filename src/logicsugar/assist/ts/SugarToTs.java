@@ -1470,14 +1470,35 @@ public final class SugarToTs{
                 }
                 continue;
             }
+            if(c == '=' && i + 2 < len && cond.charAt(i + 1) == '=' && cond.charAt(i + 2) == '='){
+                sb.append("==");
+                i += 3;
+                continue;
+            }
+            if(c == '!' && i + 2 < len && cond.charAt(i + 1) == '=' && cond.charAt(i + 2) == '='){
+                sb.append("!=");
+                i += 3;
+                continue;
+            }
+            if(c == '!' && (i + 1 >= len || cond.charAt(i + 1) != '=')){
+                if(sb.length() > 0 && Character.isLetterOrDigit(sb.charAt(sb.length() - 1))) sb.append(' ');
+                sb.append("not ");
+                i++;
+                while(i < len && cond.charAt(i) == ' ') i++;
+                continue;
+            }
             if(c == '&' && i + 1 < len && cond.charAt(i + 1) == '&'){
-                sb.append(" and ");
+                if(sb.length() > 0 && sb.charAt(sb.length() - 1) != ' ') sb.append(' ');
+                sb.append("and");
                 i += 2;
+                if(i < len && cond.charAt(i) != ' ') sb.append(' ');
                 continue;
             }
             if(c == '|' && i + 1 < len && cond.charAt(i + 1) == '|'){
-                sb.append(" or ");
+                if(sb.length() > 0 && sb.charAt(sb.length() - 1) != ' ') sb.append(' ');
+                sb.append("or");
                 i += 2;
+                if(i < len && cond.charAt(i) != ' ') sb.append(' ');
                 continue;
             }
             if(Character.isLetter(c) || c == '_'){
@@ -1757,12 +1778,13 @@ public final class SugarToTs{
             }
         }
 
-        // Pass 2: unmarked multi-line op chains using compiler temp registers (_0, _1, ...)
+        // Pass 2: unmarked multi-line expr chains using compiler temp registers (_0, _1, ...)
         int i = 0;
         while(i < n){
             if(claimed[i]){ i++; continue; }
-            ExprCompiler.OpLine first = parseOpLine(stmtLines.get(i));
-            if(first == null || !ExprCompiler.isTemp(first.dest)){
+            ExprCompiler.Line first = parseFoldableLine(stmtLines.get(i));
+            String firstDest = foldableLineDest(first);
+            if(first == null || !ExprCompiler.isTemp(firstDest)){
                 i++;
                 continue;
             }
@@ -1773,14 +1795,16 @@ public final class SugarToTs{
             boolean validChain = false;
             while(j < n && !claimed[j]){
                 if(j > i && jumpTargets.contains(j)) break;
-                ExprCompiler.OpLine op = parseOpLine(stmtLines.get(j));
-                if(op == null) break;
-                ops.add(op);
-                if(ExprCompiler.isTemp(op.dest)){
-                    chainTemps.add(op.dest);
+                ExprCompiler.Line lineObj = parseFoldableLine(stmtLines.get(j));
+                if(lineObj == null) break;
+                String dest = foldableLineDest(lineObj);
+                if(dest == null) break;
+                ops.add(lineObj);
+                if(ExprCompiler.isTemp(dest)){
+                    chainTemps.add(dest);
                     j++;
                 }else{
-                    finalDest = op.dest;
+                    finalDest = dest;
                     validChain = ops.size() >= 2;
                     break;
                 }
@@ -1803,24 +1827,55 @@ public final class SugarToTs{
         return folded;
     }
 
-    private static ExprCompiler.OpLine parseOpLine(String line){
-        if(line == null || !line.startsWith("op ")) return null;
+    private static ExprCompiler.Line parseFoldableLine(String line){
+        if(line == null) return null;
         List<String> tok = tokenizeMlogLine(line);
-        if(tok.size() < 4 || !"op".equals(tok.get(0))) return null;
-        String opName = tok.get(1);
-        String dest = tok.get(2);
-        String a = tok.get(3);
-        String b = tok.size() >= 5 ? tok.get(4) : "0";
-        return new ExprCompiler.OpLine(opName, dest, a, b);
+        if(tok.isEmpty()) return null;
+        String head = tok.get(0);
+        if("op".equals(head) && tok.size() >= 4){
+            String opName = tok.get(1);
+            String dest = tok.get(2);
+            String a = tok.get(3);
+            String b = tok.size() >= 5 ? tok.get(4) : "0";
+            return new ExprCompiler.OpLine(opName, dest, a, b);
+        }
+        if("sensor".equals(head) && tok.size() >= 4){
+            return new ExprCompiler.SensorLine(tok.get(1), tok.get(2), tok.get(3));
+        }
+        if("read".equals(head) && tok.size() >= 4){
+            return new ExprCompiler.ReadLine(tok.get(1), tok.get(2), tok.get(3));
+        }
+        if("select".equals(head) && tok.size() >= 7){
+            return new ExprCompiler.SelectLine(tok.get(1), tok.get(2), tok.get(3), tok.get(4), tok.get(5), tok.get(6));
+        }
+        return null;
+    }
+
+    private static String foldableLineDest(ExprCompiler.Line line){
+        if(line instanceof ExprCompiler.OpLine op) return op.dest;
+        if(line instanceof ExprCompiler.SelectLine sel) return sel.result;
+        return null;
     }
 
     private static boolean hasExternalTempRead(List<String> stmtLines, int start, int end, Set<String> temps){
         if(temps.isEmpty()) return false;
-        for(int idx = 0; idx < stmtLines.size(); idx++){
-            if(idx >= start && idx <= end) continue;
+        Set<String> live = new HashSet<>(temps);
+        for(int idx = end + 1; idx < stmtLines.size() && !live.isEmpty(); idx++){
             List<String> tok = tokenizeMlogLine(stmtLines.get(idx));
+            if(tok.isEmpty()) continue;
+            String head = tok.get(0);
+            int writeIdx = -1;
+            if("op".equals(head) && tok.size() >= 3){
+                writeIdx = 2;
+            }else if(("set".equals(head) || "sensor".equals(head) || "read".equals(head) || "select".equals(head)) && tok.size() >= 2){
+                writeIdx = 1;
+            }
             for(int k = 1; k < tok.size(); k++){
-                if(temps.contains(tok.get(k))) return true;
+                if(k == writeIdx) continue;
+                if(live.contains(tok.get(k))) return true;
+            }
+            if(writeIdx >= 0){
+                live.remove(tok.get(writeIdx));
             }
         }
         return false;

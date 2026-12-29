@@ -54,7 +54,8 @@ public final class MobileUiRegressionTest{
         @Override public boolean isAvailable(){ return true; }
         @Override public void begin(MobileImeBridge.Client c){ beginCount++; lastClient = c; }
         @Override public void sync(MobileImeBridge.Client c){ syncCount++; lastClient = c; }
-        @Override public void end(MobileImeBridge.Client c){ endCount++; }
+        @Override public void end(MobileImeBridge.Client c){ endCount++; if(lastClient == c) lastClient = null; }
+        @Override public boolean isActiveClient(MobileImeBridge.Client c){ return c != null && lastClient == c && keyboardHeightPx > 0; }
         @Override public int getKeyboardHeightPx(){ return keyboardHeightPx; }
         @Override public long getLastKeyboardDismissMillis(){ return lastDismissMillis; }
         @Override public void dismissKeyboard(){ dismissCount++; keyboardHeightPx = 0; lastDismissMillis = System.currentTimeMillis(); }
@@ -79,6 +80,7 @@ public final class MobileUiRegressionTest{
             testFindReplaceBarPortraitFit();
             testUndoRedoCursorAndImeRetention(mockIme);
             testFindReplaceFieldFirstTapImeStability(mockIme);
+            testV671FindBarAndTopBarImeRetentionAndReleaseOnHide(mockIme);
         }finally{
             Vars.mobile = prevMobile;
             MobileImeBridge.setBackendForTest(null);
@@ -746,6 +748,114 @@ public final class MobileUiRegressionTest{
         assertTrue(mockIme.lastClient == replaceClient, "First tap on replaceField must keep replaceClient active");
         assertTrue(mockIme.endCount == prevEnd && mockIme.dismissCount == prevDismiss,
             "First tap on replaceField must NOT collapse IME");
+    }
+
+    private static void testV671FindBarAndTopBarImeRetentionAndReleaseOnHide(MockBackend mockIme) throws Exception{
+        Scene scene = createPortraitScene(412, 915);
+        mockIme.beginCount = 0;
+        mockIme.syncCount = 0;
+        mockIme.endCount = 0;
+        mockIme.dismissCount = 0;
+        mockIme.keyboardHeightPx = 300;
+        mockIme.lastClient = null;
+
+        TsCodeEditorView view = new TsCodeEditorView();
+        TsMobileEditorDialog dlg = new TsMobileEditorDialog(new TsMobileEditorDialog.Callbacks(){
+            @Override public void onBackToBlocks(){}
+            @Override public void onSaveAndClose(){}
+            @Override public void onToggleDiagnostics(){}
+            @Override public void onFormatCode(){}
+            @Override public void onPreviewMlog(){}
+            @Override public void onCycleLanguage(){}
+            @Override public void onToggleFind(){}
+            @Override public void onToggleGuide(){}
+            @Override public void onUndo(){ view.undo(); }
+            @Override public void onRedo(){ view.redo(); }
+            @Override public void onAdjustLineSpacing(int delta){}
+            @Override public int getLineSpacingPercent(){ return 120; }
+        });
+        dlg.attachEditor(view);
+        dlg.setBounds(0f, 0f, 412f, 915f);
+        scene.add(dlg);
+        view.loadCode("let foo = 1;\nlet bar = foo;", false);
+        dlg.validate();
+        view.validate();
+
+        Field codeAreaF = TsCodeEditorView.class.getDeclaredField("codeArea");
+        codeAreaF.setAccessible(true);
+        CodeTextArea codeArea = (CodeTextArea)codeAreaF.get(view);
+
+        Field findFieldF = TsCodeEditorView.class.getDeclaredField("findField");
+        findFieldF.setAccessible(true);
+        TextField findField = (TextField)findFieldF.get(view);
+
+        Field replaceFieldF = TsCodeEditorView.class.getDeclaredField("replaceField");
+        replaceFieldF.setAccessible(true);
+        TextField replaceField = (TextField)replaceFieldF.get(view);
+
+        Field findBarF = TsCodeEditorView.class.getDeclaredField("findBar");
+        findBarF.setAccessible(true);
+        arc.scene.ui.layout.Table findBar = (arc.scene.ui.layout.Table)findBarF.get(view);
+
+        // 1. Top-bar in-place buttons (codeLangBtn, codeDiagBtn) must keep codeArea IME alive
+        scene.setKeyboardFocus(codeArea);
+        MobileImeBridge.get().begin(codeArea);
+        mockIme.endCount = 0;
+        Element langBtn = dlg.find("codeLangBtn");
+        Element diagBtn = dlg.find("codeDiagBtn");
+        assertTrue(langBtn != null && diagBtn != null, "codeLangBtn and codeDiagBtn must be tagged");
+        scene.setKeyboardFocus(langBtn);
+        assertTrue(mockIme.endCount == 0 && scene.getKeyboardFocus() == codeArea,
+            "Tapping codeLangBtn must cancel focus loss & keep codeArea IME alive");
+        scene.setKeyboardFocus(diagBtn);
+        assertTrue(mockIme.endCount == 0 && scene.getKeyboardFocus() == codeArea,
+            "Tapping codeDiagBtn must cancel focus loss & keep codeArea IME alive");
+
+        // 2. openReplaceBar() with non-empty findField must call begin() ONCE (not twice!)
+        findField.setText("foo");
+        mockIme.beginCount = 0;
+        mockIme.endCount = 0;
+        view.openReplaceBar();
+        view.validate();
+        assertTrue(scene.getKeyboardFocus() == replaceField, "openReplaceBar must focus replaceField");
+        assertTrue(mockIme.beginCount == 1, "openReplaceBar must call begin() exactly once, got " + mockIme.beginCount);
+
+        // 3. Re-tapping already-focused replaceField calls sync() instead of begin()
+        mockIme.beginCount = 0;
+        mockIme.syncCount = 0;
+        Vec2 repPos = replaceField.localToStageCoordinates(new Vec2(replaceField.getWidth() * 0.5f, replaceField.getHeight() * 0.5f));
+        simulateSceneTap(scene, repPos.x, repPos.y);
+        assertTrue(mockIme.beginCount == 0 && mockIme.syncCount >= 1,
+            "Re-tapping already-active replaceField must call sync() instead of begin() (begin=" + mockIme.beginCount + ", sync=" + mockIme.syncCount + ")");
+
+        // 4. Simulated focus-clear over a findBar button must cancel focus loss & keep IME alive
+        mockIme.endCount = 0;
+        Element anyFindBtn = null;
+        for(Element c : findBar.getChildren()){
+            if(c instanceof arc.scene.Group g){
+                for(Element sub : g.getChildren()){
+                    if(sub instanceof arc.scene.ui.Button){ anyFindBtn = sub; break; }
+                }
+            }
+            if(anyFindBtn != null) break;
+        }
+        assertTrue(anyFindBtn != null, "findBar must contain action buttons");
+        // FocusListener checks event.relatedActor or hoverElement; set keyboardFocus to anyFindBtn to simulate non-TextField touch
+        scene.setKeyboardFocus(anyFindBtn);
+        assertTrue(mockIme.endCount == 0, "Focusing findBar accessory button must NOT call MobileImeBridge.end(), got " + mockIme.endCount);
+        assertTrue(scene.getKeyboardFocus() == replaceField, "Focus loss to findBar button must be cancelled");
+
+        // 5. closeFindBar() must keep codeArea IME alive by calling begin(codeArea)
+        mockIme.beginCount = 0;
+        view.closeFindBar();
+        assertTrue(scene.getKeyboardFocus() == codeArea, "closeFindBar must focus codeArea");
+        assertTrue(mockIme.beginCount >= 1 && mockIme.lastClient == codeArea,
+            "closeFindBar must hand IME back to codeArea via begin(codeArea)");
+
+        // 6. releaseOnHide() must NOT flip dirty back to true
+        view.loadCode("let x = 1;", false);
+        view.releaseOnHide();
+        assertTrue(!view.isDirty(), "releaseOnHide() must leave isDirty() == false");
     }
 
     private static boolean isLabelWrapped(arc.scene.ui.Label lbl){

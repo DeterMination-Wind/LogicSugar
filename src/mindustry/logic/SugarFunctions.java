@@ -244,6 +244,8 @@ public final class SugarFunctions{
         public final List<String> params = new ArrayList<>();
         /** Body statements; indices are body-relative, jumps to the function end use {@link #exitTarget}. */
         public Seq<LStatement> body = new Seq<>();
+        /** 0-based start index of {@link #body} in the unstripped program (or -1 for library functions). */
+        public int bodyStartIndex = -1;
         /** Function-local names (library functions only): original -> mangled. */
         public final Map<String, String> mangle = new HashMap<>();
         /** Resolved callee names (local or library). */
@@ -288,6 +290,8 @@ public final class SugarFunctions{
         public final LibraryIndex library;
         /** Main program statements with function definitions removed and indices remapped. */
         public Seq<LStatement> main = new Seq<>();
+        /** Maps each index in {@link #main} back to its 0-based index in the unstripped statement list. */
+        public int[] mainOrigIndices;
         /** Resolved callee names of the main program. */
         public final List<String> mainCalls = new ArrayList<>();
         /** Names reachable from the main program (transitive closure). */
@@ -393,6 +397,7 @@ public final class SugarFunctions{
         for(int i = 0; i < n; i++){
             if(endOf[i] < 0) continue;
             Function function = buildFunction(statements, i, endOf[i], false);
+            function.bodyStartIndex = i + 1;
             if(set.functions.containsKey(function.name)){
                 throw error("funcdef", i, "duplicate function name '" + function.name + "'");
             }
@@ -416,12 +421,13 @@ public final class SugarFunctions{
         }
         for(Function function : set.functions.values()){
             for(int i = 0; i < function.body.size; i++){
+                int origIdx = function.bodyStartIndex >= 0 ? function.bodyStartIndex + i : i;
                 LStatement statement = function.body.get(i);
                 if(statement instanceof FuncCallStatement call){
-                    resolveCall(call, function, set, i);
-                    resolveStatementExprCalls(call, function, set, i);
+                    resolveCall(call, function, set, origIdx);
+                    resolveStatementExprCalls(call, function, set, origIdx);
                 }else{
-                    resolveStatementExprCalls(statement, function, set, i);
+                    resolveStatementExprCalls(statement, function, set, origIdx);
                 }
             }
         }
@@ -466,11 +472,14 @@ public final class SugarFunctions{
         // --- 8. visible main list: strip definitions, remap indices ------------------------
         int[] visibleIndex = new int[n];
         Arrays.fill(visibleIndex, -1);
+        int[] mainOrigTmp = new int[n];
         for(int i = 0; i < n; i++){
             if(ownerBody[i] >= 0 || endOf[i] >= 0 || beginOf[i] >= 0) continue;
             visibleIndex[i] = set.main.size;
+            mainOrigTmp[set.main.size] = i;
             set.main.add(statements.get(i));
         }
+        set.mainOrigIndices = Arrays.copyOf(mainOrigTmp, set.main.size);
         for(int i = 0; i < n; i++){
             if(visibleIndex[i] < 0) continue;
             LStatement statement = statements.get(i);
@@ -1928,22 +1937,36 @@ public final class SugarFunctions{
         boolean[] statementLabels = statementLabels(statements, breakOwner);
         String[] optimizedOperations = optimizeOperations(statements, statementLabels);
 
+        int[] origMap = null;
+        int origOffset = 0;
+        if(funcName == null && functions != null && statements == functions.main && functions.mainOrigIndices != null){
+            origMap = functions.mainOrigIndices;
+        }else if(funcName != null && functions != null){
+            Function ownerFn = functions.resolve(funcName);
+            if(ownerFn != null && !ownerFn.library && statements == ownerFn.body && ownerFn.bodyStartIndex >= 0){
+                origOffset = ownerFn.bodyStartIndex;
+            }
+        }
+
         boolean[] ifBad = ifChainViolations(statements, ifOwner);
         for(int i = 0; i < statements.size; i++){
             if(ifBad[i]){
+                int origIdx = origMap != null && i < origMap.length ? origMap[i] : (origOffset + i);
                 LStatement statement = statements.get(i);
-                throw error(statement instanceof ElseStatement ? "else" : "elif", i,
+                throw error(statement instanceof ElseStatement ? "else" : "elif", origIdx,
                     "appears after else (or is a duplicate else) in the same if chain");
             }
         }
         boolean[] defaultBad = defaultViolations(statements, switchOwner);
         for(int i = 0; i < statements.size; i++){
             if(defaultBad[i]){
-                throw error("default", i, "is outside a switch or is a second default of the same switch");
+                int origIdx = origMap != null && i < origMap.length ? origMap[i] : (origOffset + i);
+                throw error("default", origIdx, "is outside a switch or is a second default of the same switch");
             }
         }
 
         for(int i = 0; i < statements.size; i++){
+            final int origIdx = origMap != null && i < origMap.length ? origMap[i] : (origOffset + i);
             if(statementLabels[i]) out.append(label(prefix, "stmt_", i)).append(":\n");
             if(optimizedOperations[i] != null){
                 out.append(optimizedOperations[i]);
@@ -1951,6 +1974,7 @@ public final class SugarFunctions{
             }
             LStatement statement = statements.get(i);
 
+            try{
             if(statement instanceof UnitBindStatement bind){
                 emitUnitBind(bind, prefix, i, out);
             }else if(statement instanceof UnitNextStatement next){
@@ -2195,13 +2219,13 @@ public final class SugarFunctions{
                     emitDataCall(call, prefix, functions, mode, out, ids, strategy, assertEmit);
                 }catch(IllegalArgumentException e){
                     if(e.getMessage() != null && e.getMessage().contains("at statement ")) throw e;
-                    throw error("datacall", i, e.getMessage());
+                    throw error("datacall", origIdx, e.getMessage());
                 }
             }else if(statement instanceof ReturnStatement){
-                if(funcName == null) throw error("return", i, "is outside a function");
+                if(funcName == null) throw error("return", origIdx, "is outside a function");
                 emitReturn((ReturnStatement)statement, prefix, mode, out, funcName, functions, ids, strategy, assertEmit);
             }else if(statement instanceof FuncDefStatement){
-                throw error("funcdef", i, "cannot be lowered; function definitions are expanded at call sites");
+                throw error("funcdef", origIdx, "cannot be lowered; function definitions are expanded at call sites");
             }else if(statement instanceof SugarStatements.ArrayStatement){
                 // 数组声明卡是纯编译期元数据：不产出任何 mlog 行（产物保持纯原版指令，
                 // 无 LogicSugar 的 customParsers 的客户端也能解析）。注册表元数据已由
@@ -2227,10 +2251,11 @@ public final class SugarFunctions{
                 String dst = upop.usesResult() && upop.result != null && !upop.result.trim().isEmpty() ? upop.result.trim() : "~";
                 try{
                     if(!logicsugar.assist.expr.UnitPoolRegistry.tryEmitDataCall(upop.op, dst, upArgs, out)){
-                        throw error("unitpoolop", i, "unknown unitpool '" + upop.pool + "'");
+                        throw error("unitpoolop", origIdx, "unknown unitpool '" + upop.pool + "'");
                     }
                 }catch(IllegalArgumentException e){
-                    throw error("unitpoolop", i, e.getMessage());
+                    if(e.getMessage() != null && e.getMessage().contains("at statement ")) throw e;
+                    throw error("unitpoolop", origIdx, e.getMessage());
                 }
             }else if(statement instanceof SugarStatements.WorkersStatement
                 || statement instanceof SugarStatements.SharedStatement){
@@ -2255,7 +2280,8 @@ public final class SugarFunctions{
                 try{
                     emitPrintFmt(fmt, prefix, functions, mode, out, ids, strategy, assertEmit);
                 }catch(Exception e){
-                    throw error("printfmt", i, e.getMessage());
+                    if(e instanceof IllegalArgumentException && e.getMessage() != null && e.getMessage().contains("at statement ")) throw (IllegalArgumentException)e;
+                    throw error("printfmt", origIdx, e.getMessage());
                 }
             }else if(statement instanceof ReadStatement read && SpanAccess.isSpan(read.target)){
                 SpanAccess.appendRead(out, read.output, read.target, read.address);
@@ -2283,6 +2309,10 @@ public final class SugarFunctions{
             }else{
                 statement.write(out);
                 out.append('\n');
+            }
+            }catch(IllegalArgumentException e){
+                if(e.getMessage() != null && e.getMessage().contains("at statement ")) throw e;
+                throw error(statement.getClass().getSimpleName(), origIdx, e.getMessage());
             }
         }
         // 收尾标签属于"块结束之前的那段结构"，不是编译器凭空产生的指令，所以先打完它：

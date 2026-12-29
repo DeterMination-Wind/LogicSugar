@@ -288,7 +288,10 @@ public final class TsLexer{
                     break;
                 case '?': out.addToken(TsTokenBuffer.QUESTION, start, ++i); break;
                 case '~': out.addToken(TsTokenBuffer.TILDE, start, ++i); break;
-                case '^': out.addToken(TsTokenBuffer.CARET, start, ++i); break;
+                case '^':
+                    if(next == '='){ i += 2; out.addToken(TsTokenBuffer.CARET_ASSIGN, start, i); }
+                    else{ out.addToken(TsTokenBuffer.CARET, start, ++i); }
+                    break;
                 case '=':
                     if(next == '=' && next2 == '='){ i += 3; out.addToken(TsTokenBuffer.STRICT_EQ, start, i); }
                     else if(next == '='){ i += 2; out.addToken(TsTokenBuffer.EQ, start, i); }
@@ -302,12 +305,14 @@ public final class TsLexer{
                     break;
                 case '<':
                     if(next == '='){ i += 2; out.addToken(TsTokenBuffer.LTE, start, i); }
+                    else if(next == '<' && next2 == '='){ i += 3; out.addToken(TsTokenBuffer.SHL_ASSIGN, start, i); }
                     else if(next == '<'){ i += 2; out.addToken(TsTokenBuffer.SHL, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.LT, start, i); }
                     break;
                 case '>':
                     if(next == '='){ i += 2; out.addToken(TsTokenBuffer.GTE, start, i); }
                     else if(next == '>' && next2 == '>'){ i += 3; out.addToken(TsTokenBuffer.USHR, start, i); }
+                    else if(next == '>' && next2 == '='){ i += 3; out.addToken(TsTokenBuffer.SHR_ASSIGN, start, i); }
                     else if(next == '>'){ i += 2; out.addToken(TsTokenBuffer.SHR, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.GT, start, i); }
                     break;
@@ -323,7 +328,8 @@ public final class TsLexer{
                     else{ i++; out.addToken(TsTokenBuffer.MINUS, start, i); }
                     break;
                 case '*':
-                    if(next == '*'){ i += 2; out.addToken(TsTokenBuffer.POW, start, i); }
+                    if(next == '*' && next2 == '='){ i += 3; out.addToken(TsTokenBuffer.POW_ASSIGN, start, i); }
+                    else if(next == '*'){ i += 2; out.addToken(TsTokenBuffer.POW, start, i); }
                     else if(next == '='){ i += 2; out.addToken(TsTokenBuffer.STAR_ASSIGN, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.STAR, start, i); }
                     break;
@@ -339,10 +345,12 @@ public final class TsLexer{
                     break;
                 case '&':
                     if(next == '&'){ i += 2; out.addToken(TsTokenBuffer.AND_AND, start, i); }
+                    else if(next == '='){ i += 2; out.addToken(TsTokenBuffer.AMP_ASSIGN, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.AMP, start, i); }
                     break;
                 case '|':
                     if(next == '|'){ i += 2; out.addToken(TsTokenBuffer.OR_OR, start, i); }
+                    else if(next == '='){ i += 2; out.addToken(TsTokenBuffer.PIPE_ASSIGN, start, i); }
                     else{ i++; out.addToken(TsTokenBuffer.PIPE, start, i); }
                     break;
                 default:

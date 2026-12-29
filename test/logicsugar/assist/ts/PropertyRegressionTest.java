@@ -110,6 +110,10 @@ public final class PropertyRegressionTest{
         prop28UndoRedoCursorEndOfEdit(rng);
         prop29MultiOperandExprNoTempLeakInCodeView(rng);
         prop30UnknownUnitPoolReportsExactLine(rng);
+        prop31MultipleUnmarkedExprChainsFoldWithoutTempLeak(rng);
+        prop32CompoundBitwiseAndPowAssignments(rng);
+        prop33PythonCondUnaryBangAndStrictEq();
+        prop34DiagnosticsExactLineWithFuncDefAndMultiThread(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -1993,5 +1997,138 @@ public final class PropertyRegressionTest{
 
     private static void assertTrue(boolean cond, String msg){
         if(!cond) throw new AssertionError(msg);
+    }
+
+    private static void prop31MultipleUnmarkedExprChainsFoldWithoutTempLeak(Random rng){
+        String[] lhsVars = {"a", "b", "c", "d"};
+        String[] srcVars = {"@thisx", "x", "y", "z"};
+        for(int t = 0; t < 15; t++){
+            int count = 2 + rng.nextInt(3);
+            StringBuilder mlog = new StringBuilder();
+            for(int k = 0; k < count; k++){
+                String v = srcVars[(t + k) % srcVars.length];
+                int m = 2 + rng.nextInt(7);
+                int add = 1 + rng.nextInt(9);
+                mlog.append("op mul _0 ").append(v).append(' ').append(m).append('\n');
+                mlog.append("op add ").append(lhsVars[k]).append(" _0 ").append(add).append('\n');
+            }
+            for(CodeLanguage lang : new CodeLanguage[]{CodeLanguage.TS, CodeLanguage.PYTHON}){
+                String code = SugarToTs.emit(mlog.toString(), false, lang).tsCode;
+                assertTrue(!code.contains("_tmp0") && !code.contains("_tmp1"),
+                    "prop31: multiple unmarked chains leaked temp in " + lang + ":\n" + code);
+                for(int k = 0; k < count; k++){
+                    assertTrue(code.contains(lhsVars[k] + " ="),
+                        "prop31: missing folded target " + lhsVars[k] + " in " + lang + ":\n" + code);
+                }
+                totalChecks++;
+            }
+        }
+        String sensorChain = "sensor _0 @unit @x\nop mul _1 _0 2\nop add res _1 1\n";
+        String sensorCode = SugarToTs.emit(sensorChain, false, CodeLanguage.TS).tsCode;
+        assertTrue(!sensorCode.contains("_tmp0") && !sensorCode.contains("_tmp1"),
+            "prop31: unmarked sensor chain leaked temp:\n" + sensorCode);
+        totalChecks++;
+    }
+
+    private static void prop32CompoundBitwiseAndPowAssignments(Random rng){
+        String[][] ops = {
+            {"**=", "pow"},
+            {"&=", "and"},
+            {"|=", "or"},
+            {"^=", "xor"},
+            {"<<=", "shl"},
+            {">>=", "shr"}
+        };
+        String[] vars = {"x", "mask", "u-val"};
+        TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        for(String[] pair : ops){
+            for(String v : vars){
+                int n = 1 + rng.nextInt(5);
+                String src = "let " + v + " = 4;\n" + v + " " + pair[0] + " " + n + ";\n";
+                TsDiagnosticsEngine.DeepResult r = TsBridge.compile(src, aCtx, cCtx);
+                assertTrue(r.errorCount == 0,
+                    "prop32: unexpected diagnostics for " + pair[0] + " on " + v + ": " + r.allDiagnostics);
+                assertTrue(r.sugarCode.contains("op " + pair[1] + " " + v + " " + v + " " + n),
+                    "prop32: expected 'op " + pair[1] + " " + v + " " + v + " " + n + "', got:\n" + r.sugarCode);
+                totalChecks++;
+            }
+        }
+    }
+
+    private static void prop33PythonCondUnaryBangAndStrictEq(){
+        String mlog = "ifbegin expr \"!x && y\" 2\nprint 1\nblockend\n";
+        String py = SugarToTs.emit(mlog, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(py.contains("not x and y") && !py.contains("!x") && !py.contains("  and  "),
+            "prop33: Python pyCond failed to convert !x && y cleanly:\n" + py);
+        totalChecks++;
+
+        String mlog2 = "ifbegin expr \"a === b\" 2\nprint 1\nblockend\n";
+        String py2 = SugarToTs.emit(mlog2, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(!py2.contains("==="),
+            "prop33: Python pyCond leaked ===:\n" + py2);
+        totalChecks++;
+    }
+
+    private static void prop34DiagnosticsExactLineWithFuncDefAndMultiThread(Random rng){
+        TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+
+        // 1. Error inside called funcdef must report exact line inside funcdef (never line 1/2)
+        for(int pad = 0; pad < 4; pad++){
+            StringBuilder sb = new StringBuilder();
+            for(int k = 0; k < pad; k++) sb.append("let p").append(k).append(" = ").append(k).append(";\n");
+            sb.append("function f() {\n");
+            sb.append("  let c = 3;\n");
+            int expectedLine = pad + 3;
+            sb.append("  noSuchFunc_prop34();\n");
+            sb.append("}\n");
+            sb.append("f();\n");
+            TsDiagnosticsEngine.DeepResult deep = TsBridge.compile(sb.toString(), aCtx, cCtx);
+            assertTrue(deep.errorCount > 0, "prop34: expected compile error inside funcdef");
+            boolean matchedLine = false;
+            for(TsDiagnostic d : deep.allDiagnostics){
+                if(d.severity == TsDiagnostic.Severity.ERROR && d.line == expectedLine) matchedLine = true;
+            }
+            assertTrue(matchedLine,
+                "prop34: error inside funcdef should report line " + expectedLine + ", got: " + deep.allDiagnostics);
+            totalChecks++;
+        }
+
+        // 2. unitpool declared inside a function used earlier must NOT emit false-positive unknown-unitpool
+        String nestedPool = "function useIt() {\n  p.bind(0);\n}\nfunction makeIt() {\n  const p = unitpool(4);\n}\nuseIt();\n";
+        TsDiagnosticsEngine.DeepResult poolDeep = TsBridge.compile(nestedPool, aCtx, cCtx);
+        for(TsDiagnostic d : poolDeep.allDiagnostics){
+            assertTrue(!"ts.sem.unknown-unitpool".equals(d.code),
+                "prop34: false positive ts.sem.unknown-unitpool for nested unitpool: " + d);
+        }
+        totalChecks++;
+
+        // 3. Nested worker inside worker on line 3+ must report exact line (not line 1)
+        String nestedWorker = "let a = 1;\nlet b = 2;\nworker(processor1, () => {\n  worker(processor2, () => {\n    print(1);\n  });\n});\n";
+        TsDiagnosticsEngine.DeepResult mtDeep = TsBridge.compile(nestedWorker, aCtx, cCtx);
+        assertTrue(mtDeep.errorCount > 0, "prop34: expected nested worker error");
+        boolean mtLineOk = false;
+        for(TsDiagnostic d : mtDeep.allDiagnostics){
+            if(d.severity == TsDiagnostic.Severity.ERROR && d.line == 3) mtLineOk = true;
+        }
+        assertTrue(mtLineOk,
+            "prop34: nested worker error should report line 3, got: " + mtDeep.allDiagnostics);
+        totalChecks++;
+
+        // 4. Direct Sugar unitpool(0) and flaglayout("badspec") at statement 2 include "at statement 2"
+        for(String sugar : new String[]{
+            "set a 1\nset b 2\nunitpool p 0\n",
+            "set a 1\nset b 2\nflaglayout fl \"badspec\"\n"
+        }){
+            boolean threwWithIdx = false;
+            try{
+                mindustry.logic.SugarCompiler.compile(sugar);
+            }catch(IllegalArgumentException e){
+                threwWithIdx = e.getMessage() != null && e.getMessage().contains("at statement 2");
+            }
+            assertTrue(threwWithIdx, "prop34: expected 'at statement 2' for Sugar:\n" + sugar);
+            totalChecks++;
+        }
     }
 }

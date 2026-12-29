@@ -239,7 +239,11 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                 || cur instanceof TsMobileCompletionBar
                 || "mobileSelectionBar".equals(cur.name)
                 || "codeUndoBtn".equals(cur.name)
-                || "codeRedoBtn".equals(cur.name)){
+                || "codeRedoBtn".equals(cur.name)
+                || "codeLangBtn".equals(cur.name)
+                || "codeDiagBtn".equals(cur.name)
+                || "codeNoticeCloseBtn".equals(cur.name)
+                || "codeFormatBtn".equals(cur.name)){
                 return true;
             }
             cur = cur.parent;

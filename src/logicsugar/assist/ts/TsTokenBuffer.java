@@ -39,6 +39,19 @@ public final class TsTokenBuffer{
     public static final int STAR_ASSIGN = 43;  // *=
     public static final int SLASH_ASSIGN = 44; // /=
     public static final int PERCENT_ASSIGN = 45; // %=
+    public static final int POW_ASSIGN = 46;     // **=
+    public static final int AMP_ASSIGN = 47;     // &=
+    public static final int PIPE_ASSIGN = 48;    // |=
+    public static final int CARET_ASSIGN = 49;   // ^=
+    public static final int SHL_ASSIGN = 83;     // <<=
+    public static final int SHR_ASSIGN = 84;     // >>=
+
+    public static boolean isAssignOp(int k){
+        return k == ASSIGN || k == PLUS_ASSIGN || k == MINUS_ASSIGN
+            || k == STAR_ASSIGN || k == SLASH_ASSIGN || k == PERCENT_ASSIGN
+            || k == POW_ASSIGN || k == AMP_ASSIGN || k == PIPE_ASSIGN
+            || k == CARET_ASSIGN || k == SHL_ASSIGN || k == SHR_ASSIGN;
+    }
 
     public static final int PLUS = 50;         // +
     public static final int MINUS = 51;        // -

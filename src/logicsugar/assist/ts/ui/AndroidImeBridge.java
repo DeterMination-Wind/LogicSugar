@@ -111,6 +111,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private String lastPushedText = "";
     private volatile int keyboardHeightPx;
     private volatile long lastKeyboardDismissMillis;
+    private volatile long lastBeginMillis;
 
     private final Runnable hideLater = new Runnable(){
         @Override
@@ -432,6 +433,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     public void begin(MobileImeBridge.Client client){
         if(!available || client == null) return;
         glActiveClient = client;
+        lastBeginMillis = System.currentTimeMillis();
         final long gen = editGen.incrementAndGet();
         final Snapshot snap = Snapshot.of(client);
         runOnUi(() -> {
@@ -693,7 +695,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
 
             keyboardHeightPx = kbPx;
             boolean nowVisible = kbPx > 0;
-            if(wasKeyboardVisible && !nowVisible){
+            if(wasKeyboardVisible && !nowVisible && (System.currentTimeMillis() - lastBeginMillis) >= 300L){
                 lastKeyboardDismissMillis = System.currentTimeMillis();
                 mHandlerRemoveCallbacks.invoke(uiHandler, ensureShownRetry);
                 mHandlerRemoveCallbacks.invoke(uiHandler, selectionSyncPoll);

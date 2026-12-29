@@ -1016,6 +1016,12 @@ public final class TsToSugar{
             case TsTokenBuffer.SLASH_ASSIGN: return "/";
             case TsTokenBuffer.PERCENT_ASSIGN: return "%";
             case TsTokenBuffer.PLUS_ASSIGN: return "+";
+            case TsTokenBuffer.POW_ASSIGN: return "**";
+            case TsTokenBuffer.AMP_ASSIGN: return "&";
+            case TsTokenBuffer.PIPE_ASSIGN: return "|";
+            case TsTokenBuffer.CARET_ASSIGN: return "^";
+            case TsTokenBuffer.SHL_ASSIGN: return "<<";
+            case TsTokenBuffer.SHR_ASSIGN: return ">>";
             default: return "+";
         }
     }
@@ -1650,6 +1656,22 @@ public final class TsToSugar{
             && ae.opKind == TsTokenBuffer.ASSIGN && ae.target instanceof TsAst.IdentExpr id
             && isUnitPoolCall(ae.value)){
             declaredUnitPools.add(id.name);
+        }else if(st instanceof TsAst.BlockStmt blk){
+            for(TsAst.Stmt child : blk.statements) prescanUnitPools(child);
+        }else if(st instanceof TsAst.FuncDeclStmt fn){
+            prescanUnitPools(fn.body);
+        }else if(st instanceof TsAst.IfStmt ifs){
+            prescanUnitPools(ifs.thenBranch);
+            prescanUnitPools(ifs.elseBranch);
+        }else if(st instanceof TsAst.WhileStmt ws){
+            prescanUnitPools(ws.body);
+        }else if(st instanceof TsAst.ForStmt fs){
+            prescanUnitPools(fs.init);
+            prescanUnitPools(fs.body);
+        }else if(st instanceof TsAst.SwitchStmt sw){
+            for(TsAst.SwitchCase sc : sw.cases){
+                for(TsAst.Stmt child : sc.body) prescanUnitPools(child);
+            }
         }
     }
 
@@ -1699,6 +1721,12 @@ public final class TsToSugar{
             case TsTokenBuffer.STAR_ASSIGN: return "mul";
             case TsTokenBuffer.SLASH_ASSIGN: return "div";
             case TsTokenBuffer.PERCENT_ASSIGN: return "mod";
+            case TsTokenBuffer.POW_ASSIGN: return "pow";
+            case TsTokenBuffer.AMP_ASSIGN: return "and";
+            case TsTokenBuffer.PIPE_ASSIGN: return "or";
+            case TsTokenBuffer.CARET_ASSIGN: return "xor";
+            case TsTokenBuffer.SHL_ASSIGN: return "shl";
+            case TsTokenBuffer.SHR_ASSIGN: return "shr";
             default: return "add";
         }
     }

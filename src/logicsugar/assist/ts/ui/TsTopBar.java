@@ -91,6 +91,7 @@ public class TsTopBar extends Table{
         caretLabel.setColor(Pal.lightishGray);
 
         diagBtn = new TextButton(L10n.text("logicsugar.ts.diag.ok", "OK"), Styles.flatBordert);
+        diagBtn.name = "codeDiagBtn";
         diagBtn.getLabel().setFontScale(0.82f);
         diagBtn.getLabel().setWrap(false);
         diagBtn.getLabelCell().pad(0f, 6f, 0f, 6f);
@@ -99,6 +100,7 @@ public class TsTopBar extends Table{
         });
 
         langBtn = new TextButton("TS", Styles.flatBordert);
+        langBtn.name = "codeLangBtn";
         langBtn.getLabel().setFontScale(0.82f);
         langBtn.getLabel().setWrap(false);
         langBtn.getLabelCell().pad(0f, 6f, 0f, 6f);
@@ -247,7 +249,7 @@ public class TsTopBar extends Table{
                 }).size(34f).padRight(2f);
                 codeTools.button(Icon.editSmall, Styles.clearNonei, () -> {
                     if(cb != null) cb.onFormatCode();
-                }).size(34f).padRight(2f);
+                }).size(34f).padRight(2f).name("codeFormatBtn");
                 codeTools.button(Icon.eyeSmall, Styles.clearNonei, () -> {
                     if(cb != null) cb.onPreviewMlog();
                 }).size(34f);

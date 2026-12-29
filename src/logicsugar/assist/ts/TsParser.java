@@ -738,8 +738,7 @@ public final class TsParser{
     private TsAst.Expr parseAssignment(){
         TsAst.Expr left = parseTernary();
         int k = peekKind();
-        if(k == TsTokenBuffer.ASSIGN || k == TsTokenBuffer.PLUS_ASSIGN || k == TsTokenBuffer.MINUS_ASSIGN
-            || k == TsTokenBuffer.STAR_ASSIGN || k == TsTokenBuffer.SLASH_ASSIGN || k == TsTokenBuffer.PERCENT_ASSIGN){
+        if(TsTokenBuffer.isAssignOp(k)){
             int op = advance();
             TsAst.Expr right = parseAssignment();
             return new TsAst.AssignExpr(left.line, left.column, right.endColumn, k, text(op), left, right);
@@ -1130,9 +1129,7 @@ public final class TsParser{
                 int nextPos = scan;
                 while(nextPos < buf.count && buf.kinds[nextPos] == TsTokenBuffer.COMMENT) nextPos++;
                 int nk = nextPos < buf.count ? buf.kinds[nextPos] : TsTokenBuffer.EOF;
-                boolean beforeAssign = (nk == TsTokenBuffer.ASSIGN || nk == TsTokenBuffer.PLUS_ASSIGN
-                    || nk == TsTokenBuffer.MINUS_ASSIGN || nk == TsTokenBuffer.STAR_ASSIGN
-                    || nk == TsTokenBuffer.SLASH_ASSIGN || nk == TsTokenBuffer.PERCENT_ASSIGN);
+                boolean beforeAssign = TsTokenBuffer.isAssignOp(nk);
                 if(!beforeAssign && (nk == TsTokenBuffer.COMMA || nk == TsTokenBuffer.RBRACKET)){
                     int line0 = lineOf(i);
                     boolean isIndexExpr = false;
@@ -1176,9 +1173,7 @@ public final class TsParser{
             int nextPos = i + 1;
             while(nextPos < buf.count && buf.kinds[nextPos] == TsTokenBuffer.COMMENT) nextPos++;
             int nk = nextPos < buf.count ? buf.kinds[nextPos] : TsTokenBuffer.EOF;
-            boolean beforeAssign = (nk == TsTokenBuffer.ASSIGN || nk == TsTokenBuffer.PLUS_ASSIGN
-                || nk == TsTokenBuffer.MINUS_ASSIGN || nk == TsTokenBuffer.STAR_ASSIGN
-                || nk == TsTokenBuffer.SLASH_ASSIGN || nk == TsTokenBuffer.PERCENT_ASSIGN);
+            boolean beforeAssign = TsTokenBuffer.isAssignOp(nk);
             if(afterDeclKw || beforeAssign){
                 declaredSimpleIdents.add(text(i));
             }
@@ -1241,9 +1236,7 @@ public final class TsParser{
         while(nextPos < buf.count && buf.kinds[nextPos] == TsTokenBuffer.COMMENT) nextPos++;
         int nextKind = nextPos < buf.count ? buf.kinds[nextPos] : TsTokenBuffer.EOF;
 
-        boolean isAssignLhs = (nextKind == TsTokenBuffer.ASSIGN || nextKind == TsTokenBuffer.PLUS_ASSIGN
-            || nextKind == TsTokenBuffer.MINUS_ASSIGN || nextKind == TsTokenBuffer.STAR_ASSIGN
-            || nextKind == TsTokenBuffer.SLASH_ASSIGN || nextKind == TsTokenBuffer.PERCENT_ASSIGN);
+        boolean isAssignLhs = TsTokenBuffer.isAssignOp(nextKind);
         boolean isKnownDeclared = declaredHyphenIdents.contains(candidate);
         boolean bothSidesDeclaredVar = declaredSimpleIdents.contains(base) && declaredSimpleIdents.contains(text(lastTok));
         boolean isBuildingName = !bothSidesDeclaredVar && looksLikeMindustryBuilding(candidate);
