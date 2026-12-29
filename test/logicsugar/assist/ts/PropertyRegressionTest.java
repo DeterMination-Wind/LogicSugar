@@ -106,6 +106,10 @@ public final class PropertyRegressionTest{
         prop24TypeKeywordAndTypeStringWarning(rng);
         prop25IterLinksDesugarAndRuntime(rng);
         prop26CarrierBudgetFailClosedOrVerified(rng);
+        prop27AtBuiltinDirectAssignNoTemp(rng);
+        prop28UndoRedoCursorEndOfEdit(rng);
+        prop29MultiOperandExprNoTempLeakInCodeView(rng);
+        prop30UnknownUnitPoolReportsExactLine(rng);
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -1807,6 +1811,175 @@ public final class PropertyRegressionTest{
         assertTrue(sawSuccess, "prop26: no trial succeeded near the budget");
         assertTrue(sawFailure, "prop26: no oversize trial was refused");
         assertTrue(sawCarrierHint, "prop26: oversize refusal did not explain the carrier/shard reason");
+    }
+
+
+    /**
+     * Property 27: Assigning a binary/unary op directly to @counter (e.g. {@code @counter = @counter + 1})
+     * lowers to a single {@code op ... @counter ...} instruction with zero {@code _t0} temporaries.
+     */
+    private static void prop27AtBuiltinDirectAssignNoTemp(Random rng){
+        String[] ops = {"+", "-", "*"};
+        String[] mlogOps = {"add", "sub", "mul"};
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        for(int trial = 0; trial < 30; trial++){
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            int opIdx = rng.nextInt(ops.length);
+            int delta = 1 + rng.nextInt(15);
+            String semi = lang == CodeLanguage.PYTHON ? "" : ";";
+            String srcCode = "@counter = @counter " + ops[opIdx] + " " + delta + semi;
+            TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, lang);
+            TsDiagnosticsEngine.DeepResult res = TsBridge.compile(srcCode, aCtx, cCtx);
+            assertTrue(res.errorCount == 0 && res.sugarCode != null,
+                "prop27 trial " + trial + " (" + lang + ") failed: " + res.allDiagnostics);
+            assertTrue(!res.sugarCode.contains("_t0") && !res.sugarCode.contains("_tmp0"),
+                "prop27 trial " + trial + " leaked temp for '" + srcCode + "':\n" + res.sugarCode);
+            String expected = "op " + mlogOps[opIdx] + " @counter @counter " + delta;
+            assertTrue(res.sugarCode.trim().equals(expected),
+                "prop27 trial " + trial + ": expected '" + expected + "', got:\n" + res.sugarCode);
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 28: Undo/redo cursor placement always lands at the exact end of the undone/redone
+     * content across randomized insertions, deletions, replacements, and repeated-char edits.
+     */
+    private static void prop28UndoRedoCursorEndOfEdit(Random rng){
+        String alpha = "abcdefxyz0123456789 _\n";
+        for(int trial = 0; trial < 60; trial++){
+            int preLen = rng.nextInt(18);
+            int midOldLen = rng.nextInt(14);
+            int midNewLen = rng.nextInt(14);
+            int sufLen = rng.nextInt(18);
+            StringBuilder pre = new StringBuilder();
+            for(int i = 0; i < preLen; i++) pre.append(alpha.charAt(rng.nextInt(alpha.length())));
+            StringBuilder suf = new StringBuilder();
+            for(int i = 0; i < sufLen; i++) suf.append(alpha.charAt(rng.nextInt(alpha.length())));
+            StringBuilder midOld = new StringBuilder();
+            for(int i = 0; i < midOldLen; i++) midOld.append(alpha.charAt(rng.nextInt(alpha.length())));
+            StringBuilder midNew = new StringBuilder();
+            for(int i = 0; i < midNewLen; i++) midNew.append(alpha.charAt(rng.nextInt(alpha.length())));
+            // Guarantee boundary distinctness when both mids are non-empty or one is empty
+            String before = pre + "P" + midOld + "Q" + suf;
+            String after = pre + "P" + midNew + "Q" + suf;
+            int expectedRedo = pre.length() + 1 + midNew.length();
+            int expectedUndo = pre.length() + 1 + midOld.length();
+            if(!midOld.toString().equals(midNew.toString())){
+                int redoPos = logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor(before, after);
+                int undoPos = logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor(after, before);
+                assertTrue(redoPos >= 0 && redoPos <= after.length(),
+                    "prop28 redoPos out of bounds: " + redoPos);
+                assertTrue(undoPos >= 0 && undoPos <= before.length(),
+                    "prop28 undoPos out of bounds: " + undoPos);
+                // Because of possible matching suffix inside midOld/midNew, redoPos <= expectedRedo
+                assertTrue(redoPos <= expectedRedo && redoPos >= pre.length() + 1,
+                    "prop28 redoPos=" + redoPos + " outside [" + (pre.length() + 1) + "," + expectedRedo + "]");
+                assertTrue(undoPos <= expectedUndo && undoPos >= pre.length() + 1,
+                    "prop28 undoPos=" + undoPos + " outside [" + (pre.length() + 1) + "," + expectedUndo + "]");
+                totalChecks++;
+            }
+        }
+        // Exact deterministic sanity checks
+        assertTrue(logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor("a = 1", "a = 123") == 7, "append end");
+        assertTrue(logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor("a = 123", "a = 1") == 5, "undo append");
+        assertTrue(logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor("x = foo + 1", "x =  + 1") == 4, "delete mid");
+        assertTrue(logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor("x =  + 1", "x = foo + 1") == 7, "undo delete mid");
+        assertTrue(logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor("aaa", "aaaa") == 4, "repeat char insert");
+        assertTrue(logicsugar.assist.ts.ui.TsCodeEditorView.computeEditEndCursor("aaaa", "aaa") == 3, "repeat char undo");
+        totalChecks += 6;
+    }
+
+    /**
+     * Property 29: 3+ operand arithmetic expressions containing variables/builtins (e.g.
+     * {@code a = @thisx * 2 + 1}) never expose {@code _tmp0} temporaries when round-tripped
+     * through {@code SugarToTs} (both with {@code # @ls-expr-card-chain} markers and without).
+     */
+    private static void prop29MultiOperandExprNoTempLeakInCodeView(Random rng){
+        String[] lhsVars = {"a", "res", "pos", "val"};
+        String[] baseVars = {"@thisx", "@thisy", "x", "speed"};
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        for(int trial = 0; trial < 36; trial++){
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            String dst = lhsVars[rng.nextInt(lhsVars.length)];
+            String base = baseVars[rng.nextInt(baseVars.length)];
+            int k1 = 2 + rng.nextInt(9);
+            int k2 = 1 + rng.nextInt(9);
+            String semi = lang == CodeLanguage.PYTHON ? "" : ";";
+            String decl = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "let ");
+            String srcCode = (trial == 0)
+                ? ("a = @thisx * 2 + 1" + semi)
+                : ((base.startsWith("@") ? "" : (decl + base + " = 3" + semi + "\n"))
+                    + decl + dst + " = " + base + " * " + k1 + " + " + k2 + semi);
+            TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, lang);
+            TsDiagnosticsEngine.DeepResult res = TsBridge.compile(srcCode, aCtx, cCtx);
+            assertTrue(res.errorCount == 0 && res.sugarCode != null,
+                "prop29 trial " + trial + " compile failed: " + res.allDiagnostics);
+
+            // 1) Round-trip with # @ls-expr-card-chain marker intact
+            SugarToTs.EmitResult markedRt = TsBridge.sugarToCode(res.sugarCode, false, lang);
+            assertTrue(!markedRt.tsCode.contains("_tmp") && !markedRt.tsCode.contains("_t0"),
+                "prop29 trial " + trial + " (marked) leaked temp:\n" + markedRt.tsCode);
+
+            // 2) Round-trip with markers stripped (unmarked op _0 chain, e.g. raw mlog / canvas.save())
+            StringBuilder stripped = new StringBuilder();
+            for(String ln : res.sugarCode.split("\r?\n")){
+                if(!ln.trim().startsWith("# @ls-expr-card")) stripped.append(ln).append('\n');
+            }
+            SugarToTs.EmitResult unmarkedRt = TsBridge.sugarToCode(stripped.toString(), false, lang);
+            assertTrue(!unmarkedRt.tsCode.contains("_tmp") && !unmarkedRt.tsCode.contains("_t0"),
+                "prop29 trial " + trial + " (unmarked) leaked temp:\n" + unmarkedRt.tsCode);
+
+            // Re-compiling the round-tripped code must still succeed cleanly
+            TsDiagnosticsEngine.DeepResult recompiled = TsBridge.compile(unmarkedRt.tsCode, aCtx, cCtx);
+            assertTrue(recompiled.errorCount == 0,
+                "prop29 trial " + trial + " recompile failed: " + recompiled.allDiagnostics + "\ncode:\n" + unmarkedRt.tsCode);
+            totalChecks++;
+        }
+    }
+
+    /**
+     * Property 30: Operating on a non-existent unitpool in Code View reports the error on the
+     * exact offending line (never mis-attributed to line 1).
+     */
+    private static void prop30UnknownUnitPoolReportsExactLine(Random rng){
+        String[] poolNames = {"missingPool", "ghost_squad", "u_missing", "noSuchPool"};
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        for(int trial = 0; trial < 30; trial++){
+            CodeLanguage lang = CodeLanguage.values()[trial % 3];
+            String semi = lang == CodeLanguage.PYTHON ? "" : ";";
+            String decl = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "let ");
+            int prefixLines = 2 + rng.nextInt(8);
+            StringBuilder sb = new StringBuilder();
+            for(int k = 0; k < prefixLines; k++){
+                sb.append(decl).append("v").append(k).append(" = ").append(k).append(semi).append('\n');
+            }
+            String badPool = poolNames[rng.nextInt(poolNames.length)];
+            int expectedLine = prefixLines + 1;
+            int opKind = trial % 5;
+            switch(opKind){
+                case 0: sb.append(badPool).append(".bind(0)").append(semi); break;
+                case 1: sb.append(badPool).append(".set(0, @unit)").append(semi); break;
+                case 2: sb.append(decl).append("u = ").append(badPool).append(".get(0)").append(semi); break;
+                case 3: sb.append(badPool).append(".writeFlag(0, 123)").append(semi); break;
+                default: sb.append(decl).append("f = ").append(badPool).append(".readFlag(0)").append(semi); break;
+            }
+            TsDiagnosticsEngine.AnalysisContext aCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, lang);
+            TsDiagnosticsEngine.DeepResult res = TsBridge.compile(sb.toString(), aCtx, cCtx);
+            assertTrue(res.errorCount > 0,
+                "prop30 trial " + trial + ": expected error for unknown unitpool '" + badPool + "'");
+            boolean matchedExactLine = false;
+            for(TsDiagnostic d : res.allDiagnostics){
+                if(d.severity == TsDiagnostic.Severity.ERROR && d.line == expectedLine){
+                    matchedExactLine = true;
+                    break;
+                }
+            }
+            assertTrue(matchedExactLine,
+                "prop30 trial " + trial + " (opKind=" + opKind + ", " + lang + "): expected error on line "
+                    + expectedLine + ", got: " + res.allDiagnostics);
+            totalChecks++;
+        }
     }
 
     private static String loweredPart(String compiled){

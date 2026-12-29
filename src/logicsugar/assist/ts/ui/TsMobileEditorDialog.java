@@ -108,11 +108,13 @@ public class TsMobileEditorDialog extends Dialog{
             Button undoBtn = iconButton(RustwrightTheme.Glyph.UNDO, RustwrightTheme.TEXT_PRIMARY, () -> {
                 if(cb != null) cb.onUndo();
             }, undoHolder);
+            undoBtn.name = "codeUndoBtn";
             topBar.add(undoBtn).size(36f).padRight(1f);
 
             Button redoBtn = iconButton(RustwrightTheme.Glyph.REDO, RustwrightTheme.TEXT_PRIMARY, () -> {
                 if(cb != null) cb.onRedo();
             }, redoHolder);
+            redoBtn.name = "codeRedoBtn";
             topBar.add(redoBtn).size(36f).padRight(1f);
 
             topBar.add(iconButton(RustwrightTheme.Glyph.SAVE, RustwrightTheme.TEXT_PRIMARY, () -> {

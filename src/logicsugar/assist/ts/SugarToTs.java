@@ -1,7 +1,9 @@
 package logicsugar.assist.ts;
 
+import logicsugar.assist.expr.ExprCompiler;
 import mindustry.logic.SugarCompiler;
 import mindustry.logic.SugarDebugLines;
+import mindustry.logic.SugarStatements;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -169,14 +171,33 @@ public final class SugarToTs{
         if(sugarCode == null || sugarCode.isEmpty()){
             return new EmitResult("", emitter.sourceMap, emitter.warnings);
         }
-        // Strip carrier lines & internal markers FIRST, then strip trailing entry-skip (set @counter 0)
+        // Strip carrier lines & internal markers FIRST, capturing expr card/chain hints
         StringBuilder preFiltered = new StringBuilder(sugarCode.length());
         String[] preLines = sugarCode.split("\\r?\\n", -1);
+        List<ExprHint> exprHints = new ArrayList<>();
+        int preStmtCount = 0;
         for(int i = 0; i < preLines.length; i++){
             String t = preLines[i].trim();
+            if(t.startsWith("# @ls-expr-card-chain ")){
+                String[] pair = parseExprMarker(t, "# @ls-expr-card-chain ");
+                if(pair != null && preStmtCount > 0){
+                    exprHints.add(new ExprHint(preStmtCount - 1, pair[0], pair[1], true));
+                }
+                continue;
+            }
+            if(t.startsWith("# @ls-expr-card ")){
+                String[] pair = parseExprMarker(t, "# @ls-expr-card ");
+                if(pair != null && preStmtCount > 0){
+                    exprHints.add(new ExprHint(preStmtCount - 1, pair[0], pair[1], false));
+                }
+                continue;
+            }
             if(t.startsWith("# @logic-sugar-") || t.startsWith("# @ls-expr-card") || t.startsWith("# @ls-label ") || t.startsWith("# @ls-printraw ")
                 || t.startsWith("set __ls_sugar") || t.startsWith("set __ls_lib")){
                 continue;
+            }
+            if(!t.isEmpty() && !t.startsWith("#")){
+                preStmtCount++;
             }
             if(preFiltered.length() > 0) preFiltered.append('\n');
             preFiltered.append(preLines[i]);
@@ -213,9 +234,11 @@ public final class SugarToTs{
                 }
             }
         }
+        java.util.Map<Integer, FoldedExpr> foldedChains = buildFoldedExprChains(stmtLines, exprHints, emitter.jumpLabelIndices);
         emitter.prescanKnownHyphenVars(stmtLines);
         emitter.resolveUniqueLabelNames();
         int sugarIdx = 0;
+        int skipUntilSugarIdx = -1;
         for(int i = 0; i < rawLines.length; i++){
             String trimmed = rawLines[i].trim();
             if(trimmed.isEmpty()) continue;
@@ -223,8 +246,23 @@ public final class SugarToTs{
                 emitter.writeLine((emitter.lang == CodeLanguage.PYTHON ? "#" : "//") + trimmed.substring(1), -1);
                 continue;
             }
+            if(sugarIdx <= skipUntilSugarIdx){
+                sugarIdx++;
+                continue;
+            }
             if(emitter.jumpLabelIndices.contains(sugarIdx)){
                 emitter.writeLine(":" + emitter.labelNameFor(sugarIdx), -1);
+            }
+            FoldedExpr folded = foldedChains.get(sugarIdx);
+            if(folded != null){
+                String lhs = folded.dest;
+                String prefix = (!lhs.contains("[") && !lhs.startsWith("@") && emitter.declaredVars.add(lhs)) ? emitter.declKeyword() : "";
+                int tsLine = emitter.currentTsLine;
+                emitter.writeStmt(prefix + lhs + " = " + emitter.formatExpr(TsExprBridge.fromSugarExpr(folded.expr)), -1);
+                emitter.sourceMap.add(tsLine, folded.startIdx, folded.endIdx + 1);
+                skipUntilSugarIdx = folded.endIdx;
+                sugarIdx++;
+                continue;
             }
             emitter.emitSugarLine(trimmed, sugarIdx);
             sugarIdx++;
@@ -1631,5 +1669,188 @@ public final class SugarToTs{
             sb.append("auto ").append(p);
         }
         return sb.toString();
+    }
+
+    private static final class ExprHint{
+        final int endIdx;
+        final String dest;
+        final String expr;
+        final boolean chain;
+
+        ExprHint(int endIdx, String dest, String expr, boolean chain){
+            this.endIdx = endIdx;
+            this.dest = dest;
+            this.expr = expr;
+            this.chain = chain;
+        }
+    }
+
+    private static final class FoldedExpr{
+        final int startIdx;
+        final int endIdx;
+        final String dest;
+        final String expr;
+
+        FoldedExpr(int startIdx, int endIdx, String dest, String expr){
+            this.startIdx = startIdx;
+            this.endIdx = endIdx;
+            this.dest = dest;
+            this.expr = expr;
+        }
+    }
+
+    private static String[] parseExprMarker(String line, String prefix){
+        if(line == null || !line.startsWith(prefix)) return null;
+        String rest = line.substring(prefix.length()).trim();
+        if(rest.isEmpty() || rest.startsWith("\"")) return null;
+        int sp = rest.indexOf(' ');
+        if(sp <= 0) return null;
+        String dest = rest.substring(0, sp).trim();
+        String quoted = rest.substring(sp + 1).trim();
+        if(dest.isEmpty() || quoted.length() < 2 || quoted.charAt(0) != '"' || quoted.charAt(quoted.length() - 1) != '"'){
+            return null;
+        }
+        String expr = SugarStatements.unescapeQuoted(quoted.substring(1, quoted.length() - 1));
+        if(expr.isEmpty()) return null;
+        return new String[]{dest, expr};
+    }
+
+    private static java.util.Map<Integer, FoldedExpr> buildFoldedExprChains(
+        List<String> stmtLines, List<ExprHint> hints, Set<Integer> jumpTargets
+    ){
+        java.util.Map<Integer, FoldedExpr> folded = new java.util.HashMap<>();
+        int n = stmtLines.size();
+        if(n == 0) return folded;
+        boolean[] claimed = new boolean[n];
+
+        // Pass 1: explicit # @ls-expr-card-chain hints (reverse order so earlier indices stay valid)
+        if(hints != null && !hints.isEmpty()){
+            List<ExprHint> ordered = new ArrayList<>(hints);
+            ordered.sort((a, b) -> Integer.compare(b.endIdx, a.endIdx));
+            for(ExprHint hint : ordered){
+                if(!hint.chain) continue;
+                if(hint.endIdx < 0 || hint.endIdx >= n || hint.dest.isEmpty() || hint.expr.isEmpty()) continue;
+                List<ExprCompiler.Line> expected;
+                try{
+                    expected = ExprCompiler.compile(hint.dest, hint.expr);
+                }catch(RuntimeException ignored){
+                    continue;
+                }
+                if(expected.size() < 2) continue;
+                int start = hint.endIdx - expected.size() + 1;
+                if(start < 0) continue;
+                boolean ok = true;
+                for(int k = 0; k < expected.size(); k++){
+                    int idx = start + k;
+                    if(claimed[idx] || (k > 0 && jumpTargets.contains(idx))){
+                        ok = false;
+                        break;
+                    }
+                    if(!stmtLines.get(idx).trim().equals(expected.get(k).toText().trim())){
+                        ok = false;
+                        break;
+                    }
+                }
+                if(!ok) continue;
+                for(int idx = start; idx <= hint.endIdx; idx++) claimed[idx] = true;
+                folded.put(start, new FoldedExpr(start, hint.endIdx, hint.dest, hint.expr));
+            }
+        }
+
+        // Pass 2: unmarked multi-line op chains using compiler temp registers (_0, _1, ...)
+        int i = 0;
+        while(i < n){
+            if(claimed[i]){ i++; continue; }
+            ExprCompiler.OpLine first = parseOpLine(stmtLines.get(i));
+            if(first == null || !ExprCompiler.isTemp(first.dest)){
+                i++;
+                continue;
+            }
+            List<ExprCompiler.Line> ops = new ArrayList<>();
+            Set<String> chainTemps = new HashSet<>();
+            int j = i;
+            String finalDest = null;
+            boolean validChain = false;
+            while(j < n && !claimed[j]){
+                if(j > i && jumpTargets.contains(j)) break;
+                ExprCompiler.OpLine op = parseOpLine(stmtLines.get(j));
+                if(op == null) break;
+                ops.add(op);
+                if(ExprCompiler.isTemp(op.dest)){
+                    chainTemps.add(op.dest);
+                    j++;
+                }else{
+                    finalDest = op.dest;
+                    validChain = ops.size() >= 2;
+                    break;
+                }
+            }
+            if(validChain && finalDest != null && !hasExternalTempRead(stmtLines, i, j, chainTemps)){
+                String rebuilt = null;
+                try{
+                    rebuilt = ExprCompiler.rebuild(ops);
+                }catch(RuntimeException ignored){
+                }
+                if(rebuilt != null && !rebuilt.isEmpty() && !mentionsTempRegister(rebuilt)){
+                    for(int idx = i; idx <= j; idx++) claimed[idx] = true;
+                    folded.put(i, new FoldedExpr(i, j, finalDest, rebuilt));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i = Math.max(i + 1, j + 1);
+        }
+        return folded;
+    }
+
+    private static ExprCompiler.OpLine parseOpLine(String line){
+        if(line == null || !line.startsWith("op ")) return null;
+        List<String> tok = tokenizeMlogLine(line);
+        if(tok.size() < 4 || !"op".equals(tok.get(0))) return null;
+        String opName = tok.get(1);
+        String dest = tok.get(2);
+        String a = tok.get(3);
+        String b = tok.size() >= 5 ? tok.get(4) : "0";
+        return new ExprCompiler.OpLine(opName, dest, a, b);
+    }
+
+    private static boolean hasExternalTempRead(List<String> stmtLines, int start, int end, Set<String> temps){
+        if(temps.isEmpty()) return false;
+        for(int idx = 0; idx < stmtLines.size(); idx++){
+            if(idx >= start && idx <= end) continue;
+            List<String> tok = tokenizeMlogLine(stmtLines.get(idx));
+            for(int k = 1; k < tok.size(); k++){
+                if(temps.contains(tok.get(k))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean mentionsTempRegister(String expr){
+        if(expr == null || expr.isEmpty()) return false;
+        boolean inQuote = false;
+        int len = expr.length();
+        int i = 0;
+        while(i < len){
+            char c = expr.charAt(i);
+            if(c == '"' && (i == 0 || expr.charAt(i - 1) != '\\')){
+                inQuote = !inQuote;
+                i++;
+                continue;
+            }
+            if(inQuote){ i++; continue; }
+            if(Character.isLetter(c) || c == '_' || c == '@'){
+                int start = i++;
+                while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')){
+                    i++;
+                }
+                if(ExprCompiler.isTemp(expr.substring(start, i))){
+                    return true;
+                }
+                continue;
+            }
+            i++;
+        }
+        return false;
     }
 }

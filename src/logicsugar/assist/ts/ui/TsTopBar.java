@@ -189,10 +189,10 @@ public class TsTopBar extends Table{
                 codeTools.add().growX();
                 codeTools.button(Icon.left, Styles.clearNonei, () -> {
                     if(cb != null) cb.onUndo();
-                }).size(34f).padRight(1f);
+                }).size(34f).padRight(1f).name("codeUndoBtn");
                 codeTools.button(Icon.rightOpen, Styles.clearNonei, () -> {
                     if(cb != null) cb.onRedo();
-                }).size(34f).padRight(1f);
+                }).size(34f).padRight(1f).name("codeRedoBtn");
                 codeTools.button(Icon.zoomSmall, Styles.clearNonei, () -> {
                     if(cb != null) cb.onToggleFind();
                 }).size(34f).padRight(1f);
@@ -235,10 +235,10 @@ public class TsTopBar extends Table{
             if(Vars.mobile){
                 codeTools.button(Icon.left, Styles.clearNonei, () -> {
                     if(cb != null) cb.onUndo();
-                }).size(34f).padRight(2f);
+                }).size(34f).padRight(2f).name("codeUndoBtn");
                 codeTools.button(Icon.rightOpen, Styles.clearNonei, () -> {
                     if(cb != null) cb.onRedo();
-                }).size(34f).padRight(2f);
+                }).size(34f).padRight(2f).name("codeRedoBtn");
                 codeTools.button(Icon.zoomSmall, Styles.clearNonei, () -> {
                     if(cb != null) cb.onToggleFind();
                 }).size(34f).padRight(2f);

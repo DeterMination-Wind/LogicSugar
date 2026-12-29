@@ -278,9 +278,25 @@ public final class TsDiagnosticsEngine{
     }
 
     private static int extractTsLineFromCompilerError(String msg, TsSourceMap map){
-        // SugarCompiler often prefixes errors with "Line N:" or "line N"
         if(msg == null || map == null) return 1;
-        int idx = msg.toLowerCase().indexOf("line ");
+        String lower = msg.toLowerCase();
+        // SugarFunctions.error formats errors as "<block> at statement <0-based-index> <detail>."
+        int stmtIdx = lower.indexOf("at statement ");
+        if(stmtIdx >= 0){
+            int p = stmtIdx + 13;
+            int val = 0;
+            boolean any = false;
+            while(p < msg.length() && Character.isDigit(msg.charAt(p))){
+                val = val * 10 + (msg.charAt(p) - '0');
+                any = true;
+                p++;
+            }
+            if(any && val >= 0){
+                return map.tsLineForSugarIndex(val);
+            }
+        }
+        // SugarCompiler often prefixes errors with "Line N:" or "line N" (1-based)
+        int idx = lower.indexOf("line ");
         if(idx >= 0){
             int p = idx + 5;
             int val = 0;

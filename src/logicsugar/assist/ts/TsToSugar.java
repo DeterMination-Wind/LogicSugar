@@ -59,6 +59,7 @@ public final class TsToSugar{
                 if(st instanceof TsAst.FuncDeclStmt fn && fn.name != null && !fn.name.isEmpty()){
                     emitter.knownFunctions.add(fn.name);
                 }
+                emitter.prescanUnitPools(st);
             }
             for(TsAst.Stmt st : program.statements){
                 emitter.emitStmt(st);
@@ -790,20 +791,18 @@ public final class TsToSugar{
             }
             if(ae.target instanceof TsAst.AtIdentExpr at){
                 String atName = TsExprBridge.normalizeAt(at.name);
+                if(ae.opKind == TsTokenBuffer.ASSIGN){
+                    emitAssignToVar(atName, ae.value, tsLine);
+                    return;
+                }
                 if(mentionsCompileConstant(ae.value)){
-                    String exprText = ae.opKind == TsTokenBuffer.ASSIGN
-                        ? TsExprBridge.toSugarExpr(ae.value)
-                        : atName + " " + compoundBinarySymbol(ae.opKind)
-                            + " (" + TsExprBridge.toSugarExpr(ae.value) + ")";
+                    String exprText = atName + " " + compoundBinarySymbol(ae.opKind)
+                        + " (" + TsExprBridge.toSugarExpr(ae.value) + ")";
                     emitCompiledExpressionText(atName, exprText, tsLine, ae.column, ae.endColumn);
                     return;
                 }
                 String rhs = operand(ae.value, tsLine);
-                if(ae.opKind == TsTokenBuffer.ASSIGN){
-                    emitLine(tsLine, "set " + atName + " " + rhs);
-                }else{
-                    emitLine(tsLine, "op " + compoundOpName(ae.opKind) + " " + atName + " " + atName + " " + rhs);
-                }
+                emitLine(tsLine, "op " + compoundOpName(ae.opKind) + " " + atName + " " + atName + " " + rhs);
                 return;
             }
             if(ae.target instanceof TsAst.MemberExpr mem && ae.opKind == TsTokenBuffer.ASSIGN && mem.member != null){
@@ -844,11 +843,17 @@ public final class TsToSugar{
 
         // Prefix / postfix ++ or --
         if(expr instanceof TsAst.UnaryExpr ue
-            && (ue.opKind == TsTokenBuffer.PLUS_PLUS || ue.opKind == TsTokenBuffer.MINUS_MINUS)
-            && ue.operand instanceof TsAst.IdentExpr id){
+            && (ue.opKind == TsTokenBuffer.PLUS_PLUS || ue.opKind == TsTokenBuffer.MINUS_MINUS)){
             String op = (ue.opKind == TsTokenBuffer.PLUS_PLUS) ? "add" : "sub";
-            emitLine(tsLine, "op " + op + " " + id.name + " " + id.name + " 1");
-            return;
+            if(ue.operand instanceof TsAst.IdentExpr id){
+                emitLine(tsLine, "op " + op + " " + id.name + " " + id.name + " 1");
+                return;
+            }
+            if(ue.operand instanceof TsAst.AtIdentExpr at){
+                String atName = TsExprBridge.normalizeAt(at.name);
+                emitLine(tsLine, "op " + op + " " + atName + " " + atName + " 1");
+                return;
+            }
         }
 
         // Function / command call
@@ -1338,6 +1343,12 @@ public final class TsToSugar{
                 emitLine(tsLine, "unitpoolop " + nsName + " " + sub + " " + a1 + " " + a2 + " " + res);
                 return true;
             }
+            if(isExclusiveUnitPoolOpMethod(sub) && !TsCatalog.isNamespace(nsName)){
+                diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                    "ts.sem.unknown-unitpool", "logicsugar.ts.diag.compile_error",
+                    "{0}", "unknown unitpool '" + nsName + "'"));
+                return true;
+            }
             // Data method call: obj.method(args) -> datacall <method> <dest|~> "<obj, args>"
             if(targetVar != null || !TsCatalog.isNamespace(nsName)){
                 String argsStr = call.args.isEmpty() ? nsName : (nsName + ", " + formatCallArgsString(call.args));
@@ -1631,9 +1642,30 @@ public final class TsToSugar{
         emitLine(tsLine, "ucontrol " + sub + " " + p1 + " " + p2 + " " + p3 + " " + p4 + " " + p5);
     }
 
+    private void prescanUnitPools(TsAst.Stmt st){
+        if(st == null) return;
+        if(st instanceof TsAst.VarDeclStmt vd && vd.name != null && isUnitPoolCall(vd.init)){
+            declaredUnitPools.add(vd.name);
+        }else if(st instanceof TsAst.ExprStmt es && es.expr instanceof TsAst.AssignExpr ae
+            && ae.opKind == TsTokenBuffer.ASSIGN && ae.target instanceof TsAst.IdentExpr id
+            && isUnitPoolCall(ae.value)){
+            declaredUnitPools.add(id.name);
+        }
+    }
+
+    private static boolean isUnitPoolCall(TsAst.Expr e){
+        if(e instanceof TsAst.TypeCastExpr tc) return isUnitPoolCall(tc.expr);
+        return e instanceof TsAst.CallExpr c && c.callee instanceof TsAst.IdentExpr id && "unitpool".equals(id.name);
+    }
+
     private static boolean isUnitPoolOpMethod(String m){
         return "bind".equals(m) || "set".equals(m) || "get".equals(m)
             || "readFlag".equals(m) || "writeFlag".equals(m)
+            || "syncTo".equals(m) || "syncFrom".equals(m);
+    }
+
+    private static boolean isExclusiveUnitPoolOpMethod(String m){
+        return "bind".equals(m) || "readFlag".equals(m) || "writeFlag".equals(m)
             || "syncTo".equals(m) || "syncFrom".equals(m);
     }
 

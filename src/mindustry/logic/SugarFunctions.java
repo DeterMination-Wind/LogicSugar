@@ -2191,7 +2191,12 @@ public final class SugarFunctions{
             }else if(statement instanceof FuncCallStatement call){
                 expandCall(call, functions, mode, out, ids, strategy, assertEmit);
             }else if(statement instanceof DataCallStatement call){
-                emitDataCall(call, prefix, functions, mode, out, ids, strategy, assertEmit);
+                try{
+                    emitDataCall(call, prefix, functions, mode, out, ids, strategy, assertEmit);
+                }catch(IllegalArgumentException e){
+                    if(e.getMessage() != null && e.getMessage().contains("at statement ")) throw e;
+                    throw error("datacall", i, e.getMessage());
+                }
             }else if(statement instanceof ReturnStatement){
                 if(funcName == null) throw error("return", i, "is outside a function");
                 emitReturn((ReturnStatement)statement, prefix, mode, out, funcName, functions, ids, strategy, assertEmit);

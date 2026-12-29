@@ -77,6 +77,8 @@ public final class MobileUiRegressionTest{
             testMobileEditorDialogHighDpiImeDocking(mockIme);
             testDualJavaSourceCompletionSimulatedClick(mockIme);
             testFindReplaceBarPortraitFit();
+            testUndoRedoCursorAndImeRetention(mockIme);
+            testFindReplaceFieldFirstTapImeStability(mockIme);
         }finally{
             Vars.mobile = prevMobile;
             MobileImeBridge.setBackendForTest(null);
@@ -572,6 +574,178 @@ public final class MobileUiRegressionTest{
                 assertTrue(child.getHeight() >= 28f, "Replace action button height should be >= 28dp");
             }
         }
+    }
+
+    private static void testUndoRedoCursorAndImeRetention(MockBackend mockIme) throws Exception{
+        Scene scene = createPortraitScene(412, 915);
+        mockIme.beginCount = 0;
+        mockIme.syncCount = 0;
+        mockIme.endCount = 0;
+        mockIme.dismissCount = 0;
+        mockIme.keyboardHeightPx = 300;
+
+        TsCodeEditorView view = new TsCodeEditorView();
+        TsMobileEditorDialog dlg = new TsMobileEditorDialog(new TsMobileEditorDialog.Callbacks(){
+            @Override public void onBackToBlocks(){}
+            @Override public void onSaveAndClose(){}
+            @Override public void onToggleDiagnostics(){}
+            @Override public void onFormatCode(){}
+            @Override public void onPreviewMlog(){}
+            @Override public void onCycleLanguage(){}
+            @Override public void onToggleFind(){}
+            @Override public void onToggleGuide(){}
+            @Override public void onUndo(){ view.undo(); }
+            @Override public void onRedo(){ view.redo(); }
+            @Override public void onAdjustLineSpacing(int delta){}
+            @Override public int getLineSpacingPercent(){ return 120; }
+        });
+        dlg.attachEditor(view);
+        dlg.setBounds(0f, 0f, 412f, 915f);
+        scene.add(dlg);
+        dlg.validate();
+        view.validate();
+
+        Field codeAreaField = TsCodeEditorView.class.getDeclaredField("codeArea");
+        codeAreaField.setAccessible(true);
+        CodeTextArea area = (CodeTextArea)codeAreaField.get(view);
+
+        // Set initial text and simulate two sequential edits in the middle of the file
+        view.loadCode("let a = 1;\nlet b = 2;\nlet c = 3;", false);
+        scene.setKeyboardFocus(area);
+        area.setCursorPosition(10);
+        // Simulate edit 1: insert "0" at end of line 1 -> "let a = 10;\n..."
+        area.imeUpdate("let a = 10;\nlet b = 2;\nlet c = 3;", 11, 11, -1, -1);
+        // Simulate edit 2: change line 2 "2" -> "25"
+        area.imeUpdate("let a = 10;\nlet b = 25;\nlet c = 3;", 22, 22, -1, -1);
+
+        Element undoBtn = dlg.find("codeUndoBtn");
+        Element redoBtn = dlg.find("codeRedoBtn");
+        assertTrue(undoBtn != null && redoBtn != null, "TsMobileEditorDialog must tag codeUndoBtn and codeRedoBtn");
+
+        Vec2 undoPos = undoBtn.localToStageCoordinates(new Vec2(undoBtn.getWidth() * 0.5f, undoBtn.getHeight() * 0.5f));
+        Vec2 redoPos = redoBtn.localToStageCoordinates(new Vec2(redoBtn.getWidth() * 0.5f, redoBtn.getHeight() * 0.5f));
+
+        // 1st Undo tap: reverts "25" -> "2", cursor must land right after "2" (index 21)
+        simulateSceneTap(scene, undoPos.x, undoPos.y);
+        assertTrue("let a = 10;\nlet b = 2;\nlet c = 3;".equals(area.getText()),
+            "1st undo should restore edit 1 text, got: " + area.getText());
+        assertTrue(area.getCursorPosition() == 21,
+            "1st undo cursor must land at end of restored content (21), got " + area.getCursorPosition());
+        assertTrue(scene.getKeyboardFocus() == area, "Keyboard focus must stay on codeArea after 1st undo");
+        assertTrue(mockIme.endCount == 0 && mockIme.dismissCount == 0,
+            "1st undo tap must NOT close IME (end=" + mockIme.endCount + ", dismiss=" + mockIme.dismissCount + ")");
+
+        // 2nd Undo tap: reverts "10" -> "1", cursor must land right after "1" (index 9)
+        simulateSceneTap(scene, undoPos.x, undoPos.y);
+        assertTrue("let a = 1;\nlet b = 2;\nlet c = 3;".equals(area.getText()),
+            "2nd undo should restore initial text, got: " + area.getText());
+        assertTrue(area.getCursorPosition() == 9,
+            "2nd undo cursor must land at end of restored content (9), got " + area.getCursorPosition());
+        assertTrue(mockIme.endCount == 0 && mockIme.dismissCount == 0,
+            "2nd undo tap must NOT close IME");
+
+        // 3rd Undo tap (empty stack boundary): must still keep IME alive and not crash
+        simulateSceneTap(scene, undoPos.x, undoPos.y);
+        assertTrue(scene.getKeyboardFocus() == area, "Empty-stack undo must keep keyboard focus");
+        assertTrue(mockIme.endCount == 0 && mockIme.dismissCount == 0,
+            "Repeated undo at empty stack must still keep IME alive");
+
+        // 1st Redo tap: reapplies "10", cursor must land right after "10" (index 10)
+        simulateSceneTap(scene, redoPos.x, redoPos.y);
+        assertTrue("let a = 10;\nlet b = 2;\nlet c = 3;".equals(area.getText()),
+            "1st redo should restore edit 1, got: " + area.getText());
+        assertTrue(area.getCursorPosition() == 10,
+            "1st redo cursor must land at end of redone content (10), got " + area.getCursorPosition());
+        assertTrue(mockIme.endCount == 0 && mockIme.dismissCount == 0,
+            "1st redo tap must NOT close IME");
+
+        // 2nd Redo tap: reapplies "25", cursor must land right after "25" (index 22)
+        simulateSceneTap(scene, redoPos.x, redoPos.y);
+        assertTrue("let a = 10;\nlet b = 25;\nlet c = 3;".equals(area.getText()),
+            "2nd redo should restore edit 2, got: " + area.getText());
+        assertTrue(area.getCursorPosition() == 22,
+            "2nd redo cursor must land at end of redone content (22), got " + area.getCursorPosition());
+
+        // 3rd Redo tap (empty redo stack boundary): must still keep IME alive
+        simulateSceneTap(scene, redoPos.x, redoPos.y);
+        assertTrue(scene.getKeyboardFocus() == area, "Empty-stack redo must keep keyboard focus");
+        assertTrue(mockIme.endCount == 0 && mockIme.dismissCount == 0,
+            "Repeated redo at empty stack must still keep IME alive");
+    }
+
+    private static void testFindReplaceFieldFirstTapImeStability(MockBackend mockIme) throws Exception{
+        Scene scene = createPortraitScene(412, 915);
+        mockIme.beginCount = 0;
+        mockIme.syncCount = 0;
+        mockIme.endCount = 0;
+        mockIme.dismissCount = 0;
+        mockIme.keyboardHeightPx = 300;
+        mockIme.lastClient = null;
+
+        TsCodeEditorView view = new TsCodeEditorView();
+        view.setBounds(0f, 0f, 412f, 915f);
+        scene.add(view);
+        view.validate();
+
+        Field findFieldF = TsCodeEditorView.class.getDeclaredField("findField");
+        findFieldF.setAccessible(true);
+        TextField findField = (TextField)findFieldF.get(view);
+
+        Field replaceFieldF = TsCodeEditorView.class.getDeclaredField("replaceField");
+        replaceFieldF.setAccessible(true);
+        TextField replaceField = (TextField)replaceFieldF.get(view);
+
+        Field findClientF = TsCodeEditorView.class.getDeclaredField("findImeClient");
+        findClientF.setAccessible(true);
+        MobileImeBridge.Client findClient = (MobileImeBridge.Client)findClientF.get(view);
+
+        Field replaceClientF = TsCodeEditorView.class.getDeclaredField("replaceImeClient");
+        replaceClientF.setAccessible(true);
+        MobileImeBridge.Client replaceClient = (MobileImeBridge.Client)replaceClientF.get(view);
+
+        Field hasInputDialogField = TextField.class.getDeclaredField("hasInputDialog");
+        hasInputDialogField.setAccessible(true);
+
+        // Before ANY tap, both inline bar fields must already have hasInputDialog=true
+        // so Arc's TextFieldClickListener never triggers GLSurfaceView's competing soft keyboard.
+        assertTrue((Boolean)hasInputDialogField.get(findField),
+            "findField must have hasInputDialog=true before first tap when MobileImeBridge is available");
+        assertTrue((Boolean)hasInputDialogField.get(replaceField),
+            "replaceField must have hasInputDialog=true before first tap when MobileImeBridge is available");
+
+        // Open find bar -> must immediately begin IME for findClient
+        view.openFindBar();
+        view.validate();
+        assertTrue(scene.getKeyboardFocus() == findField, "openFindBar must focus findField");
+        assertTrue(mockIme.beginCount >= 1 && mockIme.lastClient == findClient,
+            "openFindBar must call MobileImeBridge.begin(findClient)");
+
+        // Simulate first direct tap on findField -> must keep IME open without ending/dismissing
+        int prevEnd = mockIme.endCount;
+        int prevDismiss = mockIme.dismissCount;
+        Vec2 findPos = findField.localToStageCoordinates(new Vec2(findField.getWidth() * 0.5f, findField.getHeight() * 0.5f));
+        simulateSceneTap(scene, findPos.x, findPos.y);
+        assertTrue(scene.getKeyboardFocus() == findField, "First tap on findField must keep keyboard focus");
+        assertTrue(mockIme.lastClient == findClient, "First tap on findField must keep findClient active");
+        assertTrue(mockIme.endCount == prevEnd && mockIme.dismissCount == prevDismiss,
+            "First tap on findField must NOT collapse IME (end=" + mockIme.endCount + ", dismiss=" + mockIme.dismissCount + ")");
+
+        // Open replace bar with query populated -> focuses replaceField & calls begin(replaceClient)
+        findField.setText("foo");
+        view.openReplaceBar();
+        view.validate();
+        assertTrue(scene.getKeyboardFocus() == replaceField, "openReplaceBar with query must focus replaceField");
+        assertTrue(mockIme.lastClient == replaceClient, "openReplaceBar must switch IME to replaceClient");
+
+        // Simulate first direct tap on replaceField -> must keep IME open
+        prevEnd = mockIme.endCount;
+        prevDismiss = mockIme.dismissCount;
+        Vec2 repPos = replaceField.localToStageCoordinates(new Vec2(replaceField.getWidth() * 0.5f, replaceField.getHeight() * 0.5f));
+        simulateSceneTap(scene, repPos.x, repPos.y);
+        assertTrue(scene.getKeyboardFocus() == replaceField, "First tap on replaceField must keep keyboard focus");
+        assertTrue(mockIme.lastClient == replaceClient, "First tap on replaceField must keep replaceClient active");
+        assertTrue(mockIme.endCount == prevEnd && mockIme.dismissCount == prevDismiss,
+            "First tap on replaceField must NOT collapse IME");
     }
 
     private static boolean isLabelWrapped(arc.scene.ui.Label lbl){

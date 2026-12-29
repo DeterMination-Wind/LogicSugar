@@ -232,10 +232,14 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
         }
     }
 
-    private static boolean isMobileAccessoryElement(arc.scene.Element el){
+    static boolean isMobileAccessoryElement(arc.scene.Element el){
         arc.scene.Element cur = el;
         while(cur != null){
-            if(cur instanceof TsMobileSymbolBar || cur instanceof TsMobileCompletionBar || "mobileSelectionBar".equals(cur.name)){
+            if(cur instanceof TsMobileSymbolBar
+                || cur instanceof TsMobileCompletionBar
+                || "mobileSelectionBar".equals(cur.name)
+                || "codeUndoBtn".equals(cur.name)
+                || "codeRedoBtn".equals(cur.name)){
                 return true;
             }
             cur = cur.parent;
