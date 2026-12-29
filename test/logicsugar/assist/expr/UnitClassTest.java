@@ -148,7 +148,7 @@ public final class UnitClassTest{
         check(code.contains("sensor "), "condition classifier was not expanded: " + code);
         check(code.contains("op idiv"), "condition family idiv missing");
         check(!SugarCompiler.stripMarkers(code).contains("@__"), "compiled condition leaked a compiler constant");
-        check(code.contains("equal __ls_cond_0 0"), "condition result jump missing");
+        check(code.contains("notEqual __ls_cond_019 2"), "fused condition result jump missing: " + code);
 
         // The carrier keeps the condition source; recompiling it must reproduce the stream.
         String restored = SugarCompiler.restore(code);

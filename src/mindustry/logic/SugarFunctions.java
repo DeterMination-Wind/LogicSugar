@@ -1995,13 +1995,14 @@ public final class SugarFunctions{
                         emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
                         out.append(bodyLabel).append(":\n");
                     }else if(legacyLoop){
-                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
+                        ConditionJump condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(bodyLabel).append(' ').append(condition.op.name()).append(' ')
+                            .append(condition.a).append(' ').append(condition.b).append('\n');
                         out.append("jump ").append(exitLabel).append(" always x false\n");
                         out.append(bodyLabel).append(":\n");
                     }else{
-                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(exitLabel).append(" equal ").append(condition).append(" 0\n");
+                        ConditionJump condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        emitComparisonSkip(condition.op, condition.a, condition.b, exitLabel, bodyLabel, out);
                     }
                 }else if(legacyLoop){
                     out.append(checkLabel).append(":\n");
@@ -2031,13 +2032,14 @@ public final class SugarFunctions{
                         emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
                         out.append(bodyLabel).append(":\n");
                     }else if(legacyLoop){
-                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
+                        ConditionJump condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(bodyLabel).append(' ').append(condition.op.name()).append(' ')
+                            .append(condition.a).append(' ').append(condition.b).append('\n');
                         out.append("jump ").append(exitLabel).append(" always x false\n");
                         out.append(bodyLabel).append(":\n");
                     }else{
-                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(exitLabel).append(" equal ").append(condition).append(" 0\n");
+                        ConditionJump condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        emitComparisonSkip(condition.op, condition.a, condition.b, exitLabel, bodyLabel, out);
                     }
                 }else if(legacyLoop){
                     out.append("jump ").append(bodyLabel).append(' ').append(begin.op.name()).append(' ')
@@ -2104,8 +2106,8 @@ public final class SugarFunctions{
                         emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, target, out);
                         out.append(bodyLabel).append(":\n");
                     }else{
-                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(target).append(" equal ").append(condition).append(" 0\n");
+                        ConditionJump condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        emitComparisonSkip(condition.op, condition.a, condition.b, target, label(prefix, "if_body_", i), out);
                     }
                 }else{
                     emitComparisonSkip(begin.op, begin.value, begin.compare, target, label(prefix, "if_body_", i), out);
@@ -2125,8 +2127,8 @@ public final class SugarFunctions{
                         emitShortCircuitCondition(item.conditionExpr, prefix, i, bodyLabel, target, out);
                         out.append(bodyLabel).append(":\n");
                     }else{
-                        String condition = emitConditionExpression(item.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(target).append(" equal ").append(condition).append(" 0\n");
+                        ConditionJump condition = emitConditionExpression(item.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        emitComparisonSkip(condition.op, condition.a, condition.b, target, label(prefix, "if_body_", i), out);
                     }
                 }else{
                     emitComparisonSkip(item.op, item.value, item.compare, target, label(prefix, "if_body_", i), out);
@@ -2511,10 +2513,40 @@ public final class SugarFunctions{
             ShortCircuitCompiler.labels(labelPrefix));
     }
 
-    /** Compiles an if/elif expression into a compiler-private boolean temporary. */
-    private static String emitConditionExpression(String expression, String prefix, int statementIndex, StringBuilder out,
-                                                  FunctionSet functions, FuncMode mode, CallIds ids,
-                                                  SugarCompiler.SwitchStrategy strategy, SugarCompiler.AssertEmit assertEmit){
+    private static final class ConditionJump{
+        final ConditionOp op;
+        final String a;
+        final String b;
+
+        ConditionJump(ConditionOp op, String a, String b){
+            this.op = op;
+            this.a = a;
+            this.b = b;
+        }
+    }
+
+    /** Returns the matching ConditionOp when an op can be fused directly into a negated jump. */
+    private static ConditionOp fusableConditionOp(String opName){
+        if(opName == null) return null;
+        return switch(opName){
+            case "equal" -> ConditionOp.equal;
+            case "notEqual" -> ConditionOp.notEqual;
+            case "lessThan" -> ConditionOp.lessThan;
+            case "lessThanEq" -> ConditionOp.lessThanEq;
+            case "greaterThan" -> ConditionOp.greaterThan;
+            case "greaterThanEq" -> ConditionOp.greaterThanEq;
+            default -> null;
+        };
+    }
+
+    /**
+     * Compiles an if/elif/while/for expression and returns the jump predicate to test.
+     * When the final instruction is an invertible comparison writing to {@code dest},
+     * that comparison is fused directly into the jump instead of materializing a 0/1 temporary.
+     */
+    private static ConditionJump emitConditionExpression(String expression, String prefix, int statementIndex, StringBuilder out,
+                                                         FunctionSet functions, FuncMode mode, CallIds ids,
+                                                         SugarCompiler.SwitchStrategy strategy, SugarCompiler.AssertEmit assertEmit){
         List<ExprCompiler.Line> ops;
         String base = "__ls_cond_" + prefix.replace('-', '_') + statementIndex;
         String dest = base;
@@ -2523,7 +2555,22 @@ public final class SugarFunctions{
         }catch(Exception e){
             throw new IllegalArgumentException("Invalid condition expression '" + expression + "': " + e.getMessage());
         }
-        for(ExprCompiler.Line line : ops){
+        int emitCount = ops.size();
+        ConditionJump fused = null;
+        if(!ops.isEmpty() && ops.get(ops.size() - 1) instanceof ExprCompiler.OpLine lastOp){
+            ConditionOp condOp = fusableConditionOp(lastOp.op);
+            String lastDest = renameConditionTemp(lastOp.dest, prefix, statementIndex);
+            if(condOp != null && dest.equals(lastDest)){
+                emitCount = ops.size() - 1;
+                fused = new ConditionJump(
+                    condOp,
+                    renameConditionTemp(lastOp.a, prefix, statementIndex),
+                    renameConditionTemp(lastOp.b, prefix, statementIndex)
+                );
+            }
+        }
+        for(int idx = 0; idx < emitCount; idx++){
+            ExprCompiler.Line line = ops.get(idx);
             if(line instanceof ExprCompiler.SensorLine sensor){
                 String a = renameConditionTemp(sensor.a, prefix, statementIndex);
                 String b = renameConditionTemp(sensor.b, prefix, statementIndex);
@@ -2568,7 +2615,7 @@ public final class SugarFunctions{
                 out.append("op ").append(op.op).append(' ').append(d).append(' ').append(a).append(' ').append(b).append('\n');
             }
         }
-        return dest;
+        return fused != null ? fused : new ConditionJump(ConditionOp.notEqual, dest, "0");
     }
 
     private static String renameConditionTemp(String value, String prefix, int statementIndex){

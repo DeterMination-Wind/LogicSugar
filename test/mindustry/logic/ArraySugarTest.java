@@ -249,10 +249,10 @@ public class ArraySugarTest{
         Seq<String> lines = seq(mlog);
         check(hasLine(lines, "read __ls_cond_1 cell1 0"),
             "condition subscript did not lower to a read line:\n" + mlog);
-        check(hasLine(lines, "op greaterThan __ls_cond_1 __ls_cond_1 1"),
-            "condition comparison lost:\n" + mlog);
-        check(hasLine(lines, "jump __ls_stmt_4 equal __ls_cond_1 0"),
-            "branch jump structure broken:\n" + mlog);
+        check(!mlog.contains("op greaterThan __ls_cond_1"),
+            "redundant condition op greaterThan should be fused:\n" + mlog);
+        check(hasLine(lines, "jump __ls_stmt_4 lessThanEq __ls_cond_1 1"),
+            "fused branch jump structure broken:\n" + mlog);
         check(!mlog.contains("array "), "declaration card leaked into condition program: " + mlog);
     }
 
@@ -382,8 +382,8 @@ public class ArraySugarTest{
             + "set x 1\n"
             + "blockend\n";
         String mlog = stripCompile(sugar, SugarCompiler.AssertEmit.strip);
-        check(mlog.contains("op greaterThan __ls_cond_1 8 2"),
-            "len(buf) did not fold to its size literal:\n" + mlog);
+        check(mlog.contains("jump __ls_stmt_4 lessThanEq 8 2"),
+            "len(buf) did not fold into fused jump with its size literal:\n" + mlog);
         check(!mlog.contains("len("), "len() call leaked into the product:\n" + mlog);
         check(!mlog.contains("array "), "array card leaked into the product:\n" + mlog);
     }

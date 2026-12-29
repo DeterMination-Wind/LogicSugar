@@ -978,7 +978,7 @@ public class SugarCompilerSelfTest{
             + "blockend\n";
         String condCompiled = SugarCompiler.compile(condSugar);
         check(condCompiled.contains("jump __ls_func_foo_entry always x false"), "condition expression call was not expanded");
-        check(condCompiled.contains("op greaterThan __ls_cond_0 __ls_cond_0 5"), "condition result was not chained after the call");
+        check(condCompiled.contains("lessThanEq __ls_cond_0 5"), "condition result was not chained into fused jump after the call");
     }
 
     private static void highlightMemberColor(){

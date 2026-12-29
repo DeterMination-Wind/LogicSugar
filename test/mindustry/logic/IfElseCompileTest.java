@@ -75,8 +75,36 @@ public final class IfElseCompileTest{
         check(compiledExpr.contains("op greaterThan __ls_cond_0 a 5"), "expr if comparison emitted");
         check(compiledExpr.contains("op land __ls_cond_0 __ls_cond_0 ready"), "expr if boolean operator emitted");
         check(compiledExpr.contains("jump __ls_if_branch_2 equal __ls_cond_0 0"), "expr if false branch emitted");
-        check(compiledExpr.contains("op notEqual __ls_cond_2 fallback 0"), "expr elif comparison emitted");
-        check(compiledExpr.contains("jump __ls_stmt_5 equal __ls_cond_2 0"), "expr elif false branch emitted");
+        check(!compiledExpr.contains("op notEqual __ls_cond_2"), "expr elif comparison should be fused into jump");
+        check(compiledExpr.contains("jump __ls_stmt_5 equal fallback 0"), "expr elif fused false branch emitted");
+
+        // Fused comparison jump optimization (Example 1 & 2): no redundant op <cmp> + jump equal 0
+        String sensorEqIf = "ifbegin expr \"@unit.armor == 1\" 2\nset a 1\nblockend\n";
+        String compiledSensorEq = SugarCompiler.stripMarkers(SugarCompiler.compile(sensorEqIf)).trim();
+        check(compiledSensorEq.contains("sensor __ls_cond_0 @unit @armor"), "sensor condition emitted: " + compiledSensorEq);
+        check(!compiledSensorEq.contains("op equal"), "redundant op equal should be fused: " + compiledSensorEq);
+        check(compiledSensorEq.contains("jump __ls_stmt_3 notEqual __ls_cond_0 1"), "fused notEqual jump emitted: " + compiledSensorEq);
+
+        String arithGtIf = "ifbegin expr \"@thisx * 100 + 2 > 3\" 2\nset a 1\nblockend\n";
+        String compiledArithGt = SugarCompiler.stripMarkers(SugarCompiler.compile(arithGtIf)).trim();
+        check(compiledArithGt.contains("op mul __ls_cond_0 @thisx 100"), "mul emitted: " + compiledArithGt);
+        check(compiledArithGt.contains("op add __ls_cond_0 __ls_cond_0 2"), "add emitted: " + compiledArithGt);
+        check(!compiledArithGt.contains("op greaterThan"), "redundant op greaterThan should be fused: " + compiledArithGt);
+        check(compiledArithGt.contains("jump __ls_stmt_3 lessThanEq __ls_cond_0 3"), "fused lessThanEq jump emitted: " + compiledArithGt);
+
+        // strictEqual has no single-instruction inverse: must keep op strictEqual + jump equal 0
+        String strictIf = "ifbegin expr \"@unit.type === @flare\" 2\nset a 1\nblockend\n";
+        String compiledStrict = SugarCompiler.stripMarkers(SugarCompiler.compile(strictIf)).trim();
+        check(compiledStrict.contains("op strictEqual __ls_cond_0 __ls_cond_0 @flare"), "strictEqual kept as op: " + compiledStrict);
+        check(compiledStrict.contains("jump __ls_stmt_3 equal __ls_cond_0 0"), "strictEqual jump equal 0 kept: " + compiledStrict);
+
+        // Decompiler round-trip of fused comparisons
+        SugarDecompiler.Result decSensor = SugarDecompiler.decompile(SugarDecompiler.stripMetadata(SugarCompiler.compile(sensorEqIf)));
+        check(decSensor.verified, "fused sensor comparison decompile verified: " + decSensor.notes);
+        check(decSensor.sugar.contains("ifbegin expr"), "fused sensor comparison recovered as expr if: " + decSensor.sugar);
+        SugarDecompiler.Result decArith = SugarDecompiler.decompile(SugarDecompiler.stripMetadata(SugarCompiler.compile(arithGtIf)));
+        check(decArith.verified, "fused arith comparison decompile verified: " + decArith.notes);
+        check(decArith.sugar.contains("ifbegin expr"), "fused arith comparison recovered as expr if: " + decArith.sugar);
 
         // while with Expr condition: the condition lowers to op + a notEqual enter jump
         String exprWhile = "whilebegin expr \"x < 10 && ready\" 2\nset y 1\nblockend\n";

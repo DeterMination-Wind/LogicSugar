@@ -3441,8 +3441,9 @@ public final class SugarDecompiler{
             }
             if(producers.isEmpty() || cursor >= limit) return null;
             Statement gate = program.statements.get(cursor);
-            if(!gate.isConditional() || !gate.token(4).equals("0")
-                || (!gate.token(2).equals("equal") && !gate.token(2).equals("notEqual"))) return null;
+            if(!gate.isConditional()) return null;
+            ConditionOp gateOp = op(gate.token(2));
+            if(gateOp == null || gateOp == ConditionOp.always || gateOp == ConditionOp.strictEqual) return null;
 
             Set<String> destinations = new HashSet<>();
             Map<String, Integer> firstDefinition = new HashMap<>();
@@ -3452,8 +3453,25 @@ public final class SugarDecompiler{
                 destinations.add(destination);
                 firstDefinition.putIfAbsent(destination, start + i);
             }
-            String root = gate.token(3);
-            if(!destinations.contains(root) || !root.equals(chainDestination(producers.get(producers.size() - 1)))) return null;
+
+            String lastDest = chainDestination(producers.get(producers.size() - 1));
+            String gateA = gate.token(3);
+            String gateB = gate.token(4);
+            boolean isLegacyTwoJump = cursor + 1 < limit
+                && program.statements.get(cursor + 1).isAlways()
+                && gate.target == cursor + 2;
+            boolean truthyGate = gateB.equals("0") && gateA.equals(lastDest)
+                && (isLegacyTwoJump ? gateOp == ConditionOp.notEqual : gateOp == ConditionOp.equal);
+            boolean allPrivate = true;
+            for(String destName : destinations){
+                if(!destName.startsWith("__ls_cond_")){
+                    allPrivate = false;
+                    break;
+                }
+            }
+            boolean fusedComparisonGate = !truthyGate && allPrivate
+                && (gateA.equals(lastDest) || gateB.equals(lastDest));
+            if(!truthyGate && !fusedComparisonGate) return null;
 
             // An operand may refer to a chain destination only after that name has been defined.
             // Otherwise it is an external value which would be accidentally alpha-renamed.
@@ -3476,9 +3494,23 @@ public final class SugarDecompiler{
                 if(statement.target > start && statement.target <= cursor) return null;
             }
 
-            String expression = rebuildEager(producers);
+            String expression;
+            if(truthyGate){
+                expression = rebuildEager(producers);
+            }else{
+                ConditionOp positiveOp = isLegacyTwoJump ? gateOp : unNegate(gateOp);
+                if(positiveOp == null) return null;
+                String syntheticDest = "__ls_fused_cond";
+                while(destinations.contains(syntheticDest) || syntheticDest.equals(gateA) || syntheticDest.equals(gateB)){
+                    syntheticDest = syntheticDest + "_";
+                }
+                List<Statement> withGate = new ArrayList<>(producers.size() + 1);
+                withGate.addAll(producers);
+                withGate.add(new Statement(new String[]{"op", positiveOp.name(), syntheticDest, gateA, gateB}));
+                expression = rebuildEager(withGate);
+            }
             if(expression == null) return null;
-            return new ConditionParse(start, cursor, cursor + 1, gate.target,
+            return new ConditionParse(start, cursor, isLegacyTwoJump ? gate.target : cursor + 1, gate.target,
                 new Condition(expression));
         }
 

@@ -262,8 +262,8 @@ public class RecordTest{
         String mlog = stripCompile(sugar);
         check(mlog.contains("set __ls_cond_1 p_f1"), "record read missing in the lowered condition:\n" + mlog);
         check(mlog.contains("set __ls_cond_11 p_f2"), "second record read missing in the lowered condition:\n" + mlog);
-        check(mlog.contains("op greaterThan __ls_cond_1 __ls_cond_1 __ls_cond_11"),
-            "condition comparison missing:\n" + mlog);
+        check(mlog.contains("jump __ls_stmt_4 lessThanEq __ls_cond_1 __ls_cond_11"),
+            "fused condition comparison jump missing:\n" + mlog);
         check(!mlog.contains("ifbegin") && !mlog.contains("record "), "sugar residue in the product:\n" + mlog);
     }
 
