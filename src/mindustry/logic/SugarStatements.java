@@ -861,6 +861,8 @@ public final class SugarStatements{
         public boolean valueMode;
         /** True (default) = bare @counter jump table (no floor / bounds / oob); false = guarded bounds mode. */
         public boolean rawTable = true;
+        /** False (default) = shared @counter jump-table subroutine; true = inline jump table at each call site. */
+        public boolean inlineTable;
 
         @Override
         public void build(Table table){
@@ -878,6 +880,7 @@ public final class SugarStatements{
                     row2.left();
                     row2.table(this::rebuildKindMode).left();
                     row2.table(this::rebuildTableMode).padLeft(6f).left();
+                    row2.table(this::rebuildInlineMode).padLeft(6f).left();
                 }).left().padTop(2f);
             }else{
                 table.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
@@ -886,6 +889,7 @@ public final class SugarStatements{
                 field(table, size, v -> size = v).width(52f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
                 table.table(this::rebuildKindMode).padLeft(8f).left();
                 table.table(this::rebuildTableMode).padLeft(6f).left();
+                table.table(this::rebuildInlineMode).padLeft(6f).left();
             }
         }
 
@@ -917,6 +921,20 @@ public final class SugarStatements{
             }, Styles.logict, () -> {}).height(38f).minWidth(64f).self(c -> hint(c, "unitpool.table"));
         }
 
+        private void rebuildInlineMode(Table t){
+            t.clearChildren();
+            t.left();
+            t.update(() -> t.setColor(elem == null ? Pal.logicControl : elem.color));
+            t.button(b -> {
+                b.add(text(inlineTable ? "unitpool.inline.inline" : "unitpool.inline.sub", inlineTable ? "inline" : "shared"));
+                b.clicked(() -> {
+                    inlineTable = !inlineTable;
+                    rebuildInlineMode(t);
+                    SugarCanvas.refreshCurrent();
+                });
+            }, Styles.logict, () -> {}).height(38f).minWidth(64f).self(c -> hint(c, "unitpool.inline"));
+        }
+
         @Override public String name(){ return cardText("unitpool.card", "UnitPool"); }
         @Override public String typeName(){ return "UnitPool"; }
         @Override public String searchTerms(){ return "unitpool pool ubind flag squad value regarray raw"; }
@@ -926,8 +944,9 @@ public final class SugarStatements{
         public void write(StringBuilder out){
             out.append("unitpool ").append(optional(name))
                 .append(' ').append(optional(size))
-                .append(' ').append(valueMode ? "value" : "unit");
-            if(!rawTable) out.append(" bounds");
+                .append(' ').append(valueMode ? "value" : "unit")
+                .append(' ').append(rawTable ? "raw" : "bounds")
+                .append(' ').append(inlineTable ? "inline" : "sub");
         }
     }
 
@@ -2197,7 +2216,14 @@ public final class SugarStatements{
         String kind = optionalValue(tokenAt(tokens, 3));
         result.valueMode = "value".equals(kind);
         String tm = optionalValue(tokenAt(tokens, 4));
-        result.rawTable = !"bounds".equals(tm);
+        String im = optionalValue(tokenAt(tokens, 5));
+        if("inline".equals(tm)){
+            result.rawTable = true;
+            result.inlineTable = true;
+        }else{
+            result.rawTable = !"bounds".equals(tm);
+            result.inlineTable = "inline".equals(im);
+        }
         return result;
     }
 

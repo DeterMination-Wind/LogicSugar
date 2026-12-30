@@ -115,6 +115,7 @@ public final class PropertyRegressionTest{
         prop33PythonCondUnaryBangAndStrictEq();
         prop34DiagnosticsExactLineWithFuncDefAndMultiThread(rng);
         prop35Issues45_46_47AndReconstructSetting();
+        prop36UnitPoolInlineJumpTable();
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -2234,5 +2235,126 @@ public final class PropertyRegressionTest{
         assertTrue(logicsugar.LogicSugarSettings.reconstructMlog(),
             "prop35(setting): reconstructMlog must default to true");
         totalChecks++;
+    }
+
+    /**
+     * Property 36: UnitPool inline jump-table mode (default remains shared @counter subroutine).
+     * Verifies TS/Python/C++ round-trip bijection, zero subroutine emission, 4-instruction raw
+     * variable read/write/bind, and exact LExecutor runtime semantics for both raw and bounds modes.
+     */
+    private static void prop36UnitPoolInlineJumpTable(){
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        TsDiagnosticsEngine.AnalysisContext tsCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+
+        // 1. Round-trip bijection across TS / Python / C++ for all 4 inline combinations
+        String[] decls = {
+            "const sq = unitpool(6, \"inline\");\nlet i = 2;\nsq.set(i, @unit);\nsq.bind(i);\n",
+            "const sq = unitpool(6, \"value\", \"inline\");\nlet i = 2;\nsq.set(i, 42);\nlet v = sq.get(i);\n",
+            "const sq = unitpool(6, \"unit\", \"bounds\", \"inline\");\nlet i = 2;\nsq.set(i, @unit);\nsq.bind(i);\n",
+            "const sq = unitpool(6, \"value\", \"bounds\", \"inline\");\nlet i = 2;\nsq.set(i, 42);\nlet v = sq.get(i);\n"
+        };
+        for(String src : decls){
+            TsDiagnosticsEngine.DeepResult res = TsBridge.compile(src, tsCtx, cCtx);
+            assertTrue(res.canSave(), "prop36 inline unitpool failed: " + res.allDiagnostics);
+            assertTrue(!res.compiledMlog.contains("_ret") && !res.compiledMlog.contains("set @counter __ls_up_"),
+                "prop36 inline unitpool must not emit @counter subroutine:\n" + res.compiledMlog);
+            assertTrue(res.compiledMlog.contains("op mul __ls_up_i ") && res.compiledMlog.contains("op add @counter @counter __ls_up_i"),
+                "prop36 inline unitpool must emit inline jump table:\n" + res.compiledMlog);
+            for(CodeLanguage lang : CodeLanguage.values()){
+                SugarToTs.EmitResult rt = SugarToTs.emit(res.sugarCode, false, lang);
+                assertTrue(!rt.tsCode.contains("__raw(") && rt.tsCode.contains("\"inline\""),
+                    "prop36 (" + lang + ") lost inline option or leaked __raw:\n" + rt.tsCode);
+                TsDiagnosticsEngine.DeepResult back = TsBridge.compile(
+                    rt.tsCode, TsDiagnosticsEngine.AnalysisContext.simple(false, lang), cCtx);
+                assertTrue(back.canSave() && res.sugarCode.trim().equals(back.sugarCode.trim()),
+                    "prop36 (" + lang + ") round-trip mismatch:\nORIG:\n" + res.sugarCode + "\nBACK:\n" + back.sugarCode);
+            }
+            totalChecks += 6;
+        }
+
+        // 2. Runtime execution on LExecutor (raw + bounds) + verify 4-instruction dynamic get/set in raw mode
+        for(boolean bounded : new boolean[]{false, true}){
+            String modeTok = bounded ? "bounds inline" : "raw inline";
+            StringBuilder sugar = new StringBuilder();
+            sugar.append("unitpool p 6 value ").append(modeTok).append("\n");
+            sugar.append("set sum 0\n");
+            sugar.append("forbegin i 0 1 lessThan 6 4\n");
+            sugar.append("op add v i 10\n");
+            sugar.append("unitpoolop p set i v ~\n");
+            sugar.append("blockend\n");
+            sugar.append("forbegin j 0 1 lessThan 6 8\n");
+            sugar.append("unitpoolop p get j ~ got\n");
+            sugar.append("op add sum sum got\n");
+            sugar.append("blockend\n");
+            if(bounded){
+                sugar.append("set badNeg -1\n");
+                sugar.append("unitpoolop p get badNeg ~ oob1\n");
+                sugar.append("set badHi 6\n");
+                sugar.append("unitpoolop p get badHi ~ oob2\n");
+                sugar.append("set fracIdx 2.9\n");
+                sugar.append("unitpoolop p get fracIdx ~ fracOut\n");
+            }
+            String compiled = SugarCompiler.compile(sugar.toString(), SugarCompiler.FuncMode.normal);
+            StringBuilder eb = new StringBuilder();
+            for(String ln : compiled.split("\n")){
+                String t = ln.trim();
+                if(t.isEmpty() || t.startsWith("#") || t.startsWith("set __ls_sugar ")) continue;
+                if(t.equals("set @counter 0")){
+                    eb.append("stop\n");
+                    continue;
+                }
+                eb.append(ln).append('\n');
+            }
+            LExecutor exec = new LExecutor();
+            exec.load(LAssembler.assemble(eb.toString(), false));
+            for(int step = 0; step < 500 && exec.counter.numval < exec.instructions.length; step++){
+                exec.runOnce();
+            }
+            mindustry.logic.LVar sv = exec.optionalVar("sum");
+            assertTrue(sv != null && sv.numval == 75.0,
+                "prop36 inline (" + modeTok + ") expected sum=75 got=" + (sv == null ? "null" : sv.numval)
+                    + "\nCODE:\n" + compiled);
+            if(bounded){
+                for(String oobName : new String[]{"oob1", "oob2"}){
+                    mindustry.logic.LVar ov = exec.optionalVar(oobName);
+                    assertTrue(ov != null && ov.isobj && ov.objval == null,
+                        "prop36 inline bounds expected null for " + oobName);
+                }
+                mindustry.logic.LVar fv = exec.optionalVar("fracOut");
+                assertTrue(fv != null && fv.numval == 12.0,
+                    "prop36 inline bounds expected floor(2.9)->slot2=12, got=" + (fv == null ? "null" : fv.numval));
+                totalChecks += 3;
+            }
+            totalChecks++;
+        }
+
+        // 3. Measure exact dynamic instruction count for a single raw inline set + get (must be <= 4 each)
+        String benchSugar = ""
+            + "unitpool p 6 value raw inline\n"
+            + "set idx 2\n"
+            + "unitpoolop p set idx 99 ~\n"
+            + "unitpoolop p get idx ~ out\n";
+        String benchCompiled = SugarCompiler.compile(benchSugar, SugarCompiler.FuncMode.normal);
+        StringBuilder bb = new StringBuilder();
+        for(String ln : benchCompiled.split("\n")){
+            String t = ln.trim();
+            if(t.isEmpty() || t.startsWith("#") || t.startsWith("set __ls_sugar ")) continue;
+            if(t.equals("set @counter 0")){ bb.append("stop\n"); continue; }
+            bb.append(ln).append('\n');
+        }
+        LExecutor bExec = new LExecutor();
+        bExec.load(LAssembler.assemble(bb.toString(), false));
+        int steps = 0;
+        while(steps < 50 && bExec.counter.numval < bExec.instructions.length){
+            int before = (int)bExec.counter.numval;
+            bExec.runOnce();
+            steps++;
+            if(bExec.counter.numval == before) break; // stop instruction reached
+        }
+        mindustry.logic.LVar outVar = bExec.optionalVar("out");
+        assertTrue(outVar != null && outVar.numval == 99.0, "prop36 bench expected out=99");
+        // 1 (set idx 2) + 4 (inline set) + 4 (inline get) + 1 (stop) = 10 steps
+        assertTrue(steps <= 10, "prop36 bench expected <= 10 total steps (4 per inline set/get), got " + steps + "\n" + benchCompiled);
+        totalChecks += 2;
     }
 }

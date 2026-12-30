@@ -1372,10 +1372,16 @@ public final class TsToSugar{
                     String name = targetVar != null ? targetVar : "squad";
                     declaredUnitPools.add(name);
                     String sz = argOp(call, 0, "4", tsLine);
-                    String kind = call.args.size() >= 2 ? unquoteIdent(call, 1, "unit") : "unit";
-                    if(!"value".equals(kind)) kind = "unit";
-                    String tm = call.args.size() >= 3 ? unquoteIdent(call, 2, "") : "";
-                    emitLine(tsLine, "unitpool " + name + " " + sz + " " + kind + ("bounds".equals(tm) ? " bounds" : ""));
+                    String kind = "unit";
+                    String tm = "raw";
+                    String im = "sub";
+                    for(int ai = 1; ai < call.args.size(); ai++){
+                        String opt = unquoteIdent(call, ai, "");
+                        if("value".equals(opt) || "unit".equals(opt)) kind = opt;
+                        else if("bounds".equals(opt) || "raw".equals(opt)) tm = opt;
+                        else if("inline".equals(opt) || "sub".equals(opt)) im = opt;
+                    }
+                    emitLine(tsLine, "unitpool " + name + " " + sz + " " + kind + " " + tm + " " + im);
                     return true;
                 }
                 case "flaglayout": {

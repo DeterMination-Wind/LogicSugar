@@ -691,16 +691,20 @@ public final class SugarToTs{
                 String sz = get(tok, 2, "4");
                 String kind = get(tok, 3, "unit");
                 String tm = get(tok, 4, "");
+                String im = get(tok, 5, "");
                 boolean isValue = "value".equals(kind);
                 boolean bounded = "bounds".equals(tm);
+                boolean inlined = "inline".equals(tm) || "inline".equals(im);
                 declaredVars.add(uname);
                 String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
                 String kindStr = isValue ? "value" : "unit";
                 String extraArgs;
                 if(bounded){
-                    extraArgs = ", \"" + kindStr + "\", \"bounds\"";
+                    extraArgs = ", \"" + kindStr + "\", \"bounds\"" + (inlined ? ", \"inline\"" : "");
                 }else if(isValue){
-                    extraArgs = ", \"value\"";
+                    extraArgs = ", \"value\"" + (inlined ? ", \"inline\"" : "");
+                }else if(inlined){
+                    extraArgs = ", \"inline\"";
                 }else{
                     extraArgs = "";
                 }
