@@ -1856,6 +1856,7 @@ public final class SugarFunctions{
             }else if(c == '@'){
                 int start = i++;
                 while(i < expr.length() && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                if(!logicsugar.assist.expr.ExprCompiler.isNonHyphenBuiltinAt(expr.substring(start, i)))
                 while(i < expr.length() && expr.charAt(i) == '-' && i + 1 < expr.length()
                     && ((expr.charAt(i + 1) >= 'a' && expr.charAt(i + 1) <= 'z')
                         || (expr.charAt(i + 1) >= 'A' && expr.charAt(i + 1) <= 'Z'))){

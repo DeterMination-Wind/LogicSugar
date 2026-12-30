@@ -2517,7 +2517,9 @@ public class BoxSelect{
 
         insertPastedStatements(canvas, insertPos, incoming);
         // 外来 op 链（旧载荷 / 纯 mlog 片段）按重开处理器的同一口径折回表达式卡；折不动就原样留着。
-        ExprHook.foldAll(canvas);
+        if(logicsugar.LogicSugarSettings.reconstructMlog()){
+            ExprHook.foldAll(canvas);
+        }
 
         finalizeLayout(canvas);
         // 插入改变了所有下标，跳转层与结构引导线都要跟着重算

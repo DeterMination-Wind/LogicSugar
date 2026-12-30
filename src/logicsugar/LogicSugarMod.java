@@ -618,6 +618,7 @@ public class LogicSugarMod extends Mod{
         table.pref(new LogicSugarSettings.FuncModeSetting(LogicSugarSettings.settingFuncMode, "normal"));
         table.pref(new LogicSugarSettings.SwitchStrategySetting(LogicSugarSettings.settingSwitchStrategy, "auto"));
         table.pref(new LogicSugarSettings.AssertEmitSetting(LogicSugarSettings.settingAssertEmit, "strip"));
+        table.checkPref(LogicSugarSettings.settingReconstructMlog, true);
         // Reachable in the aggregate form too: this is the only settings page a Neon user sees, and
         // without it the editor conflict stays stuck on whatever value it happens to hold.
         table.pref(new LogicSugarSettings.EditorConflictSetting(LogicSugarMod.settingEditorConflict, LogicSugarMod.EditorConflict.ask.id));

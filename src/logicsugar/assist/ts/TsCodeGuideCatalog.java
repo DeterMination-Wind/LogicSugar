@@ -335,10 +335,10 @@ public final class TsCodeGuideCatalog{
         }
         if("unitpool".equals(sym)){
             String syn = l == CodeLanguage.PYTHON
-                ? "squad = unitpool(6)  # 或 unitpool(6, \"value\")"
+                ? "squad = unitpool(6)  # 可选 \"value\", \"bounds\", \"inline\""
                 : (l == CodeLanguage.CPP
-                    ? "auto squad = unitpool(6); // 或 unitpool(6, \"value\");"
-                    : "const squad = unitpool(6); // or unitpool(6, \"value\");");
+                    ? "auto squad = unitpool(6); // 可选 \"value\", \"bounds\", \"inline\""
+                    : "const squad = unitpool(6); // optional: \"value\", \"bounds\", \"inline\"");
             String ex = l == CodeLanguage.PYTHON
                 ? "squad = unitpool(6)\nsquad.set(0, @unit)\nsquad.bind(i)\nf = read(squad, 0)\nwrite(f, squad, 0)\nsquad.syncTo(bigmem, 0)"
                 : (l == CodeLanguage.CPP

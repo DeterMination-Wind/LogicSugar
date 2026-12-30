@@ -506,6 +506,37 @@ public final class TsTypeChecker{
                                 "ts.sem.unitpool-size", "logicsugar.ts.diag.unitpool_size",
                                 "unitpool size must be a positive integer (>= 1)"));
                         }
+                        boolean seenKind = false, seenTable = false, seenDispatch = false;
+                        for(int ai = 1; ai < call.args.size(); ai++){
+                            TsAst.Expr optExpr = call.args.get(ai);
+                            String optVal = (optExpr instanceof TsAst.StringLit sl) ? sl.value : null;
+                            if("unit".equals(optVal) || "value".equals(optVal)){
+                                if(seenKind){
+                                    diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                        "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                        "{0}", "duplicate unitpool kind option '" + optVal + "'"));
+                                }
+                                seenKind = true;
+                            }else if("raw".equals(optVal) || "bounds".equals(optVal)){
+                                if(seenTable){
+                                    diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                        "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                        "{0}", "duplicate unitpool table option '" + optVal + "'"));
+                                }
+                                seenTable = true;
+                            }else if("sub".equals(optVal) || "inline".equals(optVal)){
+                                if(seenDispatch){
+                                    diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                        "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                        "{0}", "duplicate unitpool dispatch option '" + optVal + "'"));
+                                }
+                                seenDispatch = true;
+                            }else{
+                                diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                    "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                    "{0}", "invalid unitpool option (expected \"unit\" | \"value\" | \"raw\" | \"bounds\" | \"sub\" | \"inline\")"));
+                            }
+                        }
                     }
                 }
                 return;

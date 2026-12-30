@@ -394,11 +394,16 @@ public final class LogicSugarSettings{
             table.row();
         }
     }
-    /** Default editor mode preference ("block" | "code" | "remember"), registered in both standalone and Neon modes. */
+    /** Whether vanilla Mlog without LogicSugar metadata should be automatically reconstructed on open. */
     public static boolean reconstructMlog(){
-        return Core.settings == null || Core.settings.getBool(settingReconstructMlog, true);
+        try{
+            return Core.settings == null || Core.settings.getBool(settingReconstructMlog, true);
+        }catch(Throwable ignored){
+            return true;
+        }
     }
 
+    /** Default editor mode preference ("block" | "code" | "remember"), registered in both standalone and Neon modes. */
     public static String editorDefaultMode(){
         try{
             return Core.settings == null ? "block" : Core.settings.getString(settingEditorDefaultMode, "block");

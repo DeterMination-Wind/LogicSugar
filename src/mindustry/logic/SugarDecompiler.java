@@ -246,6 +246,10 @@ public final class SugarDecompiler{
             // recovered candidate regenerates its own carrier, which the verification strips,
             // while the target stream still contains the old one. Retry on the bare
             // instruction stream; the same recompilation gate applies.
+            if(!logicsugar.LogicSugarSettings.reconstructMlog()){
+                notes.add("stored sugar carrier was stale; skipped reconstruction (logicsugar.reconstructMlog=false)");
+                return new Result(input, false, "raw", 0, 0, notes);
+            }
             String bare = stripCarrierVariables(input);
             if(!bare.trim().isEmpty()){
                 List<String> retryNotes = new ArrayList<>();

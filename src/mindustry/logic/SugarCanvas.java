@@ -131,7 +131,9 @@ public class SugarCanvas extends LCanvas{
             // 随之被移除；installGuideLayer 只在 rebuild() 里调用（重开才触发），所以
             // 这里必须重装，否则粘贴导入后所有结构竖线消失且新增/删除语句都无法恢复。
             installGuideLayer();
-            ExprHook.foldAll(this, importPlan.hints());
+            if(logicsugar.LogicSugarSettings.reconstructMlog() || !importPlan.hints().isEmpty() || SugarCompiler.isSugarProgram(asm)){
+                ExprHook.foldAll(this, importPlan.hints());
+            }
         }finally{
             suppressHistory = previous;
         }

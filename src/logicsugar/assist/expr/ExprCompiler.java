@@ -467,7 +467,7 @@ public class ExprCompiler{
                 if(i == start){
                     if(c == '@') i++;
                     while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
-                    if(c == '@'){
+                    if(c == '@' && !isNonHyphenBuiltinAt(expr.substring(start, i))){
                         while(i < len && expr.charAt(i) == '-' && i + 1 < len && isAsciiLetter(expr.charAt(i + 1))){
                             i++;
                             while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
@@ -2347,9 +2347,10 @@ public class ExprCompiler{
             return new Ternary(cond, operandToNode(sel.a), operandToNode(sel.b));
         }
         if(!(op instanceof OpLine opLine)) return null;
-        // read 指令行未命中注册表（含手写 read）：Block 模式不折叠，Code 模式允许折为 mem[idx]
+        // read 指令行未命中注册表（含手写 read）：Block 模式不折叠，Code 模式仅当内存名为合法标识符时折为 mem[idx]
         if(op instanceof ReadLine){
-            return allowRawMemoryRead ? new Index(operandToNode(opLine.a), operandToNode(opLine.b)) : null;
+            return (allowRawMemoryRead && isCodeIdentName(opLine.a))
+                ? new Index(operandToNode(opLine.a), operandToNode(opLine.b)) : null;
         }
         // sensor 指令 → 成员访问节点（unit.Health）
         if(op instanceof SensorLine){
@@ -2673,7 +2674,23 @@ public class ExprCompiler{
         CODE_PREC_SHIFT = 10, CODE_PREC_ADD = 11, CODE_PREC_MUL = 12, CODE_PREC_POW = 13,
         CODE_PREC_UNARY = 14, CODE_PREC_ATOM = 15;
 
-    private static int codePrecedence(String op){
+    private static int codePrecedence(String op, boolean python){
+        if(python){
+            switch(op){
+                case "lor": case "or": return CODE_PREC_OR;
+                case "land": return CODE_PREC_AND;
+                case "equal": case "notEqual": case "strictEqual":
+                case "lessThan": case "greaterThan": case "lessThanEq": case "greaterThanEq":
+                    return 5; // Python: comparisons bind looser than bitwise |, ^, &
+                case "xor": return 7;
+                case "and": return 8;
+                case "shl": case "shr": case "ushr": return CODE_PREC_SHIFT;
+                case "add": case "sub": return CODE_PREC_ADD;
+                case "mul": case "div": case "mod": return CODE_PREC_MUL;
+                case "pow": return CODE_PREC_POW;
+                default: return CODE_PREC_ATOM;
+            }
+        }
         switch(op){
             case "lor": case "or": return CODE_PREC_OR;
             case "land": return CODE_PREC_AND;
@@ -2724,10 +2741,10 @@ public class ExprCompiler{
             if(node instanceof Unary) return "(" + text + ")";
             if(!(node instanceof Binary binary)) return text;
             if(!rightChild) return "(" + text + ")";
-            return "pow".equals(binary.op) || codePrecedence(binary.op) >= CODE_PREC_POW ? text : "(" + text + ")";
+            return "pow".equals(binary.op) || codePrecedence(binary.op, python) >= CODE_PREC_POW ? text : "(" + text + ")";
         }
         if(!(node instanceof Binary binary)) return text;
-        int childPrec = codePrecedence(binary.op);
+        int childPrec = codePrecedence(binary.op, python);
         boolean parens = childPrec < parentPrec || (childPrec == parentPrec && rightChild);
         return parens ? "(" + text + ")" : text;
     }
@@ -2817,7 +2834,7 @@ public class ExprCompiler{
             if(FUNC_BINARY_OPS.contains(b.op)){
                 return b.op + "(" + codeNodeToString(b.l, python) + ", " + codeNodeToString(b.r, python) + ")";
             }
-            int prec = codePrecedence(b.op);
+            int prec = codePrecedence(b.op, python);
             String left = codeOperand(b.l, prec, false, b.op, python);
             String right = codeOperand(b.r, prec, true, b.op, python);
             return left + " " + codeBinarySymbol(b.op, python) + " " + right;
@@ -2847,6 +2864,30 @@ public class ExprCompiler{
     }
 
     /** 判断变量名是否为临时变量（_0, _1, _2 ... 格式，_ 后必须跟数字） */
+    /** Built-in Mindustry @ globals that never have hyphenated content names; e.g. @thisx-a is subtraction. */
+    public static boolean isNonHyphenBuiltinAt(String stem){
+        if(stem == null) return false;
+        switch(stem){
+            case "@thisx": case "@thisy": case "@counter": case "@time": case "@tick":
+            case "@second": case "@minute": case "@waveNumber": case "@mapw": case "@maph":
+            case "@links": case "@ipt": case "@unit": case "@this": case "@client": case "@server":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isCodeIdentName(String s){
+        if(s == null || s.isEmpty()) return false;
+        char c0 = s.charAt(0);
+        if(!(Character.isLetter(c0) || c0 == '_')) return false;
+        for(int i = 1; i < s.length(); i++){
+            char c = s.charAt(i);
+            if(!(Character.isLetterOrDigit(c) || c == '_')) return false;
+        }
+        return true;
+    }
+
     public static boolean isTemp(String name){
         if(name == null || name.length() < 2 || !name.startsWith(TMP)) return false;
         for(int i = 1; i < name.length(); i++){

@@ -116,6 +116,7 @@ public final class PropertyRegressionTest{
         prop34DiagnosticsExactLineWithFuncDefAndMultiThread(rng);
         prop35Issues45_46_47AndReconstructSetting();
         prop36UnitPoolInlineJumpTable();
+        prop37AuditEdgeCases();
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -2356,5 +2357,164 @@ public final class PropertyRegressionTest{
         // 1 (set idx 2) + 4 (inline set) + 4 (inline get) + 1 (stop) = 10 steps
         assertTrue(steps <= 10, "prop36 bench expected <= 10 total steps (4 per inline set/get), got " + steps + "\n" + benchCompiled);
         totalChecks += 2;
+    }
+
+    /**
+     * Property 37: Strict audit regression tests covering:
+     * (1) @thisx-a subtraction vs @pyratite-mixer identifier;
+     * (2) Python bitwise vs comparison precedence;
+     * (3) SugarToTs Case 4b temp dependency hazard, non-ident read, switchbeginc sensor, non-commutative Case 3;
+     * (4) UnitPool inline inside inlined funcdef (multi-call label uniqueness), aliasing (dst==idx, u==__ls_up_i),
+     *     size==4 select retention, and invalid/duplicate option diagnostics;
+     * (5) logicsugar.reconstructMlog=false gating for vanilla Mlog, valid stored Sugar, and stale carriers.
+     */
+    private static void prop37AuditEdgeCases(){
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        TsDiagnosticsEngine.AnalysisContext tsCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+
+        // 1. @thisx-a must compile as subtraction, NOT single identifier
+        java.util.List<logicsugar.assist.expr.ExprCompiler.Line> subLines =
+            logicsugar.assist.expr.ExprCompiler.compile("d", "@thisx-a");
+        assertTrue(subLines.size() == 1 && subLines.get(0) instanceof logicsugar.assist.expr.ExprCompiler.OpLine op
+            && "sub".equals(op.op) && "@thisx".equals(op.a) && "a".equals(op.b),
+            "prop37(1): @thisx-a must tokenize as subtraction, got: " + subLines);
+        totalChecks++;
+
+        // 2. Python bitwise vs comparison precedence: (a == b) & c must keep parens
+        String pyBitCmp = logicsugar.assist.expr.ExprCompiler.formatCodeExpression("(a == b) & c", true);
+        assertTrue(pyBitCmp.contains("(a == b) & c"),
+            "prop37(2): Python bitwise & binds tighter than ==, must preserve parens, got: " + pyBitCmp);
+        totalChecks++;
+
+        // 3a. SugarToTs Case 4b temp dependency hazard: producer 2 reads d1[0]
+        String hazard = "op add _t0 a 1\nop mul _t1 _t0 2\nwrite _t1 mem _t0\n";
+        String hazardOut = SugarToTs.emit(hazard, false, CodeLanguage.TS).tsCode;
+        assertTrue(!hazardOut.contains("mem[a + 1] = _t0 * 2"),
+            "prop37(3a): Case 4b leaked undefined _t0:\n" + hazardOut);
+        // 3b. Raw ReadLine with numeric mem must not fold to 0[i]
+        String numRead = "read _0 0 i\nop add x _0 1\n";
+        String numReadOut = SugarToTs.emit(numRead, false, CodeLanguage.TS).tsCode;
+        assertTrue(!numReadOut.contains("0[i]"),
+            "prop37(3b): non-identifier ReadLine folded to 0[i]:\n" + numReadOut);
+        // 3c. Collapsed switchbeginc with sensor temp folds cleanly
+        String swc = "sensor _t0 item @config\nswitchbeginc _t0 3\ncase @coal\nset r 1\nblockend\n";
+        String swcPy = SugarToTs.emit(swc, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(swcPy.contains("match item.config:") && !swcPy.contains("_t0"),
+            "prop37(3c): switchbeginc sensor peephole failed:\n" + swcPy);
+        // 3d. Non-commutative op sub _t0 rhs _t0 (temp on RIGHT) must NOT fold to mem[i] -= rhs
+        String nonComm = "read _t0 mem i\nop sub _t0 10 _t0\nwrite _t0 mem i\n";
+        String nonCommOut = SugarToTs.emit(nonComm, false, CodeLanguage.TS).tsCode;
+        assertTrue(!nonCommOut.contains("mem[i] -= 10"),
+            "prop37(3d): non-commutative sub with temp on right mis-folded:\n" + nonCommOut);
+        totalChecks += 4;
+
+        // 4a. UnitPool inline inside a funcdef called twice under FuncMode.inline -> unique labels & exact runtime
+        String fnInlineSugar = ""
+            + "unitpool p 6 value raw inline\n"
+            + "funcdef writeAndRead idx,val 5\n"
+            + "unitpoolop p set idx val ~\n"
+            + "unitpoolop p get idx ~ r\n"
+            + "return r\n"
+            + "blockend\n"
+            + "set i1 1\n"
+            + "funccall writeAndRead \"i1, 20\" a\n"
+            + "set i2 4\n"
+            + "funccall writeAndRead \"i2, 35\" b\n"
+            + "op add total a b\n";
+        String fnCompiled = SugarCompiler.compile(fnInlineSugar, SugarCompiler.FuncMode.inline);
+        StringBuilder fb = new StringBuilder();
+        for(String ln : fnCompiled.split("\n")){
+            String t = ln.trim();
+            if(t.isEmpty() || t.startsWith("#") || t.startsWith("set __ls_sugar ")) continue;
+            if(t.equals("set @counter 0")){ fb.append("stop\n"); continue; }
+            fb.append(ln).append('\n');
+        }
+        LExecutor fExec = new LExecutor();
+        fExec.load(LAssembler.assemble(fb.toString(), false));
+        for(int step = 0; step < 300 && fExec.counter.numval < fExec.instructions.length; step++) fExec.runOnce();
+        mindustry.logic.LVar tv = fExec.optionalVar("total");
+        assertTrue(tv != null && tv.numval == 55.0,
+            "prop37(4a): inline unitpool inside 2x inlined funcdef expected total=55 got=" + (tv == null ? "null" : tv.numval));
+
+        // 4b. Aliasing: set(idx, __ls_up_i) and get(idx) into idx (dst == idx)
+        String aliasSugar = ""
+            + "unitpool p 6 value raw inline\n"
+            + "set __ls_up_i 77\n"
+            + "set idx 3\n"
+            + "unitpoolop p set idx __ls_up_i ~\n"
+            + "unitpoolop p get idx ~ idx\n";
+        String aliasCompiled = SugarCompiler.compile(aliasSugar, SugarCompiler.FuncMode.normal);
+        StringBuilder ab = new StringBuilder();
+        for(String ln : aliasCompiled.split("\n")){
+            String t = ln.trim();
+            if(t.isEmpty() || t.startsWith("#") || t.startsWith("set __ls_sugar ")) continue;
+            if(t.equals("set @counter 0")){ ab.append("stop\n"); continue; }
+            ab.append(ln).append('\n');
+        }
+        LExecutor aExec = new LExecutor();
+        aExec.load(LAssembler.assemble(ab.toString(), false));
+        for(int step = 0; step < 100 && aExec.counter.numval < aExec.instructions.length; step++) aExec.runOnce();
+        mindustry.logic.LVar iv = aExec.optionalVar("idx");
+        assertTrue(iv != null && iv.numval == 77.0,
+            "prop37(4b): aliasing set(idx, __ls_up_i) + get(idx)->idx expected 77 got=" + (iv == null ? "null" : iv.numval));
+
+        // 4c. Small pool (size=4) with inline still uses select (no @counter jump table)
+        TsDiagnosticsEngine.DeepResult smallInl = TsBridge.compile(
+            "const sq = unitpool(4, \"value\", \"inline\");\nlet i = 1;\nsq.set(i, 5);\nlet x = sq.get(i);\n", tsCtx, cCtx);
+        assertTrue(smallInl.canSave() && smallInl.compiledMlog.contains("select ") && !smallInl.compiledMlog.contains("op add @counter"),
+            "prop37(4c): size=4 inline pool should keep branchless select:\n" + smallInl.compiledMlog);
+
+        // 4d. Invalid / duplicate / conflicting unitpool options emit ts.sem.unitpool-option error
+        for(String bad : new String[]{
+            "const sq = unitpool(6, \"inlnie\");\n",
+            "const sq = unitpool(6, \"bounds\", \"raw\");\n",
+            "const sq = unitpool(6, \"inline\", \"sub\");\n",
+            "const sq = unitpool(6, \"unit\", \"value\");\n"
+        }){
+            TsDiagnosticsEngine.DeepResult badRes = TsBridge.compile(bad, tsCtx, cCtx);
+            boolean hasOptErr = false;
+            for(TsDiagnostic d : badRes.allDiagnostics){
+                if("ts.sem.unitpool-option".equals(d.code)) hasOptErr = true;
+            }
+            assertTrue(hasOptErr, "prop37(4d): expected ts.sem.unitpool-option for: " + bad + " got: " + badRes.allDiagnostics);
+        }
+        totalChecks += 7;
+
+        // 5. logicsugar.reconstructMlog = false gating
+        arc.Settings prevSettings = arc.Core.settings;
+        try{
+            if(arc.Core.settings == null) arc.Core.settings = new arc.Settings();
+            arc.Core.settings.put(logicsugar.LogicSugarSettings.settingReconstructMlog, false);
+            assertTrue(!logicsugar.LogicSugarSettings.reconstructMlog(), "prop37(5): setting should read false");
+
+            // 5a. Vanilla Mlog with if-jump must stay raw when reconstructMlog=false
+            String vanillaIf = "jump 2 notEqual a 1\nset x 1\nprint x\n";
+            mindustry.logic.SugarDecompiler.Opening rawOpen =
+                mindustry.logic.SugarDecompiler.openingSource(vanillaIf, false, false);
+            assertTrue(rawOpen.mode == mindustry.logic.SugarDecompiler.OpeningMode.raw
+                && !rawOpen.source.contains("ifbegin"),
+                "prop37(5a): vanilla Mlog should not reconstruct when reconstructMlog=false, got mode=" + rawOpen.mode);
+
+            // 5b. Valid stored Sugar program must STILL restore normally
+            String sugarIf = SugarCompiler.compile("ifbegin a equal 1 2\nset x 1\nblockend\n");
+            mindustry.logic.SugarDecompiler.Opening storedOpen =
+                mindustry.logic.SugarDecompiler.openingSource(sugarIf, false, false);
+            assertTrue(storedOpen.mode == mindustry.logic.SugarDecompiler.OpeningMode.stored
+                && storedOpen.source.contains("ifbegin"),
+                "prop37(5b): valid stored Sugar must still restore when reconstructMlog=false, got mode=" + storedOpen.mode);
+
+            // 5c. Stale/corrupted Sugar carrier must NOT fall back to infer() when reconstructMlog=false
+            String staleCarrier = "jump 2 notEqual a 1\nset x 99\nprint x\nset __ls_sugar \"aWZiZWdpbiBhIGVxdWFsIDEgMgpzZXQgeCAxCmJsb2NrZW5kCg==\"\n";
+            mindustry.logic.SugarDecompiler.Result staleRes =
+                mindustry.logic.SugarDecompiler.decompile(staleCarrier, false);
+            assertTrue(!staleRes.verified && !staleRes.sugar.contains("ifbegin"),
+                "prop37(5c): stale carrier must not infer when reconstructMlog=false, got: " + staleRes.matchedMode);
+            totalChecks += 4;
+        }finally{
+            if(arc.Core.settings != null){
+                arc.Core.settings.put(logicsugar.LogicSugarSettings.settingReconstructMlog, true);
+            }
+            arc.Core.settings = prevSettings;
+        }
     }
 }

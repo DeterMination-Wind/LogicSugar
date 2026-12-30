@@ -1279,6 +1279,23 @@ public final class SugarToTs{
         }
     }
 
+    private static boolean containsIdentToken(String expr, String ident){
+        if(expr == null || ident == null || ident.isEmpty()) return false;
+        boolean inQuote = false;
+        int len = expr.length(), n = ident.length();
+        for(int i = 0; i <= len - n; i++){
+            char c = expr.charAt(i);
+            if(c == '"' && (i == 0 || expr.charAt(i - 1) != '\\')){ inQuote = !inQuote; continue; }
+            if(inQuote) continue;
+            if(expr.regionMatches(i, ident, 0, n)){
+                boolean leftOk = i == 0 || !(Character.isLetterOrDigit(expr.charAt(i - 1)) || expr.charAt(i - 1) == '_' || expr.charAt(i - 1) == '@');
+                boolean rightOk = i + n == len || !(Character.isLetterOrDigit(expr.charAt(i + n)) || expr.charAt(i + n) == '_');
+                if(leftOk && rightOk) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isCompilerTempVar(String name){
         if(name == null || name.length() < 3 || name.charAt(0) != '_' || name.charAt(1) != 't') return false;
         for(int i = 2; i < name.length(); i++){
@@ -1435,7 +1452,7 @@ public final class SugarToTs{
                 String[] d2 = new String[1];
                 int[] e2 = new int[1];
                 String expr2 = tryFormatTempProducer(stmtLines, foldedChains, nextIdx, d2, e2);
-                if(expr2 != null && !d1[0].equals(d2[0])){
+                if(expr2 != null && !d1[0].equals(d2[0]) && !containsIdentToken(expr2, d1[0])){
                     int writeIdx = e2[0] + 1;
                     if(writeIdx < n && !jumpLabelIndices.contains(writeIdx)){
                         List<String> tw2 = tokenizeMlogLine(stmtLines.get(writeIdx));
