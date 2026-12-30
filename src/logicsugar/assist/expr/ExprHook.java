@@ -510,10 +510,16 @@ public class ExprHook{
                 if(value.isEmpty()) return false;
                 if(ExprCompiler.dataPatchOperandEnd(value, 0) == value.length()) continue;
                 boolean negativeNumber = value.matches("-\\d+(\\.\\d+)?");
+                boolean atContent = value.startsWith("@");
                 for(int i = 0; i < value.length(); i++){
                     char c = value.charAt(i);
-                    if(!Character.isLetterOrDigit(c) && c != '_' && c != '@' && c != '.'
-                        && !(c == '-' && negativeNumber)) return false;
+                    if(Character.isLetterOrDigit(c) || c == '_' || c == '@' || c == '.') continue;
+                    if(c == '-' && negativeNumber) continue;
+                    if(c == '-' && atContent && i > 1 && i + 1 < value.length()){
+                        char next = value.charAt(i + 1);
+                        if((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')) continue;
+                    }
+                    return false;
                 }
             }
             return true;

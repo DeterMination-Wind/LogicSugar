@@ -331,10 +331,14 @@ public final class SugarCoexist{
 
             // 打开时先解糖：处理器里存的是 mlog（糖程序还会带 carrier 注释），直接塞进画布会
             // 变成一堆裸指令卡。解不出来的输入会原样返回，因此对已经是糖文本的输入也是恒等的。
-            SugarDecompiler.Result recovered = SugarDecompiler.decompile(text, editingPrivileged());
+            String loaded = text;
+            if(SugarCompiler.isSugarProgram(text) || logicsugar.LogicSugarSettings.reconstructMlog()){
+                SugarDecompiler.Result recovered = SugarDecompiler.decompile(text, editingPrivileged());
+                loaded = recovered.sugar;
+            }
             // 解析失败就照原样抛给原版，让它走自己的退化路径（canvas.load("")）。这里不需要额外的
             // 屏障：那种情况下画布是空的，而空画布与 baselineSugar 相同，关闭时被判为"没改过"。
-            super.load(recovered.sugar);
+            super.load(loaded);
 
             // 用画布自己的渲染结果当基准，而不是 recovered.sugar：经过一次规范化往返之后两者
             // 才严格可比，未修改的会话才不会因为排版差异被误判成改过。

@@ -28,6 +28,7 @@ public final class LogicSugarSettings{
      *  （strip / emit），也是联机门禁的入口：{@code SugarCompiler.currentAssertEmit()} 在网络
      *  会话中强制 strip。改 key 会让老存档的设置静默回落到默认值，删掉则失去单机调试构建能力。 */
     public static final String settingAssertEmit = "logicsugar.assertEmit";
+    public static final String settingReconstructMlog = "logicsugar.reconstructMlog";
     public static final String settingEditorDefaultMode = "logicsugar.editorDefaultMode";
     public static final String settingLastEditorMode = "logicsugar.lastEditorMode";
     public static final String settingCodeStyle = "logicsugar.codeStyle";
@@ -68,6 +69,7 @@ public final class LogicSugarSettings{
         table.pref(new FuncModeSetting(settingFuncMode, "normal"));
         table.pref(new SwitchStrategySetting(settingSwitchStrategy, "auto"));
         table.pref(new AssertEmitSetting(settingAssertEmit, "strip"));
+        table.checkPref(settingReconstructMlog, true);
         table.pref(new EditorConflictSetting(LogicSugarMod.settingEditorConflict, LogicSugarMod.EditorConflict.ask.id));
         table.pref(new LibraryButtonSetting("logicsugar.funclib"));
         addUnitFlagsPref(table);
@@ -393,6 +395,10 @@ public final class LogicSugarSettings{
         }
     }
     /** Default editor mode preference ("block" | "code" | "remember"), registered in both standalone and Neon modes. */
+    public static boolean reconstructMlog(){
+        return Core.settings == null || Core.settings.getBool(settingReconstructMlog, true);
+    }
+
     public static String editorDefaultMode(){
         try{
             return Core.settings == null ? "block" : Core.settings.getString(settingEditorDefaultMode, "block");

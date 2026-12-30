@@ -114,6 +114,7 @@ public final class PropertyRegressionTest{
         prop32CompoundBitwiseAndPowAssignments(rng);
         prop33PythonCondUnaryBangAndStrictEq();
         prop34DiagnosticsExactLineWithFuncDefAndMultiThread(rng);
+        prop35Issues45_46_47AndReconstructSetting();
 
         System.out.println("PropertyRegressionTest passed (" + totalChecks + " randomized property checks).");
     }
@@ -2130,5 +2131,108 @@ public final class PropertyRegressionTest{
             assertTrue(threwWithIdx, "prop34: expected 'at statement 2' for Sugar:\n" + sugar);
             totalChecks++;
         }
+    }
+
+    /**
+     * Issue #47: hyphenated @ identifiers in conditions/expressions/ternary/return must never split into subtraction.
+     * Issue #45: match sensor getters, return sensor getters, Python ternary/and, array assignments, compound +=.
+     * New setting: logicsugar.reconstructMlog default-true gating in SugarDecompiler.openingSource.
+     */
+    private static void prop35Issues45_46_47AndReconstructSetting(){
+        TsDiagnosticsEngine.AnalysisContext pyCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.PYTHON);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+
+        // === Issue #47: @pyratite-mixer in if / return / ternary ===
+        String py47 = ""
+            + "if link.type == @pyratite-mixer:\n"
+            + "  a = 1\n"
+            + "x = 1 if link.type == @pyratite-mixer else 2\n"
+            + "def isMixer(b):\n"
+            + "  return b.type == @pyratite-mixer\n";
+        TsDiagnosticsEngine.DeepResult r47 = TsBridge.compile(py47, pyCtx, cCtx);
+        assertTrue(r47.errorCount == 0, "prop35(#47): compile errors: " + r47.allDiagnostics);
+        assertTrue(!r47.sugarCode.contains("op sub"), "prop35(#47): must not split @pyratite-mixer into op sub:\n" + r47.sugarCode);
+        String rt47 = SugarToTs.emit(r47.sugarCode, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(rt47.contains("if link.type == @pyratite-mixer:"), "prop35(#47): if condition lost @pyratite-mixer:\n" + rt47);
+        assertTrue(!rt47.contains("@pyratite - mixer"), "prop35(#47): split into subtraction:\n" + rt47);
+        assertTrue(rt47.contains("return b.type == @pyratite-mixer"), "prop35(#47): return lost @pyratite-mixer:\n" + rt47);
+        assertTrue(rt47.contains("1 if link.type == @pyratite-mixer else 2") || rt47.contains("1 if (link.type == @pyratite-mixer) else 2"),
+            "prop35(#47): ternary lost Python syntax or @pyratite-mixer:\n" + rt47);
+        String mlog47 = mindustry.logic.SugarCompiler.stripMarkers(mindustry.logic.SugarCompiler.compile(r47.sugarCode));
+        assertTrue(!mlog47.contains("op sub"), "prop35(#47): compiled mlog split @pyratite-mixer:\n" + mlog47);
+        assertTrue(mlog47.contains("notEqual __ls_cond_0 @pyratite-mixer"), "prop35(#47): fused jump missing @pyratite-mixer:\n" + mlog47);
+        totalChecks += 7;
+
+        // === Issue #45a: match sensor getter + case return sensor getter ===
+        String py45a = ""
+            + "def itemIndex(item):\n"
+            + "  match item.config:\n"
+            + "    case @coal:\n"
+            + "      return 0\n"
+            + "    case _:\n"
+            + "      return null\n"
+            + "def itemCount(link, index):\n"
+            + "  match index:\n"
+            + "    case 0:\n"
+            + "      return link.coal\n"
+            + "    case 1:\n"
+            + "      return link.sand\n"
+            + "    case _:\n"
+            + "      return -1\n";
+        TsDiagnosticsEngine.DeepResult r45a = TsBridge.compile(py45a, pyCtx, cCtx);
+        assertTrue(r45a.errorCount == 0, "prop35(#45a): compile errors: " + r45a.allDiagnostics);
+        String rt45a = SugarToTs.emit(r45a.sugarCode, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(rt45a.contains("match item.config:"), "prop35(#45a): match sensor getter unfolded:\n" + rt45a);
+        assertTrue(rt45a.contains("return link.coal"), "prop35(#45a): return link.coal unfolded:\n" + rt45a);
+        assertTrue(rt45a.contains("return link.sand"), "prop35(#45a): return link.sand unfolded:\n" + rt45a);
+        assertTrue(!rt45a.contains("_t0"), "prop35(#45a): leaked _t0 temp:\n" + rt45a);
+        totalChecks += 5;
+
+        // === Issue #45b: Python ternary + `and` in return ===
+        String py45b = ""
+            + "def itemNeeds(link, count):\n"
+            + "  return link.itemCapacity - count if count >= 0 and count <= link.itemCapacity else 0\n";
+        TsDiagnosticsEngine.DeepResult r45b = TsBridge.compile(py45b, pyCtx, cCtx);
+        assertTrue(r45b.errorCount == 0, "prop35(#45b): compile errors: " + r45b.allDiagnostics);
+        String rt45b = SugarToTs.emit(r45b.sugarCode, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(!rt45b.contains("&&") && !rt45b.contains("?"),
+            "prop35(#45b): leaked JS && or ? : in Python mode:\n" + rt45b);
+        assertTrue(rt45b.contains(" and ") && rt45b.contains(" if ") && rt45b.contains(" else "),
+            "prop35(#45b): expected Python and / if-else ternary:\n" + rt45b);
+        totalChecks += 3;
+
+        // === Issue #45c: Array assignments + Blocks->Code without expr hints ===
+        String py45c = ""
+            + "for i in range(0, 6):\n"
+            + "  counts[i] = 0\n"
+            + "if needs != 0:\n"
+            + "  counts[i] += needs\n"
+            + "counts[3 + index] = 1 if counts[index] != 0 else 0\n";
+        TsDiagnosticsEngine.DeepResult r45c = TsBridge.compile(py45c, pyCtx, cCtx);
+        assertTrue(r45c.errorCount == 0, "prop35(#45c): compile errors: " + r45c.allDiagnostics);
+        String rt45c = SugarToTs.emit(r45c.sugarCode, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(rt45c.contains("counts[i] = 0"), "prop35(#45c): counts[i] = 0 unfolded:\n" + rt45c);
+        assertTrue(rt45c.contains("counts[i] += needs"), "prop35(#45c): counts[i] += needs unfolded:\n" + rt45c);
+        assertTrue(rt45c.contains("counts[3 + index] = ") && !rt45c.contains("write(") && !rt45c.contains("?"),
+            "prop35(#45c): counts[3 + index] unfolded or leaked ? : :\n" + rt45c);
+        // Simulate Blocks->Code switch without `# @ls-expr-card-chain` hints:
+        String strippedHints = r45c.sugarCode.replaceAll("(?m)^# @ls-expr-card.*\n?", "");
+        String rt45cNoHint = SugarToTs.emit(strippedHints, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(!rt45cNoHint.contains("_tmp0") && !rt45cNoHint.contains("write("),
+            "prop35(#45c no-hint): Blocks->Code leaked _tmp0 or write():\n" + rt45cNoHint);
+        totalChecks += 5;
+
+        // === Issue #45d: Compound assignment `num += 1` ===
+        String py45d = "num = 0\nnum += 1\n";
+        TsDiagnosticsEngine.DeepResult r45d = TsBridge.compile(py45d, pyCtx, cCtx);
+        assertTrue(r45d.errorCount == 0, "prop35(#45d): compile errors: " + r45d.allDiagnostics);
+        String rt45d = SugarToTs.emit(r45d.sugarCode, false, CodeLanguage.PYTHON).tsCode;
+        assertTrue(rt45d.contains("num += 1"), "prop35(#45d): num += 1 unfolded:\n" + rt45d);
+        totalChecks += 2;
+
+        // === New Setting: logicsugar.reconstructMlog default true ===
+        assertTrue(logicsugar.LogicSugarSettings.reconstructMlog(),
+            "prop35(setting): reconstructMlog must default to true");
+        totalChecks++;
     }
 }

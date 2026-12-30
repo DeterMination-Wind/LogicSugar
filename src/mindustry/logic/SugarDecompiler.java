@@ -135,7 +135,8 @@ public final class SugarDecompiler{
 
         // Nothing stored to trust: only a verified inference may replace the code, and only for
         // a processor program (library text has no control flow to infer).
-        Result recovered = librarySession ? null : decompile(code, privileged);
+        Result recovered = (librarySession || !logicsugar.LogicSugarSettings.reconstructMlog())
+            ? null : decompile(code, privileged);
         if(recovered != null && recovered.verified && recovered.matchedMode != null
             && !"flat".equals(recovered.matchedMode) && recovered.structured > 0){
             return new Opening(recovered.sugar, OpeningMode.inferred);

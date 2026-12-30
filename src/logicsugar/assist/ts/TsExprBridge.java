@@ -157,16 +157,19 @@ public final class TsExprBridge{
         return toMlogOperand(expr) != null;
     }
 
-    /** Converts a LogicSugar Expr expression string into clean TypeScript expression text. */
+    /** Converts a LogicSugar Expr expression string into clean code expression text. */
     public static String fromSugarExpr(String sugarExpr){
+        return fromSugarExpr(sugarExpr, CodeLanguage.TS);
+    }
+
+    /** Language-aware variant of {@link #fromSugarExpr(String)}. */
+    public static String fromSugarExpr(String sugarExpr, CodeLanguage lang){
         if(sugarExpr == null) return "0";
         String s = sugarExpr.trim();
         if(s.isEmpty()) return "0";
-        // AST path: re-emit with TS/C operator precedence so Sugar's tighter `&`/`xor` never lose
-        // parentheses (`(flags & bit) != 0` must not become `flags&bit!=0`, which TS reads as
-        // `flags & (bit != 0)`). Also converts ^ -> **, xor -> ^, // -> Math.floor(...),
-        // %% -> Math.emod(...), .@prop -> .prop and strips backtick-quoted hyphenated identifiers.
-        String code = logicsugar.assist.expr.ExprCompiler.formatCodeExpression(s);
+        // AST path: re-emit with target language operator precedence & syntax (including Python
+        // `and`/`or`/`not`/`a if cond else b`), preserving parentheses and stripping backticks.
+        String code = logicsugar.assist.expr.ExprCompiler.formatCodeExpression(s, lang == CodeLanguage.PYTHON);
         if(code != null) return code;
         // Fallback for expressions the ExprCompiler parser does not accept: textual conversion.
         // Convert LogicSugar '//' (integer division) -> Math.floor(a / b) or leave readable,

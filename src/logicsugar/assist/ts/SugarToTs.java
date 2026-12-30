@@ -253,12 +253,18 @@ public final class SugarToTs{
             if(emitter.jumpLabelIndices.contains(sugarIdx)){
                 emitter.writeLine(":" + emitter.labelNameFor(sugarIdx), -1);
             }
+            int peepholeEnd = emitter.tryEmitPeephole(stmtLines, foldedChains, sugarIdx);
+            if(peepholeEnd >= sugarIdx){
+                skipUntilSugarIdx = peepholeEnd;
+                sugarIdx++;
+                continue;
+            }
             FoldedExpr folded = foldedChains.get(sugarIdx);
             if(folded != null){
                 String lhs = folded.dest;
                 String prefix = (!lhs.contains("[") && !lhs.startsWith("@") && emitter.declaredVars.add(lhs)) ? emitter.declKeyword() : "";
                 int tsLine = emitter.currentTsLine;
-                emitter.writeStmt(prefix + lhs + " = " + emitter.formatExpr(TsExprBridge.fromSugarExpr(folded.expr)), -1);
+                emitter.writeStmt(prefix + lhs + " = " + emitter.formatExpr(TsExprBridge.fromSugarExpr(folded.expr, emitter.lang)), -1);
                 emitter.sourceMap.add(tsLine, folded.startIdx, folded.endIdx + 1);
                 skipUntilSugarIdx = folded.endIdx;
                 sugarIdx++;
@@ -293,7 +299,7 @@ public final class SugarToTs{
             String rhs = line.substring(eqIdx + 1).trim();
             if(!lhs.contains(" ") || lhs.contains("[")){
                 String prefix = (!lhs.contains("[") && !lhs.startsWith("@") && declaredVars.add(lhs)) ? declKeyword() : "";
-                writeStmt(prefix + lhs + " = " + formatExpr(TsExprBridge.fromSugarExpr(rhs)), sugarIdx);
+                writeStmt(prefix + lhs + " = " + formatExpr(TsExprBridge.fromSugarExpr(rhs, lang)), sugarIdx);
                 return;
             }
         }
@@ -377,7 +383,7 @@ public final class SugarToTs{
                 writeLine("for " + var + " in range(" + rangeArgs + "):", sugarIdx);
             }else if(lang == CodeLanguage.PYTHON){
                 String condPart = ("expr".equals(mode) || "exprsc".equals(mode))
-                    ? pyCond(TsExprBridge.fromSugarExpr(unquote(get(tok, 5, "true"))))
+                    ? pyCond(TsExprBridge.fromSugarExpr(unquote(get(tok, 5, "true")), lang))
                     : (var + " " + TsExprBridge.fromConditionOp(mode) + " " + get(tok, 5, "0"));
                 if(!"~".equals(init)) writeLine(var + " = " + init, sugarIdx);
                 writeLine("while " + condPart + ":", sugarIdx);
@@ -494,7 +500,7 @@ public final class SugarToTs{
         if("funccall".equals(op)){
             String name = get(tok, 1, "func");
             String rawArgs = unquote(get(tok, 2, "")).trim();
-            String args = rawArgs.isEmpty() ? "" : TsExprBridge.fromSugarExpr(rawArgs);
+            String args = rawArgs.isEmpty() ? "" : formatExpr(TsExprBridge.fromSugarExpr(rawArgs, lang));
             String res = get(tok, 3, "~");
             if("~".equals(res) || res.isEmpty()){
                 writeLine(name + "(" + args + ");", sugarIdx);
@@ -508,7 +514,7 @@ public final class SugarToTs{
             String operation = get(tok, 1, "op");
             String res = get(tok, 2, "~");
             String rawArgs = mindustry.logic.SugarStatements.unescapeQuoted(unquote(get(tok, 3, ""))).trim();
-            String args = rawArgs.isEmpty() ? "" : TsExprBridge.fromSugarExpr(rawArgs);
+            String args = rawArgs.isEmpty() ? "" : formatExpr(TsExprBridge.fromSugarExpr(rawArgs, lang));
             int comma = findTopLevelComma(args);
             String callExpr;
             if(comma > 0){
@@ -532,7 +538,7 @@ public final class SugarToTs{
             if(expr.isEmpty()){
                 writeLine("return;", sugarIdx);
             }else{
-                writeLine("return " + TsExprBridge.fromSugarExpr(expr) + ";", sugarIdx);
+                writeLine("return " + formatExpr(TsExprBridge.fromSugarExpr(expr, lang)) + ";", sugarIdx);
             }
             return;
         }
@@ -823,7 +829,12 @@ public final class SugarToTs{
             }
             case "write": {
                 if(!allSafeAtoms(tok, 1, 4)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
-                writeLine("write(" + get(tok, 1, "0") + ", " + get(tok, 2, "cell1") + ", " + get(tok, 3, "0") + ");", sugarIdx);
+                String val = get(tok, 1, "0"), mem = get(tok, 2, "cell1"), addr = get(tok, 3, "0");
+                if(isSafeDeclTarget(mem)){
+                    writeLine(mem + "[" + addr + "] = " + val + ";", sugarIdx);
+                }else{
+                    writeLine("write(" + val + ", " + mem + ", " + addr + ");", sugarIdx);
+                }
                 return;
             }
             case "print": {
@@ -1247,6 +1258,206 @@ public final class SugarToTs{
         }
     }
 
+    private static String compoundAssignSymbol(String opKind){
+        switch(opKind){
+            case "add": return "+=";
+            case "sub": return "-=";
+            case "mul": return "*=";
+            case "div": return "/=";
+            case "mod": return "%=";
+            case "pow": return "**=";
+            case "shl": return "<<=";
+            case "shr": return ">>=";
+            case "and": return "&=";
+            case "or": return "|=";
+            case "xor": return "^=";
+            default: return null;
+        }
+    }
+
+    private static boolean isCompilerTempVar(String name){
+        if(name == null || name.length() < 3 || name.charAt(0) != '_' || name.charAt(1) != 't') return false;
+        for(int i = 2; i < name.length(); i++){
+            if(!Character.isDigit(name.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    /** Formats a single sensor/op/folded-chain producer into an expression string for peephole folding. */
+    private String tryFormatTempProducer(List<String> stmtLines, java.util.Map<Integer, FoldedExpr> foldedChains,
+                                         int idx, String[] outDest, int[] outEndIdx){
+        FoldedExpr folded = foldedChains.get(idx);
+        if(folded != null){
+            if(!isCompilerTempVar(folded.dest)) return null;
+            outDest[0] = folded.dest;
+            outEndIdx[0] = folded.endIdx;
+            return formatExpr(TsExprBridge.fromSugarExpr(folded.expr, lang));
+        }
+        String line = stmtLines.get(idx);
+        List<String> tok = tokenizeMlogLine(line);
+        if(tok.isEmpty()) return null;
+        String head = tok.get(0);
+        if("sensor".equals(head) && tok.size() >= 4){
+            String dst = tok.get(1), obj = tok.get(2), prop = tok.get(3);
+            if(!isCompilerTempVar(dst) || !isSafeCodeAtom(obj) || !prop.startsWith("@")) return null;
+            String bareProp = prop.substring(1);
+            if(!TsCatalog.isSensorProperty(bareProp)) return null;
+            outDest[0] = dst;
+            outEndIdx[0] = idx;
+            return obj + "." + bareProp;
+        }
+        if("op".equals(head) && tok.size() >= 5){
+            String kind = tok.get(1), dst = tok.get(2), a = tok.get(3), b = tok.get(4);
+            if(!isCompilerTempVar(dst) || !isSafeCodeAtom(a) || !isSafeCodeAtom(b)) return null;
+            String sym;
+            switch(kind){
+                case "add": sym = "+"; break;
+                case "sub": sym = "-"; break;
+                case "mul": sym = "*"; break;
+                case "div": sym = "/"; break;
+                case "mod": sym = "%"; break;
+                case "pow": sym = "**"; break;
+                case "shl": sym = "<<"; break;
+                case "shr": sym = ">>"; break;
+                case "and": sym = "&"; break;
+                case "or": sym = "|"; break;
+                case "xor": sym = "^"; break;
+                default: return null;
+            }
+            outDest[0] = dst;
+            outEndIdx[0] = idx;
+            return a + " " + sym + " " + b;
+        }
+        return null;
+    }
+
+    /**
+     * Peephole-folds compiler-generated `_tN` temp sequences back into clean Code View syntax:
+     * 1. `sensor _tN obj @prop; switchbegin _tN ...` -> `match obj.prop:` / `switch (obj.prop) {`
+     * 2. `sensor _tN obj @prop; return _tN` -> `return obj.prop`
+     * 3. `read _tN mem idx; op <op> _tN _tN rhs; write _tN mem idx` -> `mem[idx] <op>= rhs`
+     * 4. Temp-fed `write`: `[_tA = idxExpr;] [_tB = valExpr;] write _tB|val mem _tA|idx` -> `mem[idxExpr] = valExpr`
+     */
+    private int tryEmitPeephole(List<String> stmtLines, java.util.Map<Integer, FoldedExpr> foldedChains, int sugarIdx){
+        int n = stmtLines.size();
+        if(sugarIdx < 0 || sugarIdx >= n) return -1;
+
+        List<String> t0 = tokenizeMlogLine(stmtLines.get(sugarIdx));
+        if(t0.isEmpty()) return -1;
+        String h0 = t0.get(0);
+
+        // 1 & 2: sensor _tN obj @prop followed by switchbegin _tN or return _tN
+        if("sensor".equals(h0) && t0.size() >= 4 && sugarIdx + 1 < n && !jumpLabelIndices.contains(sugarIdx + 1)){
+            String dst = t0.get(1), obj = t0.get(2), prop = t0.get(3);
+            if(isCompilerTempVar(dst) && isSafeCodeAtom(obj) && prop.startsWith("@")){
+                String bareProp = prop.substring(1);
+                if(TsCatalog.isSensorProperty(bareProp)){
+                    List<String> t1 = tokenizeMlogLine(stmtLines.get(sugarIdx + 1));
+                    if(!t1.isEmpty()){
+                        String h1 = t1.get(0);
+                        Set<String> temps = java.util.Collections.singleton(dst);
+                        if(("switchbegin".equals(h1) || "switchbeginc".equals(h1))
+                            && t1.size() >= 2 && dst.equals(t1.get(1))
+                            && !hasExternalTempRead(stmtLines, sugarIdx, sugarIdx + 1, temps)){
+                            String expr = obj + "." + bareProp;
+                            int tsLine = currentTsLine;
+                            writeLine(lang == CodeLanguage.PYTHON ? ("match " + expr + ":") : ("switch (" + expr + ") {"), -1);
+                            sourceMap.add(tsLine, sugarIdx, sugarIdx + 2);
+                            indent++;
+                            blockStack.push(BlockKind.SWITCH); pendingBlockTail.push("");
+                            switchCaseStack.push(Boolean.FALSE);
+                            return sugarIdx + 1;
+                        }
+                        if("return".equals(h1) && t1.size() >= 2
+                            && dst.equals(unquote(t1.get(1)).trim())
+                            && !hasExternalTempRead(stmtLines, sugarIdx, sugarIdx + 1, temps)){
+                            String expr = obj + "." + bareProp;
+                            int tsLine = currentTsLine;
+                            writeLine("return " + expr + ";", -1);
+                            sourceMap.add(tsLine, sugarIdx, sugarIdx + 2);
+                            return sugarIdx + 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3: read _tN mem idx; op <compound> _tN _tN rhs; write _tN mem idx -> mem[idx] <op>= rhs
+        if("read".equals(h0) && t0.size() >= 4 && sugarIdx + 2 < n
+            && !jumpLabelIndices.contains(sugarIdx + 1) && !jumpLabelIndices.contains(sugarIdx + 2)){
+            String dst = t0.get(1), mem = t0.get(2), addr = t0.get(3);
+            if(isCompilerTempVar(dst) && isSafeDeclTarget(mem) && isSafeCodeAtom(addr)){
+                List<String> t1 = tokenizeMlogLine(stmtLines.get(sugarIdx + 1));
+                List<String> t2 = tokenizeMlogLine(stmtLines.get(sugarIdx + 2));
+                if(t1.size() >= 5 && "op".equals(t1.get(0)) && dst.equals(t1.get(2)) && dst.equals(t1.get(3))
+                    && t2.size() >= 4 && "write".equals(t2.get(0))
+                    && dst.equals(t2.get(1)) && mem.equals(t2.get(2)) && addr.equals(t2.get(3))){
+                    String compound = compoundAssignSymbol(t1.get(1));
+                    String rhs = t1.get(4);
+                    if(compound != null && isSafeCodeAtom(rhs)
+                        && !hasExternalTempRead(stmtLines, sugarIdx, sugarIdx + 2, java.util.Collections.singleton(dst))){
+                        int tsLine = currentTsLine;
+                        writeLine(mem + "[" + addr + "] " + compound + " " + rhs + ";", -1);
+                        sourceMap.add(tsLine, sugarIdx, sugarIdx + 3);
+                        return sugarIdx + 2;
+                    }
+                }
+            }
+        }
+
+        // 4: 1 or 2 temp producers feeding a `write val mem idx` -> `mem[idxExpr] = valExpr`
+        String[] d1 = new String[1];
+        int[] e1 = new int[1];
+        String expr1 = tryFormatTempProducer(stmtLines, foldedChains, sugarIdx, d1, e1);
+        if(expr1 != null){
+            int nextIdx = e1[0] + 1;
+            if(nextIdx < n && !jumpLabelIndices.contains(nextIdx)){
+                // Case 4a: 1 producer + write
+                List<String> tw = tokenizeMlogLine(stmtLines.get(nextIdx));
+                if(tw.size() >= 4 && "write".equals(tw.get(0)) && allSafeAtoms(tw, 1, 4)){
+                    String val = tw.get(1), mem = tw.get(2), addr = tw.get(3);
+                    if(isSafeDeclTarget(mem) && (d1[0].equals(val) || d1[0].equals(addr))
+                        && !d1[0].equals(mem) && !(d1[0].equals(val) && d1[0].equals(addr))
+                        && !hasExternalTempRead(stmtLines, sugarIdx, nextIdx, java.util.Collections.singleton(d1[0]))){
+                        String valExpr = d1[0].equals(val) ? expr1 : val;
+                        String addrExpr = d1[0].equals(addr) ? expr1 : addr;
+                        int tsLine = currentTsLine;
+                        writeLine(mem + "[" + addrExpr + "] = " + valExpr + ";", -1);
+                        sourceMap.add(tsLine, sugarIdx, nextIdx + 1);
+                        return nextIdx;
+                    }
+                }
+                // Case 4b: 2 producers + write (e.g. `_t0 = 3 + index; _t1 = ...; write _t1 counts _t0`)
+                String[] d2 = new String[1];
+                int[] e2 = new int[1];
+                String expr2 = tryFormatTempProducer(stmtLines, foldedChains, nextIdx, d2, e2);
+                if(expr2 != null && !d1[0].equals(d2[0])){
+                    int writeIdx = e2[0] + 1;
+                    if(writeIdx < n && !jumpLabelIndices.contains(writeIdx)){
+                        List<String> tw2 = tokenizeMlogLine(stmtLines.get(writeIdx));
+                        if(tw2.size() >= 4 && "write".equals(tw2.get(0)) && allSafeAtoms(tw2, 1, 4)){
+                            String val = tw2.get(1), mem = tw2.get(2), addr = tw2.get(3);
+                            boolean matchOrder = (d1[0].equals(addr) && d2[0].equals(val))
+                                || (d1[0].equals(val) && d2[0].equals(addr));
+                            if(isSafeDeclTarget(mem) && matchOrder && !d1[0].equals(mem) && !d2[0].equals(mem)){
+                                Set<String> temps = new HashSet<>(java.util.Arrays.asList(d1[0], d2[0]));
+                                if(!hasExternalTempRead(stmtLines, sugarIdx, writeIdx, temps)){
+                                    String valExpr = d1[0].equals(val) ? expr1 : expr2;
+                                    String addrExpr = d1[0].equals(addr) ? expr1 : expr2;
+                                    int tsLine = currentTsLine;
+                                    writeLine(mem + "[" + addrExpr + "] = " + valExpr + ";", -1);
+                                    sourceMap.add(tsLine, sugarIdx, writeIdx + 1);
+                                    return writeIdx;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
     private void emitOp(List<String> tok, String rawLine, int sugarIdx){
         String kind = get(tok, 1, "add");
         String dst = get(tok, 2, "result");
@@ -1254,6 +1465,12 @@ public final class SugarToTs{
         String b = get(tok, 4, "b");
         if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(a) || (tok.size() > 4 && !isSafeCodeAtom(b))){
             writeLine("__raw(" + TsExprBridge.quoteMlog(rawLine) + ");", sugarIdx);
+            return;
+        }
+        boolean alreadyDeclared = dst.startsWith("@") || declaredVars.contains(dst);
+        String compound = (alreadyDeclared && dst.equals(a)) ? compoundAssignSymbol(kind) : null;
+        if(compound != null){
+            writeLine(dst + " " + compound + " " + b + ";", sugarIdx);
             return;
         }
         String prefix = assignPrefix(dst);
@@ -1267,12 +1484,12 @@ public final class SugarToTs{
             case "pow": writeLine(prefix + a + " ** " + b + ";", sugarIdx); return;
             case "equal": writeLine(prefix + a + " == " + b + ";", sugarIdx); return;
             case "notEqual": writeLine(prefix + a + " != " + b + ";", sugarIdx); return;
-            case "strictEqual": writeLine(prefix + a + " === " + b + ";", sugarIdx); return;
+            case "strictEqual": writeLine(prefix + a + (lang == CodeLanguage.PYTHON ? " == " : " === ") + b + ";", sugarIdx); return;
             case "lessThan": writeLine(prefix + a + " < " + b + ";", sugarIdx); return;
             case "lessThanEq": writeLine(prefix + a + " <= " + b + ";", sugarIdx); return;
             case "greaterThan": writeLine(prefix + a + " > " + b + ";", sugarIdx); return;
             case "greaterThanEq": writeLine(prefix + a + " >= " + b + ";", sugarIdx); return;
-            case "land": writeLine(prefix + a + " && " + b + ";", sugarIdx); return;
+            case "land": writeLine(prefix + a + (lang == CodeLanguage.PYTHON ? " and " : " && ") + b + ";", sugarIdx); return;
             case "shl": writeLine(prefix + a + " << " + b + ";", sugarIdx); return;
             case "shr": writeLine(prefix + a + " >> " + b + ";", sugarIdx); return;
             case "ushr": writeLine(prefix + a + " >>> " + b + ";", sugarIdx); return;
@@ -1548,7 +1765,7 @@ public final class SugarToTs{
     private String parseSugarCond(List<String> tok, int start){
         String first = get(tok, start, "true");
         if("expr".equals(first) || "exprsc".equals(first)){
-            return TsExprBridge.fromSugarExpr(unquote(get(tok, start + 1, "true")));
+            return TsExprBridge.fromSugarExpr(unquote(get(tok, start + 1, "true")), lang);
         }
         String op = get(tok, start + 1, "notEqual");
         String rhs = get(tok, start + 2, "false");
@@ -1812,7 +2029,7 @@ public final class SugarToTs{
             if(validChain && finalDest != null && !hasExternalTempRead(stmtLines, i, j, chainTemps)){
                 String rebuilt = null;
                 try{
-                    rebuilt = ExprCompiler.rebuild(ops);
+                    rebuilt = ExprCompiler.rebuild(ops, true);
                 }catch(RuntimeException ignored){
                 }
                 if(rebuilt != null && !rebuilt.isEmpty() && !mentionsTempRegister(rebuilt)){
@@ -1853,6 +2070,8 @@ public final class SugarToTs{
 
     private static String foldableLineDest(ExprCompiler.Line line){
         if(line instanceof ExprCompiler.OpLine op) return op.dest;
+        if(line instanceof ExprCompiler.SensorLine sen) return sen.dest;
+        if(line instanceof ExprCompiler.ReadLine read) return read.dest;
         if(line instanceof ExprCompiler.SelectLine sel) return sel.result;
         return null;
     }

@@ -570,7 +570,12 @@ public final class ExprTextImport{
             if(start >= rhs.length()) return false;
             for(int i = start; i < rhs.length(); i++){
                 char c = rhs.charAt(i);
-                if(!Character.isLetterOrDigit(c) && c != '_') return false;
+                if(Character.isLetterOrDigit(c) || c == '_') continue;
+                if(first == '@' && c == '-' && i > start && i + 1 < rhs.length()){
+                    char next = rhs.charAt(i + 1);
+                    if((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')) continue;
+                }
+                return false;
             }
             return true;
         }

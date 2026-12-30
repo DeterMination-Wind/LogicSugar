@@ -2351,7 +2351,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     private void initializeEditorModeOnShow(Object key, String code){
         codeClosePromptOpen = false;
-        setEditorModeVisual(EditorMode.BLOCK);
+        setEditorModeVisual(EditorMode.BLOCK, false);
         logicsugar.assist.ts.TsDraftStore.Entry draft = loadTsDraft(code);
         if(draft != null){
             CodeLanguage lang = draft.language != null ? draft.language : LogicSugarSettings.codeStyle();
@@ -2380,6 +2380,10 @@ public class SugarLogicDialog extends LogicDialog{
     }
 
     private void setEditorModeVisual(EditorMode mode){
+        setEditorModeVisual(mode, true);
+    }
+
+    private void setEditorModeVisual(EditorMode mode, boolean persist){
         this.editorMode = mode;
         boolean isCode = mode == EditorMode.CODE;
         if(Vars.mobile && mobileCodeDialog != null){
@@ -2414,7 +2418,7 @@ public class SugarLogicDialog extends LogicDialog{
                 layoutBottomButtons();
             }
         }
-        if(Core.settings != null){
+        if(persist && Core.settings != null){
             Core.settings.put(LogicSugarSettings.settingLastEditorMode, isCode ? "code" : "block");
         }
     }

@@ -467,6 +467,12 @@ public class ExprCompiler{
                 if(i == start){
                     if(c == '@') i++;
                     while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                    if(c == '@'){
+                        while(i < len && expr.charAt(i) == '-' && i + 1 < len && isAsciiLetter(expr.charAt(i + 1))){
+                            i++;
+                            while(i < len && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                        }
+                    }
                 }
                 tokens.add(new Token(TokType.IDENT, expr.substring(start, i), start));
                 continue;
@@ -1725,12 +1731,16 @@ public class ExprCompiler{
      * @return 表达式字符串（如 "cos(a) * 10 + x"），无法重建时返回 null
      */
     public static String rebuild(List<Line> ops){
+        return rebuild(ops, false);
+    }
+
+    public static String rebuild(List<Line> ops, boolean allowRawMemoryRead){
         if(ops == null || ops.isEmpty()) return null;
         Map<Line, ArrayFold> folds = resolveArrayFolds(ops);
 
         // 从最后一条开始（dest 为目标变量，非临时变量）
         Line root = ops.get(ops.size() - 1);
-        Node expr = opToNode(root, folds);
+        Node expr = opToNode(root, folds, allowRawMemoryRead);
         if(expr == null) return null;
 
         // 向前遍历，替换临时变量引用
@@ -1740,7 +1750,7 @@ public class ExprCompiler{
             if(folds != null && folds.get(op) == ArrayFold.CONSUMED) continue;
             String dest = lineDest(op);
             if(dest != null && isTemp(dest)){
-                Node sub = opToNode(op, folds);
+                Node sub = opToNode(op, folds, allowRawMemoryRead);
                 if(sub == null) return null;
                 expr = substituteTemp(expr, dest, sub);
             }
@@ -2313,6 +2323,10 @@ public class ExprCompiler{
     /** 将一条指令转为 AST 节点，包含简化规则。folds 是 {@link #resolveArrayFolds} 的解析结果
      *  （可为 null）：read 行仅在命中已声明数组时折回 Index 节点，否则保持原样不折叠。 */
     static Node opToNode(Line op, Map<Line, ArrayFold> folds){
+        return opToNode(op, folds, false);
+    }
+
+    static Node opToNode(Line op, Map<Line, ArrayFold> folds, boolean allowRawMemoryRead){
         // funccall → 函数调用节点（foo(a, b)）
         if(op instanceof CallLine call){
             List<Node> args = new ArrayList<>();
@@ -2333,8 +2347,10 @@ public class ExprCompiler{
             return new Ternary(cond, operandToNode(sel.a), operandToNode(sel.b));
         }
         if(!(op instanceof OpLine opLine)) return null;
-        // read 指令行未命中注册表（含手写 read）：不折叠，保持原样
-        if(op instanceof ReadLine) return null;
+        // read 指令行未命中注册表（含手写 read）：Block 模式不折叠，Code 模式允许折为 mem[idx]
+        if(op instanceof ReadLine){
+            return allowRawMemoryRead ? new Index(operandToNode(opLine.a), operandToNode(opLine.b)) : null;
+        }
         // sensor 指令 → 成员访问节点（unit.Health）
         if(op instanceof SensorLine){
             return new Member(operandToNode(opLine.a), memberDisplay(opLine.b));
@@ -2624,13 +2640,21 @@ public class ExprCompiler{
      * {@code flags & (bit != 0)}），所以这里用独立的优先级表重写；无法解析时返回 null，
      * 调用方退回旧的文本替换。
      */
+    private static boolean isAsciiLetter(char ch){
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    }
+
     public static String formatCodeExpression(String expr){
+        return formatCodeExpression(expr, false);
+    }
+
+    public static String formatCodeExpression(String expr, boolean python){
         if(expr == null) return null;
         String s = expr.trim();
         if(s.isEmpty()) return null;
         try{
             Node node = new Parser(tokenize(s), null, false, true).parse();
-            return codeNodeToString(node);
+            return codeNodeToString(node, python);
         }catch(RuntimeException e){
             return null;
         }
@@ -2665,15 +2689,15 @@ public class ExprCompiler{
         }
     }
 
-    private static String codeBinarySymbol(String op){
+    private static String codeBinarySymbol(String op, boolean python){
         switch(op){
-            case "lor": case "or": return "||";
-            case "land": return "&&";
+            case "lor": case "or": return python ? "or" : "||";
+            case "land": return python ? "and" : "&&";
             case "xor": return "^";
             case "and": return "&";
             case "equal": return "==";
             case "notEqual": return "!=";
-            case "strictEqual": return "===";
+            case "strictEqual": return python ? "==" : "===";
             case "lessThan": return "<";
             case "greaterThan": return ">";
             case "lessThanEq": return "<=";
@@ -2691,8 +2715,8 @@ public class ExprCompiler{
         }
     }
 
-    private static String codeOperand(Node node, int parentPrec, boolean rightChild, String parentOp){
-        String text = codeNodeToString(node);
+    private static String codeOperand(Node node, int parentPrec, boolean rightChild, String parentOp, boolean python){
+        String text = codeNodeToString(node, python);
         if(node instanceof Ternary) return "(" + text + ")";
         if("pow".equals(parentOp)){
             // JS 右结合，且左侧一元表达式（-a ** b）是语法错误；左子节点为幂时必须加括号保留
@@ -2708,7 +2732,7 @@ public class ExprCompiler{
         return parens ? "(" + text + ")" : text;
     }
 
-    private static String codeNodeToString(Node node){
+    private static String codeNodeToString(Node node, boolean python){
         if(node instanceof Num) return formatCodeNum(((Num)node).val);
         if(node instanceof Str) return ((Str)node).text;
         if(node instanceof Var) return ((Var)node).name;
@@ -2717,36 +2741,36 @@ public class ExprCompiler{
             StringBuilder out = new StringBuilder(c.name).append('(');
             for(int i = 0; i < c.args.size(); i++){
                 if(i > 0) out.append(", ");
-                out.append(codeNodeToString(c.args.get(i)));
+                out.append(codeNodeToString(c.args.get(i), python));
             }
             return out.append(')').toString();
         }
 
         if(node instanceof Index ix){
-            String base = codeNodeToString(ix.base);
+            String base = codeNodeToString(ix.base, python);
             if(ix.base instanceof Binary || ix.base instanceof Unary || ix.base instanceof Ternary){
                 base = "(" + base + ")";
             }
-            return base + "[" + codeNodeToString(ix.index) + "]";
+            return base + "[" + codeNodeToString(ix.index, python) + "]";
         }
 
         if(node instanceof Method m){
-            String base = codeNodeToString(m.base);
+            String base = codeNodeToString(m.base, python);
             if(m.base instanceof Binary || m.base instanceof Unary || m.base instanceof Ternary){
                 base = "(" + base + ")";
             }
             StringBuilder out = new StringBuilder(base).append('.').append(m.name).append('(');
             for(int i = 0; i < m.args.size(); i++){
                 if(i > 0) out.append(", ");
-                out.append(codeNodeToString(m.args.get(i)));
+                out.append(codeNodeToString(m.args.get(i), python));
             }
             return out.append(')').toString();
         }
 
-        if(node instanceof ArrayLen) return "len(" + codeNodeToString(((ArrayLen)node).arg) + ")";
+        if(node instanceof ArrayLen) return "len(" + codeNodeToString(((ArrayLen)node).arg, python) + ")";
 
         if(node instanceof Member m){
-            String base = codeNodeToString(m.base);
+            String base = codeNodeToString(m.base, python);
             if(m.base instanceof Binary || m.base instanceof Unary || m.base instanceof Ternary){
                 base = "(" + base + ")";
             }
@@ -2755,7 +2779,7 @@ public class ExprCompiler{
         }
 
         if(node instanceof Unary u){
-            String inner = codeNodeToString(u.operand);
+            String inner = codeNodeToString(u.operand, python);
             if("neg".equals(u.op)){
                 if(u.operand instanceof Binary || u.operand instanceof Ternary
                     || (u.operand instanceof Unary innerUnary && "neg".equals(innerUnary.op))){
@@ -2764,6 +2788,10 @@ public class ExprCompiler{
                 return "-" + inner;
             }
             if("lnot".equals(u.op)){
+                if(python){
+                    if(u.operand instanceof Binary || u.operand instanceof Ternary) return "not (" + inner + ")";
+                    return "not " + inner;
+                }
                 if(u.operand instanceof Binary || u.operand instanceof Ternary) return "!(" + inner + ")";
                 return "!" + inner;
             }
@@ -2778,29 +2806,33 @@ public class ExprCompiler{
 
         if(node instanceof Binary b){
             if("idiv".equals(b.op)){
-                String left = codeNodeToString(b.l), right = codeNodeToString(b.r);
+                String left = codeNodeToString(b.l, python), right = codeNodeToString(b.r, python);
                 if(b.l instanceof Binary || b.l instanceof Ternary) left = "(" + left + ")";
                 if(b.r instanceof Binary || b.r instanceof Ternary) right = "(" + right + ")";
                 return "Math.floor(" + left + " / " + right + ")";
             }
             if("emod".equals(b.op)){
-                return "Math.emod(" + codeNodeToString(b.l) + ", " + codeNodeToString(b.r) + ")";
+                return "Math.emod(" + codeNodeToString(b.l, python) + ", " + codeNodeToString(b.r, python) + ")";
             }
             if(FUNC_BINARY_OPS.contains(b.op)){
-                return b.op + "(" + codeNodeToString(b.l) + ", " + codeNodeToString(b.r) + ")";
+                return b.op + "(" + codeNodeToString(b.l, python) + ", " + codeNodeToString(b.r, python) + ")";
             }
             int prec = codePrecedence(b.op);
-            String left = codeOperand(b.l, prec, false, b.op);
-            String right = codeOperand(b.r, prec, true, b.op);
-            return left + " " + codeBinarySymbol(b.op) + " " + right;
+            String left = codeOperand(b.l, prec, false, b.op, python);
+            String right = codeOperand(b.r, prec, true, b.op, python);
+            return left + " " + codeBinarySymbol(b.op, python) + " " + right;
         }
 
         if(node instanceof Ternary t){
-            String c = codeNodeToString(t.cond);
+            String c = codeNodeToString(t.cond, python);
             if(t.cond instanceof Ternary) c = "(" + c + ")";
-            String thenText = codeNodeToString(t.thenExpr);
+            String thenText = codeNodeToString(t.thenExpr, python);
             if(t.thenExpr instanceof Ternary) thenText = "(" + thenText + ")";
-            return c + " ? " + thenText + " : " + codeNodeToString(t.elseExpr);
+            String elseText = codeNodeToString(t.elseExpr, python);
+            if(python){
+                return thenText + " if " + c + " else " + elseText;
+            }
+            return c + " ? " + thenText + " : " + elseText;
         }
 
         return null;

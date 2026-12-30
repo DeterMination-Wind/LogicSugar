@@ -1856,6 +1856,12 @@ public final class SugarFunctions{
             }else if(c == '@'){
                 int start = i++;
                 while(i < expr.length() && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                while(i < expr.length() && expr.charAt(i) == '-' && i + 1 < expr.length()
+                    && ((expr.charAt(i + 1) >= 'a' && expr.charAt(i + 1) <= 'z')
+                        || (expr.charAt(i + 1) >= 'A' && expr.charAt(i + 1) <= 'Z'))){
+                    i++;
+                    while(i < expr.length() && (Character.isLetterOrDigit(expr.charAt(i)) || expr.charAt(i) == '_')) i++;
+                }
                 out.append(expr, start, i);
             }else if(Character.isLetter(c) || c == '_'){
                 int start = i;
