@@ -44,9 +44,14 @@ import java.util.concurrent.TimeUnit;
  *       accepted. Its timestamp is the day's first active moment, even if an upload is retried
  *       later.</li>
  *   <li>{@code logicsugar_session_end}: wall-clock active-play minutes accumulated into one
- *       pending bucket per local day and flushed incrementally (periodic checkpoints, leaving
- *       gameplay, app pause, dispose and shutdown). Failed uploads stay persisted per day and are
- *       retried with their original day timestamp.</li>
+ *       pending bucket per local day and uploaded as periodic usage checkpoint chunks (every
+ *       {@link #uploadIntervalSeconds} of active play), when leaving gameplay, on app pause,
+ *       dispose and shutdown. Despite the historical event name (kept for dashboard
+ *       compatibility) it is <em>not</em> one event per game session: each upload is an
+ *       incremental checkpoint chunk, stamped with the actual checkpoint/upload moment in UTC,
+ *       while {@code properties.active_date} remains the local-day bucket key. Newly accumulated
+ *       usage alone never triggers an upload; after a failed upload the pending state stays
+ *       persisted per day and is retried after {@link #retryPendingMillis}.</li>
  * </ul>
  *
  * <p>Play time is measured with {@link System#nanoTime()} only while the game is actually
@@ -55,10 +60,19 @@ import java.util.concurrent.TimeUnit;
  * {@link Core#settings} and uploaded by a single daemon worker; shutdown paths wait only for a
  * short bounded budget so the game can still exit promptly.</p>
  *
- * <p>Player UUIDs never leave the machine: {@link #hashId(String)} turns them into an unsalted
+ * <p>Usage events never include {@code player_name}; only user-initiated feedback carries it.
+ * Player UUIDs never leave the machine: {@link #hashId(String)} turns them into an unsalted
  * {@code sha256:<hex>} distinct id before any payload is built. Country is not sent by the mod:
  * PostHog derives {@code $geoip_country_name} from the request IP on ingestion. This class only
  * observes the client; it never touches saved processor programs or gameplay state.</p>
+ *
+ * <p>Telemetry can be opted out with {@link #keyTelemetryEnabled} ({@code false}); the setting is
+ * checked dynamically before scheduling and before each request in a batch, so disabling it
+ * mid-session stops further uploads promptly. When off at startup no listeners, shutdown hook or
+ * uploads are installed at all; enabling it after such a startup therefore takes effect on the
+ * next game launch. Explicit user feedback still works while telemetry is off. In the Neon
+ * aggregate form ({@link LogicSugarMod#bekBundled}) LogicSugar's reporter is not installed at
+ * all: the host's own reporter owns telemetry there.</p>
  */
 public final class PostHogReporter{
     static final String eventSessionEnd = "logicsugar_session_end";
@@ -70,6 +84,7 @@ public final class PostHogReporter{
     private static final String logTag = "[LogicSugar/PostHog]";
     private static final String apiKey = "phc_ry3vePCjmUFcy9oQ765tTDA2FagUXVrMcw3DWPsVCkn9";
     private static final String endpoint = "https://us.i.posthog.com/i/v0/e/";
+    static final String keyTelemetryEnabled = "logicsugar-telemetry-enabled";
     static final String keyStablePlayerId = "logicsugar.posthog.playerId";
     static final String keyPendingActive = "logicsugar.posthog.pendingActive.v2";
     static final String keyPendingUsage = "logicsugar.posthog.pendingUsage.v2";
@@ -95,6 +110,7 @@ public final class PostHogReporter{
     private ExecutorService uploadExecutor;
     private volatile UploadTask lastTask;
     private volatile long lastUploadAttemptMillis;
+    private volatile boolean lastUploadFailed;
     private volatile PlayerId cachedPlayerId;
 
     // Main-thread timing state, also guarded by stateLock when snapshots/persists are built.
@@ -113,19 +129,32 @@ public final class PostHogReporter{
 
     private PostHogReporter(){}
 
-    /** Installs the usage reporter once per client process. Headless servers report nothing. */
+    /**
+     * Installs the usage reporter once per client process. Headless servers report nothing, and
+     * bundled Neon builds skip installation because the host's reporter owns telemetry there.
+     */
     public static void install(){
         instance.onClientLoad();
     }
 
+    /** Dynamic opt-out check, mirroring Neon's {@code neon-telemetry-enabled} handling. */
+    static boolean isTelemetryEnabled(){
+        return Core.settings == null || Core.settings.getBool(keyTelemetryEnabled, true);
+    }
+
     private void onClientLoad(){
-        if(installed || Vars.headless) return;
+        if(installed || Vars.headless || LogicSugarMod.bekBundled) return;
         installed = true;
 
+        Core.settings.defaults(keyTelemetryEnabled, true);
         Core.settings.defaults(keyStablePlayerId, "");
         Core.settings.defaults(keyPendingActive, "");
         Core.settings.defaults(keyPendingUsage, "");
         Core.settings.defaults(keyReportedDates, "");
+        if(!isTelemetryEnabled()){
+            Log.info(logTag + " disabled by " + keyTelemetryEnabled + "=false; skipping telemetry install.");
+            return;
+        }
         synchronized(stateLock){
             loadStateLocked();
         }
@@ -182,7 +211,7 @@ public final class PostHogReporter{
     }
 
     private void onUpdate(){
-        if(!installed) return;
+        if(!installed || !isTelemetryEnabled()) return;
         long nano = System.nanoTime();
         long millis = System.currentTimeMillis();
         boolean active = isActivePlay();
@@ -227,13 +256,13 @@ public final class PostHogReporter{
                     persist = true;
                     schedule = true;
                 }
-                if(!schedule && hasUploadablePendingLocked()
-                    && millis - lastUploadAttemptMillis >= retryPendingMillis){
+                if(!schedule && shouldRetryFailedUploadLocked(lastUploadFailed,
+                    hasUploadablePendingLocked(), millis)){
                     schedule = true;
                 }
-            }else if(lastTickNanos != 0L || activeNanos > 0L){
+            }else if(shouldEnterInactiveTransition(lastTickNanos, activeNanos)){
                 lastTickNanos = 0L;
-                rollActiveLocked();
+                rollActiveForExitLocked();
                 activeSinceUploadNanos = 0L;
                 persist = true;
                 if(hasUploadablePendingLocked()) schedule = true;
@@ -243,6 +272,11 @@ public final class PostHogReporter{
         }
 
         if(schedule) scheduleAsyncUpload();
+    }
+
+    /** Whether active timing state still needs the one-shot leave-play roll/persist pass. */
+    static boolean shouldEnterInactiveTransition(long lastTickNanos, long activeNanos){
+        return lastTickNanos != 0L || activeNanos > 0L;
     }
 
     /** Caller must hold {@link #stateLock}. */
@@ -259,6 +293,16 @@ public final class PostHogReporter{
         entry.seconds = Math.min(maxPendingSeconds, saturatedAdd(entry.seconds, seconds));
     }
 
+    /**
+     * Caller must hold {@link #stateLock}. Rolls whole seconds and discards the sub-second
+     * remainder: keeping it would leave {@code activeNanos > 0} while inactive and re-enter the
+     * leave-play branch every frame (persisting and scheduling uploads on every tick).
+     */
+    private void rollActiveForExitLocked(){
+        rollActiveLocked();
+        activeNanos = 0L;
+    }
+
     /** Caller must hold {@link #stateLock}. Returns true when a new day was recorded. */
     private boolean recordPresenceLocked(String date, String timestamp){
         if(!validDate(date) || reportedDates.contains(date)) return false;
@@ -269,6 +313,23 @@ public final class PostHogReporter{
         }
         pendingActive.put(date, timestamp);
         return true;
+    }
+
+    /**
+     * Whether a previously failed upload is due for another attempt. Newly accumulated usage
+     * alone must never trigger an upload while play continues; only failures schedule retries.
+     */
+    static boolean shouldRetryFailedUpload(boolean lastUploadFailed, boolean hasUploadablePending,
+                                           long nowMillis, long lastUploadAttemptMillis){
+        return lastUploadFailed && hasUploadablePending
+            && nowMillis - lastUploadAttemptMillis >= retryPendingMillis;
+    }
+
+    /** Caller must hold {@link #stateLock}. */
+    private boolean shouldRetryFailedUploadLocked(boolean lastUploadFailed, boolean hasUploadablePending,
+                                                  long nowMillis){
+        return shouldRetryFailedUpload(lastUploadFailed, hasUploadablePending, nowMillis,
+            lastUploadAttemptMillis);
     }
 
     /** Caller must hold {@link #stateLock}. */
@@ -310,7 +371,7 @@ public final class PostHogReporter{
     }
 
     private void onAppPause(){
-        if(!installed) return;
+        if(!installed || !isTelemetryEnabled()) return;
         try{
             if(Vars.mobile){
                 flushSync("app-pause", mobilePauseFlushBudgetMs);
@@ -319,7 +380,7 @@ public final class PostHogReporter{
             boolean schedule;
             synchronized(stateLock){
                 lastTickNanos = 0L;
-                rollActiveLocked();
+                rollActiveForExitLocked();
                 activeSinceUploadNanos = 0L;
                 persistStateLocked();
                 schedule = hasUploadablePendingLocked();
@@ -331,24 +392,25 @@ public final class PostHogReporter{
     }
 
     private void onAppResume(){
-        if(!installed) return;
+        if(!installed || !isTelemetryEnabled()) return;
         boolean schedule;
         synchronized(stateLock){
             lastTickNanos = 0L;
-            schedule = hasUploadablePendingLocked();
+            schedule = shouldRetryFailedUploadLocked(lastUploadFailed,
+                hasUploadablePendingLocked(), System.currentTimeMillis());
         }
         if(schedule) scheduleAsyncUpload();
     }
 
     /** Roll, persist and wait up to {@code budgetMs} for pending events to be accepted. */
     private void flushSync(String source, long budgetMs){
-        if(!installed || Vars.headless) return;
+        if(!installed || Vars.headless || !isTelemetryEnabled()) return;
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, budgetMs));
         int activeCount;
         int usageCount;
         synchronized(stateLock){
             lastTickNanos = 0L;
-            rollActiveLocked();
+            rollActiveForExitLocked();
             activeSinceUploadNanos = 0L;
             persistStateLocked();
             activeCount = pendingActive.size();
@@ -382,12 +444,14 @@ public final class PostHogReporter{
                 ExecutorService executor = uploadExecutor;
                 if(executor == null || executor.isShutdown()){
                     task.releaseAll();
+                    lastUploadFailed = true;
                     return;
                 }
                 try{
                     executor.execute(task);
                 }catch(Throwable t){
                     task.releaseAll();
+                    lastUploadFailed = true;
                     Log.warn(logTag + " failed to schedule flush upload", t);
                     return;
                 }
@@ -406,7 +470,7 @@ public final class PostHogReporter{
     }
 
     private void scheduleAsyncUpload(){
-        if(!installed || Vars.headless) return;
+        if(!installed || Vars.headless || !isTelemetryEnabled()) return;
         ExecutorService executor = uploadExecutor;
         if(executor == null || executor.isShutdown()) return;
 
@@ -424,6 +488,7 @@ public final class PostHogReporter{
             executor.execute(task);
         }catch(Throwable t){
             task.releaseAll();
+            lastUploadFailed = true;
             Log.warn(logTag + " failed to schedule upload", t);
         }
     }
@@ -435,19 +500,21 @@ public final class PostHogReporter{
 
         PlayerId id = cachedPlayerId == null ? resolvePlayerId() : cachedPlayerId;
         String distinctId = id == null ? "" : id.value;
-        String player = playerName();
         String gameVersion = gameVersion();
         ModMeta meta = resolveModMeta();
         boolean bundled = LogicSugarMod.bekBundled;
         String locale = localeName();
         String platform = platformName();
+        // Usage chunks are stamped with the actual checkpoint/upload moment, not the day's first
+        // active timestamp; active_date still identifies the local-day bucket.
+        String uploadTimestamp = utcTimestamp(System.currentTimeMillis());
 
         for(Map.Entry<String, String> entry : pendingActive.entrySet()){
             String date = entry.getKey();
             String timestamp = entry.getValue();
             if(inFlightActive.contains(date)) continue;
             inFlightActive.add(date);
-            uploads.add(Upload.active(date, timestamp, dailyActivePayload(distinctId, player, gameVersion,
+            uploads.add(Upload.active(date, timestamp, dailyActivePayload(distinctId, gameVersion,
                 meta.version, timestamp, bundled, locale, platform, date)));
         }
 
@@ -459,8 +526,8 @@ public final class PostHogReporter{
             if(minutes <= 0L) continue;
             long sentSeconds = minutes * 60L;
             usage.inFlightSeconds += sentSeconds;
-            uploads.add(Upload.usage(date, sentSeconds, sessionPayload(distinctId, player, gameVersion,
-                meta.version, minutes, usage.timestamp, bundled, locale, platform, date)));
+            uploads.add(Upload.usage(date, sentSeconds, sessionPayload(distinctId, gameVersion,
+                meta.version, minutes, uploadTimestamp, bundled, locale, platform, date)));
         }
         return uploads;
     }
@@ -541,7 +608,8 @@ public final class PostHogReporter{
         thread.start();
     }
 
-    static String sessionPayload(String distinctId, String playerName, String gameVersion, String modVersion,
+    /** Usage checkpoint chunk payload; {@code timestamp} is the actual checkpoint/upload moment. */
+    static String sessionPayload(String distinctId, String gameVersion, String modVersion,
                                  long usageMinutes, String timestamp, boolean bundled, String locale, String platform,
                                  String activeDate){
         return "{"
@@ -551,7 +619,6 @@ public final class PostHogReporter{
             + "\"timestamp\":\"" + escapeJson(timestamp) + "\","
             + "\"properties\":{"
             + "\"player_id\":\"" + escapeJson(distinctId) + "\","
-            + "\"player_name\":\"" + escapeJson(playerName) + "\","
             + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
             + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
             + "\"usage_minutes\":" + Math.max(0L, usageMinutes) + ","
@@ -563,7 +630,8 @@ public final class PostHogReporter{
             + "}}";
     }
 
-    static String dailyActivePayload(String distinctId, String playerName, String gameVersion, String modVersion,
+    /** Presence payload; {@code timestamp} stays the local day's first active moment. */
+    static String dailyActivePayload(String distinctId, String gameVersion, String modVersion,
                                      String timestamp, boolean bundled, String locale, String platform,
                                      String activeDate){
         return "{"
@@ -573,7 +641,6 @@ public final class PostHogReporter{
             + "\"timestamp\":\"" + escapeJson(timestamp) + "\","
             + "\"properties\":{"
             + "\"player_id\":\"" + escapeJson(distinctId) + "\","
-            + "\"player_name\":\"" + escapeJson(playerName) + "\","
             + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
             + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
             + "\"active_date\":\"" + escapeJson(activeDate) + "\","
@@ -1010,6 +1077,11 @@ public final class PostHogReporter{
             int index = 0;
             try{
                 for(; index < uploads.size(); index++){
+                    // A runtime opt-out must stop the rest of an already-submitted batch too.
+                    if(!isTelemetryEnabled()){
+                        ok = false;
+                        break;
+                    }
                     Upload upload = uploads.get(index);
                     if(!sendJson(upload.json, uploadRequestTimeoutMs)){
                         ok = false;
@@ -1022,10 +1094,16 @@ public final class PostHogReporter{
                 Log.warn(logTag + " upload task exception", t);
             }finally{
                 releaseInFlight(uploads, index);
-                allOk = ok && index == uploads.size();
+                allOk = uploadSucceeded(ok, index, uploads.size());
+                lastUploadFailed = !allOk;
                 done.countDown();
             }
         }
+    }
+
+    /** Whole-batch success check: false clears {@link #lastUploadFailed}, true keeps retries gated. */
+    static boolean uploadSucceeded(boolean ok, int sentCount, int batchSize){
+        return ok && sentCount == batchSize;
     }
 
     private static final class PlayerId{

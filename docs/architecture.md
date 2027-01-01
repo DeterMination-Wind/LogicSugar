@@ -7,10 +7,10 @@
 LogicSugar 是独立模组，同时也是 Neon 聚合模组的子模组之一（id `ls`）。两种形态共用同一套代码，由主类上的静态标记切换：
 
 - `logicsugar.LogicSugarMod#bekBundled`：宿主（Neon）注入时置 `true`。
-- **独立运行**：`init()` 在 `ClientLoadEvent` 后调用 `LogicSugarSettings.setup(true)`，注册自己的 `@logicsugar.settings` 设置分类（函数模式、Switch 分派策略、调试构建、编辑器冲突、函数库入口、单位 flag 显示/按 flag 着色、框选、紧凑卡片、跳转线着色、反馈入口）。
-- **Neon 聚合态**：宿主调用 `bekBuildSettings(SettingsTable)` 把设置行挂进 Neon 总设置页；模组自建分类被整体跳过（`if(!bekBundled)`），避免重复条目。注意 `bekBuildSettings` 当前聚合的设置行与独立态 `build()` 保持一致（含函数模式、Switch 分派策略 `SwitchStrategySetting`、调试构建、编辑器冲突、函数库入口、单位 flag 显示/按 flag 着色、框选、紧凑卡片、跳转线着色与底部的反馈入口）。
+- **独立运行**：`init()` 在 `ClientLoadEvent` 后调用 `LogicSugarSettings.setup(true)`，注册自己的 `@logicsugar.settings` 设置分类（函数模式、Switch 分派策略、调试构建、编辑器冲突、函数库入口、单位 flag 显示/按 flag 着色、框选、紧凑卡片、跳转线着色、使用统计开关、反馈入口）。
+- **Neon 聚合态**：宿主调用 `bekBuildSettings(SettingsTable)` 把设置行挂进 Neon 总设置页；模组自建分类被整体跳过（`if(!bekBundled)`），避免重复条目。注意 `bekBuildSettings` 当前聚合的设置行与独立态 `build()` 保持一致（含函数模式、Switch 分派策略 `SwitchStrategySetting`、调试构建、编辑器冲突、函数库入口、单位 flag 显示/按 flag 着色、框选、紧凑卡片、跳转线着色与底部的反馈入口）。**刻意例外**：独立态的 `logicsugar-telemetry-enabled` 开关不在聚合页重复——聚合形态不安装 LogicSugar 自己的 reporter，遥测由 Neon 宿主的 `neon-telemetry-enabled` 开关与 `PostHogUsageReporter` 负责。
 
-除设置入口外，两种形态的行为完全一致；不存在单独的聚合分支代码。
+除设置入口与下述遥测安装策略外，两种形态的行为完全一致；不存在单独的聚合分支代码。
 
 **每个改动都要过一遍 Neon 兼容性（项目所有者明文要求）**：任何用户能看见、能改的东西，必须在**两种形态下都看得见、都能改**。`bekBuildSettings(SettingsTable)` 就是聚合态用户能碰到的完整清单——`bekBundled` 为 `true` 时 `LogicSugarSettings.setup(...)` 根本不执行，所以只在 `setup()` 里注册的设置对聚合态用户**不存在**：没有设置行、没有报错、也没有任何入口能改它。提 PR / 宣布功能完成前先回答两件事：
 
@@ -31,16 +31,17 @@ LogicSugar 是独立模组，同时也是 Neon 聚合模组的子模组之一（
 
 ## 使用统计（本地哈希标识）与反馈（PostHog）
 
-`logicsugar.PostHogReporter` 只做客户端观测，不触碰处理器产物、编辑器状态或联机逻辑；初始化失败被 `LogicSugarMod.init()` 的 `ClientLoadEvent` 回调吞掉，不能影响编辑器与编译。
+`logicsugar.PostHogReporter` 只做客户端观测，不触碰处理器产物、编辑器状态或联机逻辑；初始化失败被 `LogicSugarMod.init()` 的 `ClientLoadEvent` 回调吞掉，不能影响编辑器与编译。独立形态可通过设置项 `logicsugar-telemetry-enabled`（默认开启）关闭遥测；聚合形态（`bekBundled=true`）不在 `LogicSugarMod.init()` 的 `ClientLoadEvent` 回调里安装该 reporter，由 Neon 宿主的 `PostHogUsageReporter` 与 `neon-telemetry-enabled` 负责。
 
-- **每日活跃**：`logicsugar_daily_active`，属性 `active_date`（设备本地日期 `YYYY-MM-DD`）、`telemetry_version`（当前 `2`）、`game_version`、`mod_version`、`player_id`、`player_name`、`bundled`、`locale`、`platform`。玩家进入真实游玩（`Vars.state.isPlaying()` 且非编辑器）即按本地日期记一次并立即尝试上传，不受游玩时长门槛限制；时间戳取当天首次活跃时刻，上传失败重试仍沿用原时间戳。已记录日期与待上传日期分别持久化在 `logicsugar.posthog.reportedActiveDates.v2` / `logicsugar.posthog.pendingActive.v2`（保留最近 16 天），重装/同日重开不会重复记当天活跃。
-- **使用时长**：`logicsugar_session_end`，属性 `usage_minutes`、`active_date`、`telemetry_version:2` 及 `game_version`、`mod_version`、`player_id`、`player_name`、`bundled`、`locale`、`platform`。计时用 `System.nanoTime()` 墙钟差，只在未暂停且非编辑器的游玩状态累计（超过 `maxTickGapNanos` 的卡顿/挂起间隔丢弃），不再使用帧 delta；因此帧率、暂停菜单、编辑器和 MindustryX 倍速都不影响分钟数。秒数按本地日期分桶到 `logicsugar.posthog.pendingUsage.v2`（每 30 秒检查点落盘），每 15 分钟活跃时间、暂停、退出或关窗时增量上传；上传成功只扣掉已发送的整分钟秒数、余数保留，分钟数用 `long` 且桶有上限，不再有 `int` 饱和/溢出。
-- **触发点与可靠性**：`Trigger.update` 只读墙钟；`Core.app.addListener(ApplicationListener)` 的 `pause()` 在移动端做有界同步 flush（约 1 秒），桌面失焦只落盘并异步上传；`DisposeEvent` 与 JVM shutdown hook 在约 1.3 秒总预算内同步等待（单请求 1.2 秒超时）。上传由单个 daemon 线程串行执行，失败会释放 in-flight 标记保留待发状态，下次启动或周期重试继续发送；`Vars.headless` 直接跳过。
-- **bundled 策略**：Neon 聚合形态与独立形态都上报 `logicsugar_daily_active` / `logicsugar_session_end`（Neon 自己的 `mod_daily_active` / `mod_session_end` 另由宿主上报）；`bekBundled` 只影响 `mod_version` 取宿主发布号，不关闭会话遥测（`postHogTest` 钉住该约定，防止同步回退）。
+- **每日活跃**：`logicsugar_daily_active`，属性 `active_date`（设备本地日期 `YYYY-MM-DD`）、`telemetry_version`（当前 `2`）、`game_version`、`mod_version`、`player_id`、`bundled`、`locale`、`platform`（使用事件不含 `player_name`）。玩家进入真实游玩（`Vars.state.isPlaying()` 且非编辑器）即按本地日期记一次并立即尝试上传，不受游玩时长门槛限制；时间戳取当天首次活跃时刻，上传失败重试仍沿用原时间戳。已记录日期与待上传日期分别持久化在 `logicsugar.posthog.reportedActiveDates.v2` / `logicsugar.posthog.pendingActive.v2`（保留最近 16 天），重装/同日重开不会重复记当天活跃。
+- **使用时长**：`logicsugar_session_end`（事件名沿用历史命名，实际语义是**周期性使用检查点分片**而非单次会话结束），属性 `usage_minutes`、`active_date`、`telemetry_version:2` 及 `game_version`、`mod_version`、`player_id`、`bundled`、`locale`、`platform`（不含 `player_name`）。事件时间戳取本次检查点/上传时刻的 UTC 当前时间，`active_date` 仍是本地日期分桶键。计时用 `System.nanoTime()` 墙钟差，只在未暂停且非编辑器的游玩状态累计（超过 `maxTickGapNanos` 的卡顿/挂起间隔丢弃），不再使用帧 delta；因此帧率、暂停菜单、编辑器和 MindustryX 倍速都不影响分钟数。秒数按本地日期分桶到 `logicsugar.posthog.pendingUsage.v2`（每 30 秒检查点落盘），仅在 15 分钟活跃检查点（`uploadIntervalSeconds`）、离开游玩/应用暂停/`dispose`/关窗 flush，以及此前上传**确实失败**后满 60 秒（`retryPendingMillis`）时增量上传；持续游玩时新累计的时长本身不会触发每分钟上传。上传成功只扣掉已发送的整分钟秒数、余数保留，分钟数用 `long` 且桶有上限，不再有 `int` 饱和/溢出。
+- **触发点与可靠性**：`Trigger.update` 只读墙钟；离开游玩/暂停/flush 时 `rollActiveForExitLocked()` 结算整秒并丢弃不足 1 秒的余数（`activeNanos = 0`），因此非活跃状态只触发一次落盘/离开上传，不会每帧进入分支或 `forceSave()`；失败上传在非活跃状态不轮询，恢复活跃后走同一 60 秒失败重试门（`onAppResume` 也经过该门，与 Neon 一致）。`Core.app.addListener(ApplicationListener)` 的 `pause()` 在移动端做有界同步 flush（约 1 秒），桌面失焦只落盘并异步上传；`DisposeEvent` 与 JVM shutdown hook 在约 1.3 秒总预算内同步等待（单请求 1.2 秒超时）。上传由单个 daemon 线程串行执行，失败会置 `lastUploadFailed` 并释放 in-flight 标记保留待发状态，只有该失败标志为真且距上次尝试满 60 秒才重试（整批成功清零）；下次启动或离开游玩仍会尝试发送；`Vars.headless` 直接跳过。
+- **使用统计开关**：`logicsugar-telemetry-enabled` 默认 `true`，在 `onClientLoad`、`onUpdate`、`onAppPause`、`onAppResume`、`flushSync`、`scheduleAsyncUpload` 以及上传任务 `UploadTask.run` 发送每个请求前动态检查。启动时关闭则不创建上传线程、不注册 `Trigger.update`/应用监听器/shutdown hook，也不发起任何上传；**若启动时已关闭，本次会话中重新开启不会安装监听器，需重启游戏后生效**（设置描述已注明）。运行中关闭后，主线程不再累计/落盘/调度，已提交批次也会在发送下一个请求前中止并释放剩余 in-flight 标记。用户主动提交的 `logicsugar_feedback` 不受该开关影响。独立形态设置页在 `LogicSugarSettings.build` 注册 `addTelemetryPref` 复选框；聚合形态刻意不注册（见「双形态」说明，由 Neon 的 `neon-telemetry-enabled` 控制）。
+- **bundled 策略**：聚合形态不安装 LogicSugar 的 `PostHogReporter`（`LogicSugarMod.init()` 的 `ClientLoadEvent` 回调在 `bekBundled` 时直接返回，`PostHogReporter.onClientLoad` 也做同样的防御性跳过），遥测由 Neon 宿主的 `PostHogUsageReporter`（`mod_daily_active` / `mod_session_end`）负责；独立形态才会上报 `logicsugar_daily_active` / `logicsugar_session_end`。聚合形态仍可发送用户主动提交的 `logicsugar_feedback`，其 `mod_version` 取宿主发布号、`bundled=true`。
 - **distinct_id**：优先 `Vars.player.uuid()`，其次 `Vars.platform.getUUID()`，两者都不可用（单机 `[LOCAL]`）时生成一个 `ls-<UUID>`。原始标识只在本地参与 `sha256:<hex>` 哈希，上传的 `distinct_id` / `player_id` 永远是哈希值；结果缓存到 `logicsugar.posthog.playerId`，旧版本缓存的原始 UUID 会在首次读取时被改写为哈希（`hashId()` 幂等，已带 `sha256:` 前缀的值不再重复哈希）。这样离线单机用户不会被合并成同一个 `unknown` 人，遥测也不再持有原始 UUID。
-- **mod_version**：独立形态读 LogicSugar 自己的 `LoadedMod.meta.version`；聚合形态（`bekBundled`）读同一 class loader 下宿主 `LoadedMod.meta.version`，因此 Neon 发布号（如 `180003`）会作为宿主版本上报，现有仪表盘的 N/B 拆解规则正好处理它。
+- **mod_version**：独立形态读 LogicSugar 自己的 `LoadedMod.meta.version`；聚合形态（`bekBundled`）下的用户反馈读同一 class loader 下宿主 `LoadedMod.meta.version`，因此 Neon 发布号（如 `180003`）会作为宿主版本上报，现有仪表盘的 N/B 拆解规则正好处理它（聚合形态的使用事件由宿主 reporter 上报）。
 - **国家**：模组不上报国家；PostHog 从请求 IP 自动补 `$geoip_country_name`（项目未开启 IP 匿名化）。
-- **反馈**：设置页最底部的 `FeedbackButtonSetting`（`LogicSugarSettings.build` 与 `LogicSugarMod.bekBuildSettings` 两处都注册）打开 `FeedbackDialog`，把自由文本作为特殊事件 `logicsugar_feedback` 的 `message` 属性发送；同时附带版本、玩家名、`bundled`、`locale`、`platform`。HTTP 在 daemon 线程执行，失败时保留对话框内容并提示重试。反馈与用量都不读取存档或处理器程序。
+- **反馈**：设置页最底部的 `FeedbackButtonSetting`（`LogicSugarSettings.build` 与 `LogicSugarMod.bekBuildSettings` 两处都注册）打开 `FeedbackDialog`，把自由文本作为特殊事件 `logicsugar_feedback` 的 `message` 属性发送；同时附带版本、玩家名（仅反馈事件包含 `player_name`）、`bundled`、`locale`、`platform`。HTTP 在 daemon 线程执行，失败时保留对话框内容并提示重试。反馈与用量都不读取存档或处理器程序。
 - **实现位置**：事件 JSON 由 `sessionPayload` / `dailyActivePayload` / `feedbackPayload` 纯函数拼装，待发状态由 `encodePendingUsage` / `decodePendingUsage` / `encodePendingActive` / `decodePendingActive` / `decodeReportedDates` 纯函数读写（自测 `postHogTest` 钉住事件名、属性名、JSON 转义、墙钟计时、待发状态往返与单位换算），HTTP 使用与 Neon 相同的 `https://us.i.posthog.com/i/v0/e/` 和项目 token。
 
 ## 编译器：Sugar → mlog

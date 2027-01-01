@@ -15,8 +15,8 @@ import mindustry.gen.Icon;
  * Feedback entry: writes one free-form message and submits it as a dedicated PostHog event.
  *
  * <p>The message is the only user-authored payload. Game/mod version and player name are attached
- * automatically, matching the anonymous usage event; save files and processor programs are never
- * read or uploaded.</p>
+ * automatically to this user-initiated feedback event only (anonymous usage events omit the player
+ * name); save files and processor programs are never read or uploaded.</p>
  */
 public class FeedbackDialog extends Dialog{
     private static final int maxLength = 2000;

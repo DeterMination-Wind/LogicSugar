@@ -166,7 +166,10 @@ public class LogicSugarMod extends Mod{
         // 自己的编辑器冲突询问）也会弹窗，延后一次让出屏幕，避免两个模态互相盖住。
         on(ClientLoadEvent.class, event -> Core.app.post(() -> Time.run(60f, MdtRecommendation::maybeShow)));
         // 匿名使用统计是可选观测设施：初始化失败绝不能影响编辑器或编译。
+        // 聚合形态（bekBundled=true）下由 Neon 宿主的 PostHogUsageReporter 统一下报，
+        // LogicSugar 自己的 reporter 不再安装，避免重复统计。
         on(ClientLoadEvent.class, event -> {
+            if(bekBundled) return;
             try{
                 PostHogReporter.install();
             }catch(Throwable t){
@@ -613,7 +616,11 @@ public class LogicSugarMod extends Mod{
     /** Host (Neon) settings aggregation: full parity with {@link LogicSugarSettings#setup}
      *  (function mode, switch strategy, debug assert emit, editor conflict, library entry,
      *  overlays, autocomplete, jump line coloring, and feedback). Must stay in sync with
-     *  {@link LogicSugarSettings#setup} so bundled Neon users can reach every setting. */
+     *  {@link LogicSugarSettings#setup} so bundled Neon users can reach every setting.
+     *  Deliberate exception: the standalone telemetry opt-out
+     *  ({@code logicsugar-telemetry-enabled}) is not duplicated here because the bundled form
+     *  never installs LogicSugar's reporter; Neon's own {@code neon-telemetry-enabled} switch
+     *  controls the host reporter. */
     public void bekBuildSettings(SettingsMenuDialog.SettingsTable table){
         table.pref(new LogicSugarSettings.FuncModeSetting(LogicSugarSettings.settingFuncMode, "normal"));
         table.pref(new LogicSugarSettings.SwitchStrategySetting(LogicSugarSettings.settingSwitchStrategy, "auto"));

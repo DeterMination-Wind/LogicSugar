@@ -15,8 +15,8 @@ import java.util.Map;
 
 /**
  * Logic Sugar settings: function expansion mode (normal/inline), the function library
- * editor entry, processor-status / unit-flag overlays, and (when not bundled
- * elsewhere) jump line coloring.
+ * editor entry, processor-status / unit-flag overlays, the standalone telemetry opt-out, and
+ * (when not bundled elsewhere) jump line coloring.
  *
  * <p>Everything is added through the {@link SettingsTable} list API so the "reset" button
  * and category rebuilds cannot drop entries.
@@ -83,6 +83,11 @@ public final class LogicSugarSettings{
         if(includeJumpLines){
             logicsugar.assist.JumpLineColor.buildSettings(table);
         }
+        // Telemetry opt-out is standalone-only by design: bundled Neon builds do not install
+        // LogicSugar's reporter and instead expose Neon's own neon-telemetry-enabled switch.
+        if(!LogicSugarMod.bekBundled){
+            addTelemetryPref(table);
+        }
         // 反馈按钮固定在设置页最底部；Neon 聚合页在 bekBuildSettings 里同样追加这一行。
         table.pref(new FeedbackButtonSetting());
         // Settings descriptions are prose and run to ~500 characters, while vanilla's tooltip has
@@ -124,6 +129,11 @@ public final class LogicSugarSettings{
         }catch(Exception e){
             Log.warn("LogicSugar: could not re-flow setting descriptions: @", e);
         }
+    }
+
+    /** Standalone toggle for anonymous usage telemetry ({@link PostHogReporter#keyTelemetryEnabled}). */
+    static void addTelemetryPref(SettingsMenuDialog.SettingsTable table){
+        table.checkPref(PostHogReporter.keyTelemetryEnabled, true);
     }
 
     /** Checkbox for the compact card layout (zero spacing between statement cards). */
