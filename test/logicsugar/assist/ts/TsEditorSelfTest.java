@@ -40,6 +40,7 @@ public final class TsEditorSelfTest{
         testReleaseAuditRegressions();
         testDualJavaSourceAndLogicSyntax();
         testIssue44ExpressionPreservation();
+        testPartialHyphenMemberNoStackOverflow();
         testMobileImeBridgeDecisions();
 
 
@@ -1943,6 +1944,128 @@ public final class TsEditorSelfTest{
             assertTrue(emitted3.tsCode.contains("eof_done"),
                 "Expected emitted TS code to preserve EOF label 'eof_done', got:\n" + emitted3.tsCode);
         }
+    }
+
+    private static void testPartialHyphenMemberNoStackOverflow(){
+        TsDiagnosticsEngine.AnalysisContext tsCtx = TsDiagnosticsEngine.AnalysisContext.simple(false, CodeLanguage.TS);
+        TsDiagnosticsEngine.CompileContext cCtx = TsDiagnosticsEngine.CompileContext.defaults(false, false);
+
+        // Full valid sensor expressions on plain and hyphenated receivers must keep working.
+        String[] validSources = {
+            "block = @this\nmaxhe = block.maxHealth\n",
+            "rec-block = @this\nmaxhe = rec-block.maxHealth\n"
+        };
+        String[] expectedSensors = {
+            "sensor maxhe block @maxHealth",
+            "sensor maxhe rec-block @maxHealth"
+        };
+        for(int i = 0; i < validSources.length; i++){
+            TsToSugar.Result r = TsBridge.tsToSugar(validSources[i], tsCtx);
+            assertTrue(r.diagnostics.isEmpty(), "valid sensor source should lower cleanly: "
+                + validSources[i] + " -> " + r.diagnostics);
+            assertTrue(r.sugarCode != null && r.sugarCode.contains(expectedSensors[i]),
+                "expected direct sensor lowering for " + validSources[i] + ", got:\n" + r.sugarCode);
+            TsDiagnosticsEngine.DeepResult compiled = TsBridge.compile(validSources[i], tsCtx, cCtx);
+            assertTrue(compiled.canSave(), "valid sensor source should compile: "
+                + validSources[i] + " -> " + compiled.allDiagnostics);
+        }
+
+        // Typing `maxHealth` one character at a time after a hyphenated receiver previously
+        // recursed forever in hoistForExprCompiler <-> emitAssignToVar for the partial member
+        // `rec-block.max` (StackOverflowError). Every prefix must terminate with diagnostics only.
+        String prop = "maxHealth";
+        String[] contexts = {
+            "rec-block = @this\nmaxhe = rec-block.%s\n",
+            "rec-block = @this\nmaxhe = rec-block.%s + 1\n",
+            "rec-block = @this\nif(rec-block.%s > 0){\n  maxhe = 1;\n}\n",
+            "rec-block = @this\nwhile(rec-block.%s > 0){\n  maxhe = 1;\n}\n",
+            "rec-block = @this\nfor(let i = 0; i < 3; i++){\n  maxhe = rec-block.%s;\n}\n",
+            "rec-block = @this\nfunction getVal(): number { return rec-block.%s; }\nmaxhe = getVal();\n",
+            "rec-block = @this\nmaxhe = rec-block.%s + @__EPS__\n"
+        };
+        for(String template : contexts){
+            for(int len = 1; len <= prop.length(); len++){
+                String src = String.format(template, prop.substring(0, len));
+                try{
+                    TsDiagnosticsEngine.FastResult fast = TsDiagnosticsEngine.analyzeFast(src, 0L, tsCtx, null);
+                    assertTrue(fast.errorCount == 0, "partial typing should reach lowering (not stop in fast phase): "
+                        + src + " -> " + fast.diagnostics);
+                    TsDiagnosticsEngine.DeepResult deep = TsDiagnosticsEngine.analyzeDeep(fast, cCtx);
+                    if(len == prop.length()){
+                        assertTrue(deep.canSave(), "completed sensor in context should compile: " + src
+                            + "\n" + deep.allDiagnostics);
+                    }else{
+                        assertTrue(!deep.canSave(), "partial member should fail with diagnostics, not save: " + src
+                            + "\n" + deep.sugarCode);
+                        assertTrue(deep.errorCount > 0, "partial member should report an error: " + src
+                            + "\n" + deep.allDiagnostics);
+                    }
+                }catch(StackOverflowError e){
+                    throw new AssertionError("stack overflow while typing partial hyphenated member: " + src, e);
+                }
+            }
+        }
+
+        // Invalid nested/content member chains must fail gracefully with an error and no dangling
+        // temp variable instead of re-entering hoisting.
+        String[] invalidSources = {
+            "rec-block = @this\nlet v = rec-block.copper.max;\n",
+            "rec-block = @this\nlet v = rec-block.max[0];\n"
+        };
+        for(String src : invalidSources){
+            try{
+                TsDiagnosticsEngine.FastResult fast = TsDiagnosticsEngine.analyzeFast(src, 0L, tsCtx, null);
+                assertTrue(fast.errorCount == 0, "invalid nested member should reach lowering: " + src
+                    + " -> " + fast.diagnostics);
+                TsDiagnosticsEngine.DeepResult deep = TsDiagnosticsEngine.analyzeDeep(fast, cCtx);
+                assertTrue(deep != null && deep.errorCount > 0 && !deep.canSave(),
+                    "invalid nested member should report an error: " + src + "\n" + deep.allDiagnostics);
+                TsToSugar.Result lower = TsBridge.tsToSugar(src, tsCtx);
+                assertTrue(lower.diagnostics != null && !lower.diagnostics.isEmpty(),
+                    "invalid nested member should record a lowering diagnostic: " + src);
+            }catch(StackOverflowError e){
+                throw new AssertionError("stack overflow on invalid member source: " + src, e);
+            }
+        }
+        TsToSugar.Result badIndex = TsBridge.tsToSugar(
+            "rec-block = @this\nlet v = rec-block.max[0];\n", tsCtx);
+        assertTrue(!badIndex.diagnostics.isEmpty(), "invalid index member should report an error");
+        assertTrue(badIndex.sugarCode == null || !badIndex.sugarCode.contains("_t0"),
+            "invalid index member must not reference a dangling temp:\n" + badIndex.sugarCode);
+        TsToSugar.Result badNested = TsBridge.tsToSugar(
+            "rec-block = @this\nlet v = rec-block.copper.max;\n", tsCtx);
+        assertTrue(!badNested.diagnostics.isEmpty(), "invalid nested member should report an error");
+        if(badNested.sugarCode != null && badNested.sugarCode.contains("_t0")){
+            assertTrue(badNested.sugarCode.contains("sensor _t0 rec-block @copper"),
+                "any temp emitted while lowering must be defined:\n" + badNested.sugarCode);
+        }
+        TsToSugar.Result failedHoist = TsBridge.tsToSugar(
+            "rec-block = @this\nlet v = rec-block.copper[@__TILESIZE__];\n", tsCtx);
+        int arrayBaseErrors = 0;
+        for(TsDiagnostic d : failedHoist.diagnostics){
+            if(d.message != null && d.message.contains("array_base_var")) arrayBaseErrors++;
+        }
+        assertTrue(failedHoist.diagnostics.size() == 1 && arrayBaseErrors == 1,
+            "failed hoist must not duplicate compile diagnostics:\n" + failedHoist.diagnostics);
+
+        // Hyphenated array index with a compile-time constant is valid and folds to read addr 8.
+        TsDiagnosticsEngine.DeepResult constIndex = TsBridge.compile(
+            "let rec-block = cell1;\nlet v = rec-block[@__TILESIZE__];\n", tsCtx, cCtx);
+        assertTrue(constIndex.canSave(), "hyphenated index with @__ constant should compile: "
+            + constIndex.allDiagnostics);
+        assertTrue(constIndex.sugarCode != null && constIndex.sugarCode.contains("read v rec-block 8"),
+            "hyphenated index with @__ constant should fold to read v rec-block 8:\n" + constIndex.sugarCode);
+
+        // Valid content-sensor + compile-constant expression must still lower the content sensor
+        // through a hoisted temp and keep compiling.
+        TsToSugar.Result contentConst = TsBridge.tsToSugar(
+            "rec-block = @this\nlet v = @__EPS__ + rec-block.copper;\n", tsCtx);
+        assertTrue(contentConst.diagnostics.isEmpty(),
+            "content sensor with @__ constant should compile: " + contentConst.diagnostics);
+        assertTrue(contentConst.sugarCode != null
+                && contentConst.sugarCode.contains("sensor _t0 rec-block @copper")
+                && contentConst.sugarCode.contains("v"),
+            "content sensor hoist missing from lowering:\n" + contentConst.sugarCode);
     }
 
 }

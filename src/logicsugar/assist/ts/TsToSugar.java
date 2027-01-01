@@ -43,6 +43,8 @@ public final class TsToSugar{
     private String currentFuncScope = "";
     private int sugarStmtCount = 0;
     private int tempSeq = 0;
+    /** Re-entrancy guard: hoisting a node must never hoist the exact same AST node again. */
+    private final java.util.IdentityHashMap<TsAst.Expr, Boolean> hoistingExprs = new java.util.IdentityHashMap<>();
 
     private TsToSugar(List<TsDiagnostic> diagnostics){
         this.diagnostics = diagnostics;
@@ -197,14 +199,28 @@ public final class TsToSugar{
         // positions: evaluate them through ExprCompiler first, keeping the source expression on
         // an Expr card so Code View can still show it.
         if(mentionsCompileConstant(expr)){
+            int lineStart = lines.size();
+            int diagStart = diagnostics.size();
+            int tempStart = tempSeq;
             String tmp = nextTemp();
             emitCompiledExpressionAssign(tmp, expr, tsLine);
+            if(lines.size() == lineStart || diagnostics.size() > diagStart){
+                if(lines.size() == lineStart) tempSeq = tempStart;
+                return "0";
+            }
             return tmp;
         }
         String simple = TsExprBridge.toMlogOperand(expr);
         if(simple != null) return simple;
+        int lineStart = lines.size();
+        int diagStart = diagnostics.size();
+        int tempStart = tempSeq;
         String tmp = nextTemp();
         emitAssignToVar(tmp, expr, tsLine);
+        if(lines.size() == lineStart || diagnostics.size() > diagStart){
+            if(lines.size() == lineStart) tempSeq = tempStart;
+            return "0";
+        }
         return tmp;
     }
 
@@ -915,8 +931,11 @@ public final class TsToSugar{
         }
         // Direct memory cell read: x = memory-cell1[0] -> read x memory-cell1 0
         if(rhs instanceof TsAst.IndexExpr idx){
+            int diagStart = diagnostics.size();
             String obj = operand(idx.object, tsLine);
+            if(diagnostics.size() > diagStart) return;
             String indexOp = operand(idx.index, tsLine);
+            if(diagnostics.size() > diagStart) return;
             emitLine(tsLine, "read " + targetVar + " " + obj + " " + indexOp);
             return;
         }
@@ -924,7 +943,9 @@ public final class TsToSugar{
         if(rhs instanceof TsAst.MemberExpr outer && !outer.hasAt && outer.object instanceof TsAst.MemberExpr inner && !inner.hasAt){
             String mapped = MindustryJavaApi.resolveChainedSensor(inner.member, outer.member);
             if(mapped != null){
+                int diagStart = diagnostics.size();
                 String obj = operand(inner.object, tsLine);
+                if(diagnostics.size() > diagStart) return;
                 emitLine(tsLine, "sensor " + targetVar + " " + obj + " @" + mapped);
                 return;
             }
@@ -933,12 +954,16 @@ public final class TsToSugar{
         if(rhs instanceof TsAst.MemberExpr mem && mem.member != null && !mem.member.isEmpty()){
             String javaAlias = mem.hasAt ? null : MindustryJavaApi.resolveSingleSensorAlias(mem.member);
             if(javaAlias != null){
+                int diagStart = diagnostics.size();
                 String obj = operand(mem.object, tsLine);
+                if(diagnostics.size() > diagStart) return;
                 emitLine(tsLine, "sensor " + targetVar + " " + obj + " @" + javaAlias);
                 return;
             }
             if(mem.hasAt || TsCatalog.isSensorProperty(mem.member)){
+                int diagStart = diagnostics.size();
                 String obj = operand(mem.object, tsLine);
+                if(diagnostics.size() > diagStart) return;
                 emitLine(tsLine, "sensor " + targetVar + " " + obj + " @" + mem.member);
                 return;
             }
@@ -1029,7 +1054,11 @@ public final class TsToSugar{
     /** Lowers an expression through ExprCompiler and appends the card/chain marker that lets
      *  SugarCanvas.load fold the exact source expression back into an Expr card. */
     private void emitCompiledExpressionAssign(String targetVar, TsAst.Expr rhs, int tsLine){
+        int diagStart = diagnostics.size();
         TsAst.Expr loweredRhs = hoistForExprCompiler(rhs, tsLine);
+        // A failed hoist attempt already recorded the localized diagnostic; do not compile the
+        // same invalid expression again and duplicate the error.
+        if(diagnostics.size() > diagStart) return;
         String exprText = TsExprBridge.toSugarExpr(loweredRhs);
         emitCompiledExpressionText(targetVar, exprText, tsLine, rhs.column, rhs.endColumn);
     }
@@ -1803,10 +1832,10 @@ public final class TsToSugar{
     private boolean needsExprHoisting(TsAst.Expr expr){
         if(expr == null) return false;
         if(expr instanceof TsAst.IndexExpr idx){
-            return hasHyphenRoot(idx.object) || needsExprHoisting(idx.object) || needsExprHoisting(idx.index);
+            return needsExprHoisting(idx.object) || needsExprHoisting(idx.index);
         }
         if(expr instanceof TsAst.MemberExpr mem && mem.member != null && !mem.member.isEmpty()){
-            if(TsCatalog.isContentSensorOnly(mem.member) || hasHyphenRoot(mem.object)) return true;
+            if(TsCatalog.isContentSensorOnly(mem.member)) return true;
             return needsExprHoisting(mem.object);
         }
         if(expr instanceof TsAst.CallExpr call){
@@ -1833,66 +1862,109 @@ public final class TsToSugar{
 
     private TsAst.Expr hoistForExprCompiler(TsAst.Expr expr, int tsLine){
         if(expr == null) return null;
-        if(expr instanceof TsAst.IndexExpr idx){
-            if(hasHyphenRoot(idx.object) || needsExprHoisting(idx.object) || needsExprHoisting(idx.index)){
+        if(hoistingExprs.put(expr, Boolean.TRUE) != null) return expr;
+        try{
+            if(expr instanceof TsAst.IndexExpr idx){
+                if(needsExprHoisting(idx.object) || needsExprHoisting(idx.index)){
+                    int lineStart = lines.size();
+                    int diagStart = diagnostics.size();
+                    int tempStart = tempSeq;
+                    String tmp = nextTemp();
+                    emitAssignToVar(tmp, idx, tsLine);
+                    if(lines.size() > lineStart && diagnostics.size() == diagStart){
+                        return new TsAst.IdentExpr(idx.line, idx.column, idx.endColumn, tmp);
+                    }
+                    if(lines.size() == lineStart) tempSeq = tempStart;
+                }
+            }
+            if(expr instanceof TsAst.MemberExpr mem && mem.member != null && !mem.member.isEmpty()){
+                boolean isContentOnly = TsCatalog.isContentSensorOnly(mem.member);
+                boolean hoistableObject = needsExprHoisting(mem.object) && isHandledMemberSensor(mem);
+                // Hyphenated identifiers already survive ExprCompiler through backtick quoting.
+                // Only hoist members that emitAssignToVar can lower directly (content sensors and
+                // sensor/alias members whose receiver needs hoisting); an unknown member such as
+                // a partially typed `rec-block.max` must fall through to ExprCompiler's diagnostic
+                // instead of re-entering hoistForExprCompiler forever.
+                if(isContentOnly || hoistableObject){
+                    int lineStart = lines.size();
+                    int diagStart = diagnostics.size();
+                    int tempStart = tempSeq;
+                    String tmp = nextTemp();
+                    emitAssignToVar(tmp, mem, tsLine);
+                    if(lines.size() > lineStart && diagnostics.size() == diagStart){
+                        return new TsAst.IdentExpr(mem.line, mem.column, mem.endColumn, tmp);
+                    }
+                    if(lines.size() == lineStart) tempSeq = tempStart;
+                }
+            }
+            if(expr instanceof TsAst.CallExpr call && isHoistableJavaCall(call)){
+                int lineStart = lines.size();
+                int diagStart = diagnostics.size();
+                int tempStart = tempSeq;
                 String tmp = nextTemp();
-                emitAssignToVar(tmp, idx, tsLine);
-                return new TsAst.IdentExpr(idx.line, idx.column, idx.endColumn, tmp);
+                if(emitCall(tmp, call, tsLine) && lines.size() > lineStart && diagnostics.size() == diagStart){
+                    return new TsAst.IdentExpr(call.line, call.column, call.endColumn, tmp);
+                }
+                if(lines.size() == lineStart) tempSeq = tempStart;
             }
-        }
-        if(expr instanceof TsAst.MemberExpr mem && mem.member != null && !mem.member.isEmpty()){
-            boolean isContentOnly = TsCatalog.isContentSensorOnly(mem.member);
-            if(isContentOnly || hasHyphenRoot(mem.object)){
-                String tmp = nextTemp();
-                emitAssignToVar(tmp, mem, tsLine);
-                return new TsAst.IdentExpr(mem.line, mem.column, mem.endColumn, tmp);
+            if(expr instanceof TsAst.BinaryExpr bin){
+                TsAst.Expr nl = hoistForExprCompiler(bin.left, tsLine);
+                TsAst.Expr nr = hoistForExprCompiler(bin.right, tsLine);
+                if(nl != bin.left || nr != bin.right){
+                    return new TsAst.BinaryExpr(bin.line, bin.column, bin.endColumn, bin.opKind, bin.opText, nl, nr);
+                }
             }
-        }
-        if(expr instanceof TsAst.CallExpr call && isHoistableJavaCall(call)){
-            String tmp = nextTemp();
-            emitCall(tmp, call, tsLine);
-            return new TsAst.IdentExpr(call.line, call.column, call.endColumn, tmp);
-        }
-        if(expr instanceof TsAst.BinaryExpr bin){
-            TsAst.Expr nl = hoistForExprCompiler(bin.left, tsLine);
-            TsAst.Expr nr = hoistForExprCompiler(bin.right, tsLine);
-            if(nl != bin.left || nr != bin.right){
-                return new TsAst.BinaryExpr(bin.line, bin.column, bin.endColumn, bin.opKind, bin.opText, nl, nr);
+            if(expr instanceof TsAst.UnaryExpr un){
+                TsAst.Expr no = hoistForExprCompiler(un.operand, tsLine);
+                if(no != un.operand){
+                    return new TsAst.UnaryExpr(un.line, un.column, un.endColumn, un.opKind, un.opText, no, un.postfix);
+                }
             }
-        }
-        if(expr instanceof TsAst.UnaryExpr un){
-            TsAst.Expr no = hoistForExprCompiler(un.operand, tsLine);
-            if(no != un.operand){
-                return new TsAst.UnaryExpr(un.line, un.column, un.endColumn, un.opKind, un.opText, no, un.postfix);
+            if(expr instanceof TsAst.TernaryExpr ter){
+                TsAst.Expr nc = hoistForExprCompiler(ter.condition, tsLine);
+                TsAst.Expr nt = hoistForExprCompiler(ter.thenExpr, tsLine);
+                TsAst.Expr ne = hoistForExprCompiler(ter.elseExpr, tsLine);
+                if(nc != ter.condition || nt != ter.thenExpr || ne != ter.elseExpr){
+                    return new TsAst.TernaryExpr(ter.line, ter.column, ter.endColumn, nc, nt, ne);
+                }
             }
-        }
-        if(expr instanceof TsAst.TernaryExpr ter){
-            TsAst.Expr nc = hoistForExprCompiler(ter.condition, tsLine);
-            TsAst.Expr nt = hoistForExprCompiler(ter.thenExpr, tsLine);
-            TsAst.Expr ne = hoistForExprCompiler(ter.elseExpr, tsLine);
-            if(nc != ter.condition || nt != ter.thenExpr || ne != ter.elseExpr){
-                return new TsAst.TernaryExpr(ter.line, ter.column, ter.endColumn, nc, nt, ne);
+            if(expr instanceof TsAst.TypeCastExpr tc){
+                TsAst.Expr ne = hoistForExprCompiler(tc.expr, tsLine);
+                if(ne != tc.expr){
+                    return new TsAst.TypeCastExpr(tc.line, tc.column, tc.endColumn, ne, tc.targetType);
+                }
             }
-        }
-        if(expr instanceof TsAst.TypeCastExpr tc){
-            TsAst.Expr ne = hoistForExprCompiler(tc.expr, tsLine);
-            if(ne != tc.expr){
-                return new TsAst.TypeCastExpr(tc.line, tc.column, tc.endColumn, ne, tc.targetType);
+            if(expr instanceof TsAst.CallExpr call){
+                boolean changed = false;
+                List<TsAst.Expr> newArgs = new ArrayList<>(call.args.size());
+                for(TsAst.Expr a : call.args){
+                    TsAst.Expr na = hoistForExprCompiler(a, tsLine);
+                    if(na != a) changed = true;
+                    newArgs.add(na);
+                }
+                if(changed){
+                    return new TsAst.CallExpr(call.line, call.column, call.endColumn, call.callee, newArgs, call.incomplete);
+                }
             }
-        }
-        if(expr instanceof TsAst.CallExpr call){
-            boolean changed = false;
-            List<TsAst.Expr> newArgs = new ArrayList<>(call.args.size());
-            for(TsAst.Expr a : call.args){
-                TsAst.Expr na = hoistForExprCompiler(a, tsLine);
-                if(na != a) changed = true;
-                newArgs.add(na);
+            if(expr instanceof TsAst.MemberExpr mem && mem.member != null && !mem.member.isEmpty()){
+                TsAst.Expr hoistedObject = hoistForExprCompiler(mem.object, tsLine);
+                if(hoistedObject != mem.object){
+                    return new TsAst.MemberExpr(mem.line, mem.column, mem.endColumn, hoistedObject,
+                        mem.member, mem.hasAt, mem.incomplete);
+                }
             }
-            if(changed){
-                return new TsAst.CallExpr(call.line, call.column, call.endColumn, call.callee, newArgs, call.incomplete);
-            }
+            return expr;
+        }finally{
+            hoistingExprs.remove(expr);
         }
-        return expr;
+    }
+
+    /** True when emitAssignToVar has a direct sensor path for this member. */
+    private static boolean isHandledMemberSensor(TsAst.MemberExpr mem){
+        if(mem == null || mem.member == null || mem.member.isEmpty()) return false;
+        return mem.hasAt
+            || MindustryJavaApi.resolveSingleSensorAlias(mem.member) != null
+            || TsCatalog.isSensorProperty(mem.member);
     }
 
     private static boolean isNumericLiteral(String s){
